@@ -1,23 +1,34 @@
-"""Welcome to the Jungle scraper powered by WTTJ's official public job sitemaps.
+"""Welcome to the Jungle scraper powered by official sitemaps and public JSON API.
+
+Discovers matching entry-level France offers through WTTJ's official robots.txt
+sitemap (`https://www.welcometothejungle.com/sitemaps/index.xml.gz`), then fetches
+each individual offer's full description and structured metadata from WTTJ's
+un-gated public JSON API (`api.welcometothejungle.com/api/v1/organizations/<org>/jobs/<slug>`)
+using `ScraplingHttpClient` with polite delays, retries, incremental resume-skipping,
+and strict detection-only anti-bot safety.
 
 Note:
-- WTTJ's robots.txt explicitly disallows `*/jobs?query=*` and CloudFront blocks
-  automated requests to search/detail HTML pages with HTTP 403 / empty 202.
-- WTTJ's robots.txt explicitly publishes `https://www.welcometothejungle.com/sitemaps/index.xml.gz`,
-  which lists live canonical offer URLs with `<lastmod>` timestamps and structured slugs.
-- Detail-page probing stops cleanly with `HumanInterventionRequiredError` if challenged.
+- WTTJ's robots.txt explicitly disallows `*/jobs?query=*` and CloudFront blocks/times out
+  automated requests to HTML job pages on `www.welcometothejungle.com`.
+- Using the official sitemap for discovery + public JSON API for details avoids HTML
+  WAF gates cleanly without bypassing any anti-bot challenge.
 """
 
 from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
-from scrapling.fetchers import Fetcher
+from scrapling.fetchers import Fetcher, FetcherSession
 
-from core.dedup import canonicalize_url
-from core.filters import filter_listing_candidate, filters_from_config
+from core.dedup import canonicalize_url, compute_content_hash, detect_language
+from core.extractor import extract_offer_metadata
+from core.filters import (
+    filter_detailed_offer,
+    filter_listing_candidate,
+    filters_from_config,
+)
 from core.geo import (
     fold_accents,
     has_foreign_marker,
@@ -28,9 +39,50 @@ from core.models import JobOffer, JobStatus, SearchConfig
 from scrapers.base import (
     BaseScraper,
     DEFAULT_BROWSER_HEADERS,
+    DEFAULT_JSON_HEADERS,
     HumanInterventionRequiredError,
+    ScraplingHttpClient,
+    html_to_clean_text,
     load_sitemap_entries,
+    normalize_iso_date,
 )
+
+WTTJ_API_BASE_URL = "https://api.welcometothejungle.com/api/v1"
+
+_WTTJ_CONTRACT_MAP = {
+    "FULL_TIME": "CDI",
+    "PERMANENT": "CDI",
+    "CDI": "CDI",
+    "TEMPORARY": "CDD",
+    "FIXED_TERM": "CDD",
+    "FIXED-TERM": "CDD",
+    "FIXED TERM": "CDD",
+    "CDD": "CDD",
+    "INTERNSHIP": "Stage",
+    "INTERN": "Stage",
+    "STAGE": "Stage",
+    "APPRENTICESHIP": "Alternance",
+    "WORK_STUDY": "Alternance",
+    "ALTERNANCE": "Alternance",
+    "VIE": "VIE",
+    "VIA": "VIE",
+    "FREELANCE": "Freelance",
+    "CONTRACTOR": "Freelance",
+}
+
+_WTTJ_SAME_HOST_DOMAINS = ("welcometothejungle.com", "welcomekit.co")
+
+_WTTJ_EXP_ZERO_OR_LT1 = {
+    "NO_EXPERIENCE",
+    "LESS_THAN_6_MONTHS",
+    "LESS_THAN_1_YEAR",
+    "6_MONTHS_TO_1_YEAR",
+    "0_TO_1_YEAR",
+    "0_TO_1_YEARS",
+}
+_WTTJ_EXP_RANGE_RE = re.compile(r"^(\d+)_TO_(\d+)_YEARS?$")
+_WTTJ_EXP_MIN_RE = re.compile(r"^(?:MORE|GREATER)_THAN_(\d+)_YEARS?$|^(\d+)_PLUS_YEARS?$")
+_WTTJ_EXP_LT_RE = re.compile(r"^LESS_THAN_(\d+)_YEARS?$")
 
 _WTTJ_URL_RE = re.compile(
     r"^https?://(?:www\.)?welcometothejungle\.com/(fr|en)/companies/([^/]+)/jobs/([^/?#]+)",
@@ -276,8 +328,266 @@ def filter_sitemap_entries(
     ]
 
 
+def build_wttj_api_url(url: str) -> Optional[str]:
+    """Build the WTTJ public JSON API URL while preserving exact slug casing."""
+    canon = canonicalize_url(url)
+    match = _WTTJ_URL_RE.match(canon)
+    if not match:
+        return None
+    company_slug = match.group(2)
+    job_slug = match.group(3)
+    return f"{WTTJ_API_BASE_URL}/organizations/{company_slug}/jobs/{job_slug}"
+
+
+def _normalize_wttj_contract_type(raw: Any) -> str:
+    """Map explicit WTTJ API contract_type values; ignores generic PART_TIME/OTHER."""
+    token = str(raw or "").strip().upper()
+    if not token or token in ("PART_TIME", "PART-TIME", "PART TIME", "OTHER"):
+        return ""
+    if token in _WTTJ_CONTRACT_MAP:
+        return _WTTJ_CONTRACT_MAP[token]
+    return infer_contract_from_text(token)
+
+
+def _format_wttj_experience_level(raw: Any) -> str:
+    """Convert WTTJ experience_level enums into extractor/filter-compatible hints."""
+    token = str(raw or "").strip().upper()
+    if not token:
+        return ""
+    if token in _WTTJ_EXP_ZERO_OR_LT1:
+        return "moins d'1 an"
+    m = _WTTJ_EXP_RANGE_RE.match(token)
+    if m:
+        return f"{int(m.group(1))}-{int(m.group(2))} years"
+    m = _WTTJ_EXP_MIN_RE.match(token)
+    if m:
+        n = int(m.group(1) or m.group(2))
+        return f"{n}+ years"
+    m = _WTTJ_EXP_LT_RE.match(token)
+    if m:
+        n = int(m.group(1))
+        return "moins d'1 an" if n <= 1 else f"0-{n} years"
+    return ""
+
+
+def _extract_wttj_location(job: dict[str, Any]) -> tuple[str, str]:
+    """Return (formatted_location, address_country) preferring French offices."""
+    candidates: list[dict[str, Any]] = []
+    primary = job.get("office")
+    if isinstance(primary, dict):
+        candidates.append(primary)
+    for item in job.get("offices") or []:
+        if isinstance(item, dict) and item not in candidates:
+            candidates.append(item)
+
+    if not candidates:
+        return "", ""
+
+    chosen = next(
+        (
+            o
+            for o in candidates
+            if str(o.get("country_code") or "").strip().upper() == "FR"
+        ),
+        candidates[0],
+    )
+    country_code = str(chosen.get("country_code") or "").strip().upper()
+    city = str(chosen.get("city") or chosen.get("local_city") or "").strip()
+    zip_code = str(chosen.get("zip_code") or "").strip()
+    district = str(chosen.get("district") or chosen.get("local_district") or "").strip()
+    address = str(chosen.get("address") or chosen.get("local_address") or "").strip()
+
+    if city and zip_code and len(zip_code) >= 2 and zip_code[:2].isdigit() and country_code == "FR":
+        return f"{city} - {zip_code[:2]}", country_code
+    if city:
+        return city, country_code
+    if district:
+        return district, country_code
+    if address:
+        return address, country_code
+    if country_code == "FR":
+        return "France", country_code
+    return "", country_code
+
+
+def _extract_wttj_direct_apply(apply_url: Any) -> bool:
+    """Return True when applications stay on WTTJ/WelcomeKit rather than an external ATS."""
+    raw = str(apply_url or "").strip().lower()
+    if not raw:
+        return True
+    return any(domain in raw for domain in _WTTJ_SAME_HOST_DOMAINS)
+
+
+def _extract_wttj_skills_and_tools(job: dict[str, Any], lang: str) -> str:
+    """Extract localized skill and tool names, deduplicated in order."""
+    preferred_langs = [l for l in (lang, "fr", "en") if l]
+    items: list[str] = []
+    seen: set[str] = set()
+
+    for skill in job.get("skills") or []:
+        if not isinstance(skill, dict):
+            name = str(skill or "").strip()
+        else:
+            raw_name = skill.get("name")
+            if isinstance(raw_name, dict):
+                name = ""
+                for key in preferred_langs:
+                    val = str(raw_name.get(key) or "").strip()
+                    if val:
+                        name = val
+                        break
+                if not name:
+                    for val in raw_name.values():
+                        s = str(val or "").strip()
+                        if s:
+                            name = s
+                            break
+            else:
+                name = str(raw_name or "").strip()
+        norm = name.lower()
+        if name and norm not in seen:
+            seen.add(norm)
+            items.append(name)
+
+    for tool in job.get("tools") or []:
+        name = str(tool.get("name") if isinstance(tool, dict) else tool or "").strip()
+        norm = name.lower()
+        if name and norm not in seen:
+            seen.add(norm)
+            items.append(name)
+
+    return ", ".join(items)
+
+
+def parse_wttj_detail_payload(
+    payload: dict[str, Any],
+    url: str,
+    seed: Optional[dict[str, str]] = None,
+) -> dict[str, Any]:
+    """Parse a WTTJ public API job JSON payload into structured fields and metadata."""
+    seed = seed or {}
+    canon_url = canonicalize_url(url)
+    job = (
+        payload.get("job")
+        if isinstance(payload, dict) and isinstance(payload.get("job"), dict)
+        else (payload if isinstance(payload, dict) else {})
+    )
+
+    raw_status = str(job.get("status") or "").strip().lower()
+    is_active = (
+        (not raw_status or raw_status in ("published", "open", "active"))
+        and not job.get("archived_at")
+    )
+
+    title = str(job.get("name") or seed.get("title") or "").strip()
+    org = job.get("organization")
+    if isinstance(org, dict) and org.get("name"):
+        company = str(org["name"]).strip()
+    elif isinstance(org, str) and org.strip():
+        company = org.strip()
+    else:
+        company = str(seed.get("company") or "").strip()
+
+    job_id = str(
+        seed.get("job_id")
+        or job.get("reference")
+        or job.get("wttj_reference")
+        or ""
+    ).strip()
+
+    api_loc, address_country = _extract_wttj_location(job)
+    location = api_loc or str(seed.get("location") or "").strip()
+
+    contract_type = (
+        _normalize_wttj_contract_type(job.get("contract_type"))
+        or str(seed.get("contract_type") or "").strip()
+        or infer_contract_from_text(title)
+    )
+
+    posted_date = (
+        normalize_iso_date(job.get("published_at") or job.get("updated_at"))
+        or str(seed.get("posted_date") or "").strip()
+    )
+    api_language = str(job.get("language") or "").strip().lower()
+    is_en = api_language == "en"
+
+    parts: list[str] = []
+    summary_text = html_to_clean_text(str(job.get("summary") or ""), unescape=True)
+    if summary_text:
+        parts.append(summary_text)
+
+    desc_text = html_to_clean_text(str(job.get("description") or ""), unescape=True)
+    if desc_text:
+        parts.append(desc_text)
+
+    raw_missions = job.get("key_missions")
+    if isinstance(raw_missions, list):
+        mission_lines = [
+            f"- {txt}"
+            for item in raw_missions
+            if (txt := html_to_clean_text(str(item or ""), unescape=True))
+        ]
+        if mission_lines:
+            heading = "Key missions" if is_en else "Missions principales"
+            parts.append(f"{heading}\n" + "\n".join(mission_lines))
+
+    joined_so_far = "\n\n".join(parts)
+    profile_text = html_to_clean_text(str(job.get("profile") or ""), unescape=True)
+    if profile_text and profile_text not in joined_so_far:
+        heading = "Preferred experience" if is_en else "Profil recherché"
+        parts.append(f"{heading}\n{profile_text}")
+
+    joined_so_far = "\n\n".join(parts)
+    process_text = html_to_clean_text(str(job.get("recruitment_process") or ""), unescape=True)
+    if process_text and process_text not in joined_so_far:
+        heading = "Recruitment process" if is_en else "Processus de recrutement"
+        parts.append(f"{heading}\n{process_text}")
+
+    skills_text = _extract_wttj_skills_and_tools(job, api_language or str(seed.get("language") or "fr"))
+    joined_so_far = "\n\n".join(parts)
+    if skills_text and skills_text.lower() not in joined_so_far.lower():
+        heading = "Skills" if is_en else "Compétences"
+        parts.append(f"{heading}\n{skills_text}")
+
+    full_description = "\n\n".join(p for p in parts if p).strip()
+    if not full_description:
+        for fallback_key in ("company_description", "company_summary"):
+            fb_text = html_to_clean_text(str(job.get(fallback_key) or ""), unescape=True)
+            if fb_text:
+                full_description = fb_text
+                break
+
+    experience_hint = _format_wttj_experience_level(job.get("experience_level"))
+    direct_apply = _extract_wttj_direct_apply(job.get("apply_url"))
+
+    extracted = extract_offer_metadata(
+        description=full_description,
+        title=title,
+        html="",
+        source="welcometothejungle",
+        jsonld={"directApply": direct_apply},
+        experience_hint=experience_hint,
+    )
+
+    return {
+        "job_id": job_id,
+        "url": canon_url,
+        "title": title,
+        "company": company,
+        "location": location,
+        "address_country": address_country,
+        "contract_type": contract_type,
+        "posted_date": posted_date,
+        "description": full_description,
+        "language": api_language,
+        "experience_hint": experience_hint,
+        "is_active": is_active,
+        **extracted,
+    }
+
+
 class WelcomeToTheJungleScraper(BaseScraper):
-    """Welcome to the Jungle listing discovery via official robots.txt job sitemaps."""
+    """Welcome to the Jungle sitemap discovery + public JSON API detail scraper."""
 
     source_name = "welcometothejungle"
 
@@ -293,7 +603,11 @@ class WelcomeToTheJungleScraper(BaseScraper):
         max_shards = raw_pages if (raw_pages and raw_pages > 0) else 0
         raw_jobs = config.scraper.max_jobs_per_run if max_jobs is None else max_jobs
         jobs_limit = raw_jobs if (raw_jobs and raw_jobs > 0) else 0
-        use_listing_only = config.scraper.listing_only if listing_only is None else listing_only
+        fetch_details = (
+            (not listing_only)
+            if listing_only is not None
+            else bool(config.wttj_fetch_details)
+        )
         timeout_sec = max(15.0, config.scraper.timeout_ms / 1000.0)
 
         raw_entries, partial_error = load_sitemap_entries(
@@ -315,36 +629,168 @@ class WelcomeToTheJungleScraper(BaseScraper):
             raw_entries,
             config=config,
             keyword_override=keyword_override,
-            max_jobs=jobs_limit,
+            max_jobs=0 if fetch_details else jobs_limit,
         )
         self._info(
-            f"[wttj] Matched {len(offers)} entry-level France offer(s) from {len(raw_entries)} sitemap entries "
-            f"(listing_only={use_listing_only})."
+            f"[wttj] Matched {len(offers)} entry-level France offer(s) "
+            f"from {len(raw_entries)} sitemap entries (fetch_details={fetch_details})."
         )
         if partial_error is not None:
             partial_error.partial_offers = offers
             raise partial_error
 
-        if not use_listing_only and offers:
-            self._info(
-                "[wttj] Checking detail pages (note: WTTJ detail pages are CloudFront/WAF-protected "
-                "for automated clients and will pause cleanly if challenged)."
-            )
-            probe_url = offers[0].url
-            resp = Fetcher.get(
-                probe_url,
-                headers=DEFAULT_BROWSER_HEADERS,
-                stealthy_headers=False,
-                timeout=timeout_sec,
-            )
-            if resp.status in (403, 429, 503) or (resp.status == 202 and not resp.body):
-                raise HumanInterventionRequiredError(
-                    reason=(
-                        f"WTTJ detail page returned HTTP {resp.status} (CloudFront/WAF gate). "
-                        "Keep default sitemap listing-only mode."
-                    ),
-                    url=probe_url,
-                    partial_offers=offers,
+        if not fetch_details or not offers:
+            return offers
+
+        filters = filters_from_config(config)
+        candidates = offers
+        if self._known_described_urls:
+            before_count = len(candidates)
+            candidates = [
+                o for o in candidates if canonicalize_url(o.url) not in self._known_described_urls
+            ]
+            skipped_existing = before_count - len(candidates)
+            if skipped_existing > 0:
+                self._info(
+                    f"[wttj] Skipping {skipped_existing} already-saved offer(s) with full descriptions."
                 )
 
-        return offers
+        if not candidates:
+            return []
+
+        collected: list[JobOffer] = []
+        consecutive_errors = 0
+
+        with ScraplingHttpClient(
+            session_factory=FetcherSession,
+            headers=DEFAULT_JSON_HEADERS,
+            timeout_sec=timeout_sec,
+            min_delay_sec=config.scraper.min_delay_sec,
+            max_delay_sec=config.scraper.max_delay_sec,
+            delay_fn=self.polite_delay,
+            log_fn=self._info,
+            source_label="wttj",
+        ) as http:
+            for idx, seed_offer in enumerate(candidates, start=1):
+                if jobs_limit and len(collected) >= jobs_limit:
+                    break
+
+                api_url = build_wttj_api_url(seed_offer.url)
+                if not api_url:
+                    continue
+
+                remaining_offers = candidates[idx - 1 :]
+                self._info(
+                    f"[wttj] Fetching detail {idx}/{len(candidates)}: "
+                    f"{seed_offer.company} — {seed_offer.title}"
+                )
+                try:
+                    payload = http.get_json(
+                        api_url,
+                        partial_offers=collected + remaining_offers,
+                    )
+                    if not isinstance(payload, dict):
+                        raise ValueError("Unexpected non-object JSON payload")
+                    consecutive_errors = 0
+                except HumanInterventionRequiredError:
+                    raise
+                except RuntimeError as exc:
+                    msg = str(exc)
+                    if "HTTP 404" in msg or "HTTP 410" in msg:
+                        self._info(f"[wttj]   skipped closed/removed offer ({msg})")
+                        continue
+                    consecutive_errors += 1
+                    self._info(
+                        f"[wttj] Warning: failed to fetch detail {api_url} ({exc}) "
+                        f"[{consecutive_errors}/5 consecutive errors]."
+                    )
+                    if consecutive_errors >= 5:
+                        self._info(
+                            "[wttj] Stopping detail fetch early due to persistent connection instability "
+                            "(all collected and remaining sitemap offers are preserved)."
+                        )
+                        return collected + remaining_offers
+                    continue
+                except Exception as exc:
+                    consecutive_errors += 1
+                    self._info(
+                        f"[wttj] Warning: failed to fetch detail {api_url} ({exc}) "
+                        f"[{consecutive_errors}/5 consecutive errors]."
+                    )
+                    if consecutive_errors >= 5:
+                        self._info(
+                            "[wttj] Stopping detail fetch early due to persistent connection instability "
+                            "(all collected and remaining sitemap offers are preserved)."
+                        )
+                        return collected + remaining_offers
+                    continue
+
+                parsed = parse_wttj_detail_payload(
+                    payload,
+                    seed_offer.url,
+                    seed={
+                        "job_id": seed_offer.job_id,
+                        "title": seed_offer.title,
+                        "company": seed_offer.company,
+                        "location": seed_offer.location,
+                        "contract_type": seed_offer.contract_type,
+                        "posted_date": seed_offer.posted_date,
+                        "language": seed_offer.language,
+                    },
+                )
+                if not parsed["is_active"]:
+                    self._info(f"[wttj]   skipped inactive/archived offer: {parsed['title']}")
+                    continue
+
+                desc = parsed["description"]
+                lang = detect_language(
+                    desc or parsed["title"],
+                    default=parsed["language"] or seed_offer.language or "fr",
+                )
+                detail_decision = filter_detailed_offer(
+                    title=parsed["title"],
+                    location=parsed["location"],
+                    address_country=str(parsed.get("address_country") or ""),
+                    contract_type=parsed["contract_type"],
+                    company=parsed["company"],
+                    posted_date=parsed["posted_date"],
+                    description=desc,
+                    language=lang,
+                    easy_apply=parsed["easy_apply"],
+                    years_required=parsed["years_required"],
+                    experience_hint=parsed["experience_hint"],
+                    filters=filters,
+                    check_keywords=False,
+                )
+                if not detail_decision.keep:
+                    if "experience" in detail_decision.reason or "contract" in detail_decision.reason:
+                        self._info(f"[wttj]   skipped ({detail_decision.reason})")
+                    continue
+                if detail_decision.location:
+                    parsed["location"] = detail_decision.location
+
+                offer = JobOffer(
+                    job_id=parsed["job_id"],
+                    source=self.source_name,
+                    title=parsed["title"],
+                    company=parsed["company"],
+                    location=parsed["location"],
+                    contract_type=parsed["contract_type"] or infer_contract_from_text(parsed["title"]),
+                    posted_date=parsed["posted_date"],
+                    url=parsed["url"],
+                    description=desc,
+                    language=lang,
+                    fetched_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+                    content_hash=compute_content_hash(desc) if desc else "",
+                    status=JobStatus.NEW.value,
+                    easy_apply=parsed["easy_apply"],
+                    years_required=parsed["years_required"],
+                    required_languages=parsed["required_languages"],
+                    language_levels=parsed["language_levels"],
+                )
+                collected.append(offer)
+                if self._on_offer is not None:
+                    self._on_offer(offer)
+
+        self._info(f"[wttj] Total collected: {len(collected)} full-description France offer(s).")
+        return collected

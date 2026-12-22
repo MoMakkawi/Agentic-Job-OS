@@ -352,3 +352,111 @@ def test_main_reset_db_flag_backs_up_and_rebuilds_fresh_db(tmp_path: Path):
     assert JobStorage(backups[0]).find_job(url=existing.url) is not None
     assert JobStorage(db_path).get_all_jobs() == []
 
+
+def test_main_enriches_existing_undescribed_wttj_row(tmp_path: Path, monkeypatch):
+    import yaml
+    import main as main_mod
+
+    db_path = tmp_path / "jobs.db"
+    xlsx_path = tmp_path / "jobs_tracker.xlsx"
+    csv_path = tmp_path / "jobs_tracker.csv"
+    cv_path = tmp_path / "cv.md"
+    cv_path.write_text("Junior Product Manager, SQL, Agile, Paris, English C1, French native.", encoding="utf-8")
+
+    wttj_url = "https://www.welcometothejungle.com/fr/companies/orano/jobs/product-manager-junior_chatillon_ORANO_Ab1"
+    storage = JobStorage(db_path)
+    storage.insert_job(
+        JobOffer(
+            job_id="ORANO_Ab1",
+            source="welcometothejungle",
+            title="Product Manager Junior",
+            company="Orano",
+            location="Chatillon",
+            contract_type="",
+            posted_date="2026-12-10",
+            url=wttj_url,
+            description="",
+            language="fr",
+            fetched_at="2026-12-15T10:00:00+00:00",
+            content_hash="",
+            status=JobStatus.NEW.value,
+        )
+    )
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "sources": ["welcometothejungle"],
+                "keywords": ["Product Manager"],
+                "contract_types": ["CDI"],
+                "cv_path": str(cv_path),
+                "min_match_score": 50,
+                "wttj_fetch_details": True,
+                "storage": {
+                    "db_path": str(db_path),
+                    "excel_path": str(xlsx_path),
+                    "csv_path": str(csv_path),
+                    "letters_dir": str(tmp_path / "letters"),
+                },
+                "llm": {"provider": "heuristic"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    desc = (
+        "Join Orano as a Junior Product Manager near Paris. "
+        "You will manage the Agile backlog and run SQL analyses. "
+        "English C1 and French native required."
+    )
+    enriched = JobOffer(
+        job_id="ORANO_Ab1",
+        source="welcometothejungle",
+        title="Junior Product Manager",
+        company="Orano",
+        location="Châtillon - 92",
+        contract_type="CDI",
+        posted_date="2026-12-18",
+        url=wttj_url,
+        description=desc,
+        language="en",
+        fetched_at="2026-12-22T10:00:00+00:00",
+        content_hash=compute_content_hash(desc),
+        status=JobStatus.NEW.value,
+        easy_apply="Yes",
+        years_required="0-1 year (Entry-level)",
+        required_languages="English, French",
+        language_levels="English (C1), French (Native)",
+    )
+
+    class _FakeWTTJScraper:
+        def __init__(self):
+            self._on_offer = None
+
+        def configure_incremental(self, known_described_urls=None, on_offer=None):
+            assert wttj_url not in (known_described_urls or set())
+            self._on_offer = on_offer
+
+        def scrape(self, config, max_pages=None, max_jobs=None, keyword_override=None, listing_only=None):
+            if self._on_offer is not None:
+                self._on_offer(enriched)
+            return [enriched]
+
+    monkeypatch.setitem(main_mod.SCRAPERS, "welcometothejungle", _FakeWTTJScraper)
+    exit_code = main_mod.main(["--config", str(cfg_path), "--source", "welcometothejungle"])
+    assert exit_code == 0
+
+    stored = storage.find_job(url=wttj_url)
+    assert stored is not None
+    assert stored.title == "Junior Product Manager"
+    assert stored.company == "Orano"
+    assert stored.location == "Châtillon - 92"
+    assert stored.contract_type == "CDI"
+    assert stored.posted_date == "2026-12-18"
+    assert stored.easy_apply == "Yes"
+    assert stored.years_required == "0-1 year (Entry-level)"
+    assert "Join Orano" in stored.description
+    assert stored.match_score is not None
+    assert stored.status in (JobStatus.SHORTLISTED.value, JobStatus.REJECTED.value)
+

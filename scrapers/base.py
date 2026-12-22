@@ -258,12 +258,12 @@ class ScraplingHttpClient:
             self._cm = None
             self._session = None
 
-    def get(
+    def _get_response(
         self,
         url: str,
         *,
         partial_offers: Optional[list[JobOffer]] = None,
-    ) -> str:
+    ) -> Any:
         if self._request_count > 0:
             self._delay_fn(self._min_delay_sec, self._max_delay_sec)
         self._request_count += 1
@@ -299,10 +299,34 @@ class ScraplingHttpClient:
                 )
             if status_code >= 400:
                 raise RuntimeError(f"HTTP {status_code} for {url}")
-            return html
+            return resp
 
         assert last_exc is not None
         raise last_exc
+
+    def get(
+        self,
+        url: str,
+        *,
+        partial_offers: Optional[list[JobOffer]] = None,
+    ) -> str:
+        return response_html(self._get_response(url, partial_offers=partial_offers))
+
+    def get_json(
+        self,
+        url: str,
+        *,
+        partial_offers: Optional[list[JobOffer]] = None,
+    ) -> Any:
+        resp = self._get_response(url, partial_offers=partial_offers)
+        body = getattr(resp, "body", b"")
+        if isinstance(body, (bytes, bytearray)) and body:
+            return json.loads(body.decode("utf-8", errors="replace"))
+        if isinstance(body, str) and body.strip():
+            return json.loads(body)
+        if callable(getattr(resp, "json", None)):
+            return resp.json()
+        raise ValueError("Empty API response body")
 
 
 def fetch_sitemap_xml(

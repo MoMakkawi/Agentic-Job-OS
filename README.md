@@ -57,7 +57,7 @@ Agentic Job Catcher/
 │   ├── base.py                   # BaseScraper, ScraplingHttpClient, sitemap & JSON-LD helpers
 │   ├── hellowork.py              # HelloWork search + detail scraper (FetcherSession + Selector)
 │   ├── jobteaser.py              # JobTeaser sitemaps + detail scraper (FetcherSession + Selector)
-│   ├── welcometothejungle.py     # WTTJ official robots.txt sitemap discovery
+│   ├── welcometothejungle.py     # WTTJ sitemaps + public JSON API detail scraper
 │   └── ats_boards.py             # Ashby, Greenhouse, Lever & SmartRecruiters public APIs
 └── tests/
     ├── conftest.py               # Shared test factories
@@ -76,7 +76,7 @@ Agentic Job Catcher/
 | **`hellowork`** | Scrapling `FetcherSession` + `Selector` | Full descriptions, JSON-LD, experience pill, `easy_apply` | Polite delays, retries, incremental resume, checkpoints every 25 offers |
 | **`jobteaser`** | Official `robots.txt` sitemaps (`Fetcher`) + detail pages (`FetcherSession` + `Selector`) | Full descriptions, JSON-LD & header contract badges, `easy_apply` | Polite delays, retries, in-place enrichment; pauses cleanly on challenges (`--listing-only` for sitemap-only) |
 | **`ats_boards`** | Public JSON APIs via Scrapling `Fetcher` (25 boards: Ashby, Greenhouse, Lever, SmartRecruiters) | Full descriptions, direct-apply status, dates | Stops cleanly on HTTP `429`; skips moved/closed single boards |
-| **`welcometothejungle`** | Official `robots.txt` sitemaps via Scrapling `Fetcher` | Canonical URL, title, company, location, contract, date | Sitemap-only by default; pauses cleanly if WAF blocks detail probing |
+| **`welcometothejungle`** | Official `robots.txt` sitemaps (`Fetcher`) + public JSON API detail endpoint (`FetcherSession`) | Full descriptions, contract types, experience levels, `easy_apply`, languages | Polite delays, retries, incremental resume, skips stale 404s; pauses cleanly on challenges (`--listing-only` for sitemap-only) |
 
 ---
 

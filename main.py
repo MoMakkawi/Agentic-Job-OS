@@ -357,7 +357,7 @@ def _run_scoring(config: SearchConfig, storage: JobStorage, stats: RunStats) -> 
     if awaiting_desc_count > 0:
         print(
             f"[score] {awaiting_desc_count} NEW sitemap listing(s) do not have descriptions yet "
-            "(WTTJ sitemaps publish URLs/metadata only)."
+            "(run without --listing-only to fetch full descriptions before scoring)."
         )
 
     if not scoreable_jobs:

@@ -1076,6 +1076,11 @@ def test_scrapling_http_client_retries_and_raises_on_blocker():
             calls["count"] += 1
             if calls["count"] == 1:
                 raise ConnectionError("transient disconnect")
+            if "json" in url:
+                raw_json = '{"job": {"name": "PM"}}'
+                resp = _Resp(200, raw_json)
+                resp.html_content = f"<html><body><p>{raw_json}</p></body></html>"
+                return resp
             if "blocked" in url:
                 return _Resp(403, "<html><body>cf-turnstile</body></html>")
             return _Resp(200, "<html><body>ok</body></html>")
@@ -1091,10 +1096,334 @@ def test_scrapling_http_client_retries_and_raises_on_blocker():
         assert "ok" in client.get("https://example.com/ok")
         assert len(sessions) == 2
         assert sessions[0].closed is True
+        assert client.get_json("https://example.com/json") == {"job": {"name": "PM"}}
 
         with pytest.raises(HumanInterventionRequiredError) as exc_info:
             client.get("https://example.com/blocked")
         assert "403" in exc_info.value.reason
 
     assert sessions[1].closed is True
+
+
+def test_wttj_build_api_url_preserves_case():
+    from scrapers.welcometothejungle import build_wttj_api_url
+
+    url = (
+        "http://www.welcometothejungle.com/fr/companies/societe-generale/jobs/"
+        "analyste-risques_la-defense_SG_R6XZlgd?utm_source=digest#apply"
+    )
+    assert (
+        build_wttj_api_url(url)
+        == "https://api.welcometothejungle.com/api/v1/organizations/societe-generale/jobs/analyste-risques_la-defense_SG_R6XZlgd"
+    )
+    assert build_wttj_api_url("https://example.com/not-wttj") is None
+
+
+def test_wttj_parse_detail_payload_and_metadata():
+    from scrapers.welcometothejungle import (
+        _extract_wttj_direct_apply,
+        _format_wttj_experience_level,
+        _normalize_wttj_contract_type,
+        parse_wttj_detail_payload,
+    )
+
+    assert _normalize_wttj_contract_type("full_time") == "CDI"
+    assert _normalize_wttj_contract_type("temporary") == "CDD"
+    assert _normalize_wttj_contract_type("internship") == "Stage"
+    assert _normalize_wttj_contract_type("part_time") == ""
+
+    assert _format_wttj_experience_level("LESS_THAN_6_MONTHS") == "moins d'1 an"
+    assert _format_wttj_experience_level("3_TO_4_YEARS") == "3-4 years"
+    assert _format_wttj_experience_level("5_TO_7_YEARS") == "5-7 years"
+    assert _format_wttj_experience_level("MORE_THAN_10_YEARS") == "10+ years"
+    assert _format_wttj_experience_level("LESS_THAN_2_YEARS") == "0-2 years"
+
+    assert _extract_wttj_direct_apply(None) is True
+    assert _extract_wttj_direct_apply("") is True
+    assert _extract_wttj_direct_apply("https://www.welcometothejungle.com/apply") is True
+    assert _extract_wttj_direct_apply("https://careers.acme.com/jobs/123") is False
+
+    url = "https://www.welcometothejungle.com/fr/companies/orano/jobs/ingenieur-pmo-junior_chatillon"
+    payload = {
+        "job": {
+            "name": "Ingénieur PMO Junior F/H",
+            "reference": "ORANO_X3bq1j8",
+            "status": "published",
+            "archived_at": None,
+            "language": "fr",
+            "contract_type": "full_time",
+            "published_at": "2026-12-11T15:09:27Z",
+            "experience_level": "LESS_THAN_6_MONTHS",
+            "apply_url": None,
+            "organization": {"name": "Orano"},
+            "office": {"city": "London", "zip_code": "EC1A", "country_code": "GB"},
+            "offices": [
+                {"city": "London", "zip_code": "EC1A", "country_code": "GB"},
+                {"city": "Châtillon", "zip_code": "92320", "country_code": "FR"},
+            ],
+            "description": "<p>Orano rel&egrave;ve un d&#39;innovation industrielle.</p>",
+            "key_missions": ["<p>Piloter le planning</p>"],
+            "profile": "<p>Français courant (C1) et anglais professionnel (B2).</p>",
+            "recruitment_process": "<p>1 entretien RH et 1 entretien manager.</p>",
+            "skills": [{"name": {"fr": "Gestion de projet", "en": "Project management"}}],
+            "tools": [{"name": "Power BI"}],
+            "company_description": "<p>SHOULD NOT BE APPENDED WHEN DESCRIPTION EXISTS</p>",
+        }
+    }
+    parsed = parse_wttj_detail_payload(payload, url)
+    assert parsed["is_active"] is True
+    assert parsed["title"] == "Ingénieur PMO Junior F/H"
+    assert parsed["company"] == "Orano"
+    assert parsed["job_id"] == "ORANO_X3bq1j8"
+    assert parsed["location"] == "Châtillon - 92"
+    assert parsed["address_country"] == "FR"
+    assert parsed["contract_type"] == "CDI"
+    assert parsed["posted_date"] == "2026-12-11"
+    assert parsed["easy_apply"] == "Yes"
+    assert parsed["years_required"] == "0-1 year (Entry-level)"
+    assert "French" in parsed["required_languages"]
+    assert "English" in parsed["required_languages"]
+    assert "Orano relève un d'innovation industrielle." in parsed["description"]
+    assert "Missions principales" in parsed["description"]
+    assert "Profil recherché" in parsed["description"]
+    assert "Processus de recrutement" in parsed["description"]
+    assert "Gestion de projet, Power BI" in parsed["description"]
+    assert "SHOULD NOT BE APPENDED" not in parsed["description"]
+
+    # External apply URL and archived status
+    ext_payload = {
+        "job": {
+            "name": "Product Manager",
+            "status": "archived",
+            "archived_at": "2026-12-20T00:00:00Z",
+            "contract_type": "temporary",
+            "experience_level": "5_TO_7_YEARS",
+            "apply_url": "https://jobs.smartrecruiters.com/Acme/123",
+            "description": "<p>Role description here.</p>",
+        }
+    }
+    ext = parse_wttj_detail_payload(ext_payload, url)
+    assert ext["is_active"] is False
+    assert ext["contract_type"] == "CDD"
+    assert ext["easy_apply"] == "No"
+    assert ext["years_required"] == "5-7 years"
+
+
+def test_wttj_scraper_fetch_details_incremental_and_filtering(monkeypatch):
+    import json
+    import scrapers.welcometothejungle as wttj_mod
+    from scrapers.welcometothejungle import WelcomeToTheJungleScraper
+
+    sitemap_index = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <sitemap><loc>https://www.welcometothejungle.com/sitemaps/job-listings-1.xml.gz</loc></sitemap>
+    </sitemapindex>"""
+    sitemap_shard = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url>
+        <loc>https://www.welcometothejungle.com/fr/companies/saved-co/jobs/product-manager_paris_SAVED_Ab1</loc>
+        <lastmod>2026-12-18T10:00:00Z</lastmod>
+      </url>
+      <url>
+        <loc>https://www.welcometothejungle.com/fr/companies/good-co/jobs/product-manager_paris_GOOD_Cd2</loc>
+        <lastmod>2026-12-19T10:00:00Z</lastmod>
+      </url>
+      <url>
+        <loc>https://www.welcometothejungle.com/fr/companies/gone-co/jobs/product-manager_paris_GONE_Ef3</loc>
+        <lastmod>2026-12-17T10:00:00Z</lastmod>
+      </url>
+      <url>
+        <loc>https://www.welcometothejungle.com/fr/companies/intern-co/jobs/product-manager_lyon_INT_Gh4</loc>
+        <lastmod>2026-12-16T10:00:00Z</lastmod>
+      </url>
+      <url>
+        <loc>https://www.welcometothejungle.com/fr/companies/exp-co/jobs/product-manager_nantes_EXP_Ij5</loc>
+        <lastmod>2026-12-15T10:00:00Z</lastmod>
+      </url>
+    </urlset>"""
+
+    def _job_json(name, org, city, ct, exp, apply_url=None):
+        return json.dumps(
+            {
+                "job": {
+                    "name": name,
+                    "status": "published",
+                    "language": "fr",
+                    "contract_type": ct,
+                    "published_at": "2026-12-19T10:00:00Z",
+                    "experience_level": exp,
+                    "apply_url": apply_url,
+                    "organization": {"name": org},
+                    "office": {"city": city, "zip_code": "75001", "country_code": "FR"},
+                    "description": "<p>Rejoignez notre équipe produit pour piloter la roadmap et collaborer avec la tech.</p>",
+                    "profile": "<p>Français courant et anglais professionnel (B2).</p>",
+                }
+            }
+        )
+
+    api_responses = {
+        "GOOD_Cd2": (200, _job_json("Junior Product Manager", "Good Co", "Paris", "full_time", "1_TO_2_YEARS")),
+        "GONE_Ef3": (404, '{"error":"Not Found"}'),
+        "INT_Gh4": (200, _job_json("Product Manager", "Intern Co", "Lyon", "internship", "LESS_THAN_6_MONTHS")),
+        "EXP_Ij5": (200, _job_json("Product Manager", "Exp Co", "Nantes", "full_time", "5_TO_7_YEARS")),
+    }
+
+    class _Resp:
+        def __init__(self, status: int, body: bytes):
+            self.status = status
+            self.body = body
+            self.html_content = f"<html><body><p>{body.decode('utf-8', errors='replace')}</p></body></html>"
+
+    class _FakeFetcher:
+        @staticmethod
+        def get(u, **kwargs):
+            if u.endswith("index.xml.gz"):
+                return _Resp(200, sitemap_index)
+            return _Resp(200, sitemap_shard)
+
+    requested_api_urls = []
+
+    class _FakeSessionCM:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, u, **kwargs):
+            requested_api_urls.append(u)
+            for marker, (status, body) in api_responses.items():
+                if marker in u:
+                    return _Resp(status, body.encode("utf-8"))
+            return _Resp(404, b'{"error":"Not Found"}')
+
+    monkeypatch.setattr(wttj_mod, "Fetcher", _FakeFetcher)
+    monkeypatch.setattr(wttj_mod, "FetcherSession", _FakeSessionCM)
+    monkeypatch.setattr(WelcomeToTheJungleScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
+
+    streamed = []
+    scraper = WelcomeToTheJungleScraper(logger=lambda _: None)
+    scraper.configure_incremental(
+        known_described_urls={
+            "https://www.welcometothejungle.com/fr/companies/saved-co/jobs/product-manager_paris_SAVED_Ab1"
+        },
+        on_offer=streamed.append,
+    )
+    cfg = SearchConfig(
+        keywords=["Product Manager"],
+        contract_types=["CDI", "CDD"],
+        france_only=True,
+        entry_level_only=True,
+        max_years_required=3,
+        wttj_fetch_details=True,
+    )
+    offers = scraper.scrape(cfg, max_pages=1, max_jobs=0)
+
+    # Only Good Co survives; SAVED skipped incrementally, GONE skipped on 404, INT/EXP filtered.
+    assert len(offers) == 1
+    assert len(streamed) == 1
+    assert offers[0].company == "Good Co"
+    assert offers[0].contract_type == "CDI"
+    assert offers[0].easy_apply == "Yes"
+    assert offers[0].years_required == "1-2 years"
+    assert len(offers[0].description) >= 40
+    assert offers[0].content_hash != ""
+    assert not any("SAVED_Ab1" in u for u in requested_api_urls)
+    assert any("GOOD_Cd2" in u for u in requested_api_urls)
+
+    # listing_only=True must skip all API calls and return sitemap entries directly.
+    requested_api_urls.clear()
+    listing_offers = WelcomeToTheJungleScraper(logger=lambda _: None).scrape(
+        cfg, max_pages=1, max_jobs=0, listing_only=True
+    )
+    assert len(listing_offers) == 5
+    assert requested_api_urls == []
+
+
+def test_wttj_scraper_stops_cleanly_on_blocker(monkeypatch):
+    import json
+    import pytest
+    import scrapers.welcometothejungle as wttj_mod
+    from scrapers.base import HumanInterventionRequiredError
+    from scrapers.welcometothejungle import WelcomeToTheJungleScraper
+
+    sitemap_index = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <sitemap><loc>https://www.welcometothejungle.com/sitemaps/job-listings-1.xml.gz</loc></sitemap>
+    </sitemapindex>"""
+    sitemap_shard = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url>
+        <loc>https://www.welcometothejungle.com/fr/companies/co1/jobs/product-manager_paris_CO1_Abc</loc>
+        <lastmod>2026-12-19T10:00:00Z</lastmod>
+      </url>
+      <url>
+        <loc>https://www.welcometothejungle.com/fr/companies/co2/jobs/product-manager_lyon_CO2_Def</loc>
+        <lastmod>2026-12-18T10:00:00Z</lastmod>
+      </url>
+    </urlset>"""
+    ok_payload = json.dumps(
+        {
+            "job": {
+                "name": "Product Manager",
+                "status": "published",
+                "language": "fr",
+                "contract_type": "full_time",
+                "experience_level": "1_TO_2_YEARS",
+                "organization": {"name": "Co1"},
+                "office": {"city": "Paris", "zip_code": "75001", "country_code": "FR"},
+                "description": "<p>Great junior Product Manager role in Paris with cross-functional team.</p>",
+            }
+        }
+    ).encode("utf-8")
+
+    class _Resp:
+        def __init__(self, status: int, body: bytes):
+            self.status = status
+            self.body = body
+            self.html_content = f"<html><body><p>{body.decode('utf-8', errors='replace')}</p></body></html>"
+
+    class _FakeFetcher:
+        @staticmethod
+        def get(u, **kwargs):
+            if u.endswith("index.xml.gz"):
+                return _Resp(200, sitemap_index)
+            return _Resp(200, sitemap_shard)
+
+    class _FakeSessionCM:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, u, **kwargs):
+            if "CO1_Abc" in u:
+                return _Resp(200, ok_payload)
+            return _Resp(429, b"Too Many Requests")
+
+    monkeypatch.setattr(wttj_mod, "Fetcher", _FakeFetcher)
+    monkeypatch.setattr(wttj_mod, "FetcherSession", _FakeSessionCM)
+    monkeypatch.setattr(WelcomeToTheJungleScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
+
+    cfg = SearchConfig(
+        keywords=["Product Manager"],
+        contract_types=["CDI"],
+        france_only=True,
+        entry_level_only=True,
+        wttj_fetch_details=True,
+    )
+    with pytest.raises(HumanInterventionRequiredError) as exc_info:
+        WelcomeToTheJungleScraper(logger=lambda _: None).scrape(cfg, max_pages=1, max_jobs=0)
+
+    assert "429" in exc_info.value.reason
+    assert len(exc_info.value.partial_offers) == 2
+    assert any(o.company == "Co1" and len(o.description) >= 40 for o in exc_info.value.partial_offers)
+    assert any("CO2_Def" in o.job_id for o in exc_info.value.partial_offers)
 

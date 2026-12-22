@@ -113,6 +113,7 @@ class SearchConfig:
     hellowork_url: str = "https://www.hellowork.com/fr-fr/emploi/recherche.html"
     hellowork_fetch_details: bool = True
     jobteaser_fetch_details: bool = True
+    wttj_fetch_details: bool = True
     filters_path: str = ""
     keywords: list[str] = field(
         default_factory=lambda: [
@@ -254,6 +255,7 @@ def load_config(
         hellowork_url=str(raw.get("hellowork_url", SearchConfig.hellowork_url)),
         hellowork_fetch_details=bool(raw.get("hellowork_fetch_details", True)),
         jobteaser_fetch_details=bool(raw.get("jobteaser_fetch_details", True)),
+        wttj_fetch_details=bool(raw.get("wttj_fetch_details", True)),
         filters_path=resolved_filters_path,
         keywords=parsed_filters.keywords,
         contract_types=parsed_filters.contract_types,
