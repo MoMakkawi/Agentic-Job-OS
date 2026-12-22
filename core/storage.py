@@ -1,0 +1,718 @@
+"""SQLite persistent storage with WAL mode, 3-day recurring lifecycle, and atomic exports."""
+
+from __future__ import annotations
+
+import csv
+import os
+import re
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Iterator, Optional
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+from core.models import JobOffer, JobStatus, RunStats
+
+TRACKER_COLUMNS = (
+    "status",
+    "match_score",
+    "company",
+    "title",
+    "contract_type",
+    "location",
+    "language",
+    "posted_date",
+    "easy_apply",
+    "years_required",
+    "required_languages",
+    "language_levels",
+    "match_reason",
+    "letter_path",
+    "url",
+    "job_id",
+    "source",
+    "fetched_at",
+    "content_hash",
+    "description",
+    "last_seen_at",
+    "times_seen",
+    "evaluated_at",
+    "duplicate_of",
+)
+
+_COLUMN_WIDTHS = {
+    "status": 14,
+    "match_score": 13,
+    "company": 24,
+    "title": 38,
+    "contract_type": 14,
+    "location": 24,
+    "language": 10,
+    "posted_date": 14,
+    "easy_apply": 12,
+    "years_required": 22,
+    "required_languages": 22,
+    "language_levels": 38,
+    "match_reason": 52,
+    "letter_path": 40,
+    "url": 46,
+    "job_id": 22,
+    "source": 18,
+    "fetched_at": 22,
+    "content_hash": 20,
+    "description": 60,
+    "last_seen_at": 22,
+    "times_seen": 12,
+    "evaluated_at": 22,
+    "duplicate_of": 46,
+}
+
+_MIGRATION_COLUMN_DEFS: tuple[tuple[str, str], ...] = (
+    ("easy_apply", "TEXT NOT NULL DEFAULT ''"),
+    ("years_required", "TEXT NOT NULL DEFAULT ''"),
+    ("required_languages", "TEXT NOT NULL DEFAULT ''"),
+    ("language_levels", "TEXT NOT NULL DEFAULT ''"),
+    ("last_seen_at", "TEXT NOT NULL DEFAULT ''"),
+    ("times_seen", "INTEGER NOT NULL DEFAULT 1"),
+    ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+    ("evaluated_at", "TEXT NOT NULL DEFAULT ''"),
+    ("duplicate_of", "TEXT NOT NULL DEFAULT ''"),
+)
+
+_STATUS_FILLS = {
+    JobStatus.DRAFTED.value: PatternFill("solid", fgColor="D9EAD3"),
+    JobStatus.SHORTLISTED.value: PatternFill("solid", fgColor="CFE2F3"),
+    JobStatus.APPLIED.value: PatternFill("solid", fgColor="B6D7A8"),
+    JobStatus.NEW.value: PatternFill("solid", fgColor="FFF2CC"),
+    JobStatus.DUPLICATE.value: PatternFill("solid", fgColor="E6E6E6"),
+    JobStatus.REJECTED.value: PatternFill("solid", fgColor="F4CCCC"),
+    JobStatus.EXPIRED.value: PatternFill("solid", fgColor="EFEFEF"),
+}
+
+_ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _parse_iso_date(raw: str) -> Optional[datetime]:
+    m = _ISO_DATE_PREFIX_RE.match((raw or "").strip())
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _atomic_replace(tmp_path: Path, target_path: Path, pending_path: Path) -> Path:
+    """Atomically move `tmp_path` onto `target_path`, falling back to `pending_path` on Windows lock."""
+    try:
+        os.replace(str(tmp_path), str(target_path))
+        return target_path
+    except PermissionError:
+        print(
+            f"[warn] '{target_path}' is currently locked (e.g. open in Excel). "
+            f"Saved latest export to '{pending_path}' instead."
+        )
+        os.replace(str(tmp_path), str(pending_path))
+        return pending_path
+
+
+class JobStorage:
+    """SQLite storage manager with WAL durability, lifecycle tracking, and atomic exports."""
+
+    def __init__(self, db_path: str | Path = "jobs.db") -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Yield a SQLite connection that commits/rolls back and closes deterministically."""
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout = 5000")
+            with conn:
+                yield conn
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL DEFAULT '',
+                    company TEXT NOT NULL DEFAULT '',
+                    location TEXT NOT NULL DEFAULT '',
+                    contract_type TEXT NOT NULL DEFAULT '',
+                    posted_date TEXT NOT NULL DEFAULT '',
+                    url TEXT NOT NULL UNIQUE,
+                    description TEXT NOT NULL DEFAULT '',
+                    language TEXT NOT NULL DEFAULT '',
+                    fetched_at TEXT NOT NULL DEFAULT '',
+                    content_hash TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'NEW',
+                    match_score INTEGER,
+                    match_reason TEXT NOT NULL DEFAULT '',
+                    letter_path TEXT NOT NULL DEFAULT '',
+                    easy_apply TEXT NOT NULL DEFAULT '',
+                    years_required TEXT NOT NULL DEFAULT '',
+                    required_languages TEXT NOT NULL DEFAULT '',
+                    language_levels TEXT NOT NULL DEFAULT '',
+                    dedup_reason TEXT NOT NULL DEFAULT '',
+                    last_seen_at TEXT NOT NULL DEFAULT '',
+                    times_seen INTEGER NOT NULL DEFAULT 1,
+                    updated_at TEXT NOT NULL DEFAULT '',
+                    evaluated_at TEXT NOT NULL DEFAULT '',
+                    duplicate_of TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            # Safe idempotent migration for pre-existing jobs.db files.
+            existing_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(jobs)").fetchall()
+            }
+            for col_name, col_def in _MIGRATION_COLUMN_DEFS:
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_def}")
+
+            # Backfill legacy rows once.
+            conn.execute("UPDATE jobs SET last_seen_at = fetched_at WHERE last_seen_at = ''")
+            conn.execute("UPDATE jobs SET updated_at = fetched_at WHERE updated_at = ''")
+
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_at TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    fetched INTEGER NOT NULL DEFAULT 0,
+                    new_count INTEGER NOT NULL DEFAULT 0,
+                    duplicate_count INTEGER NOT NULL DEFAULT 0,
+                    shortlisted_count INTEGER NOT NULL DEFAULT 0,
+                    drafted_count INTEGER NOT NULL DEFAULT 0,
+                    notes TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_company ON jobs(company)")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_jobs_source_status ON jobs(source, status)"
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_last_seen ON jobs(last_seen_at)")
+
+    @staticmethod
+    def _row_to_job(row: sqlite3.Row) -> JobOffer:
+        keys = set(row.keys())
+        return JobOffer(
+            job_id=row["job_id"] or "",
+            source=row["source"] or "",
+            title=row["title"] or "",
+            company=row["company"] or "",
+            location=row["location"] or "",
+            contract_type=row["contract_type"] or "",
+            posted_date=row["posted_date"] or "",
+            url=row["url"] or "",
+            description=row["description"] or "",
+            language=row["language"] or "",
+            fetched_at=row["fetched_at"] or "",
+            content_hash=row["content_hash"] or "",
+            status=row["status"] or JobStatus.NEW.value,
+            match_score=row["match_score"],
+            match_reason=row["match_reason"] or "",
+            letter_path=row["letter_path"] or "",
+            easy_apply=(row["easy_apply"] or "") if "easy_apply" in keys else "",
+            years_required=(row["years_required"] or "") if "years_required" in keys else "",
+            required_languages=(row["required_languages"] or "") if "required_languages" in keys else "",
+            language_levels=(row["language_levels"] or "") if "language_levels" in keys else "",
+            last_seen_at=(row["last_seen_at"] or "") if "last_seen_at" in keys else "",
+            times_seen=int(row["times_seen"] or 1) if "times_seen" in keys else 1,
+            updated_at=(row["updated_at"] or "") if "updated_at" in keys else "",
+            evaluated_at=(row["evaluated_at"] or "") if "evaluated_at" in keys else "",
+            duplicate_of=(row["duplicate_of"] or "") if "duplicate_of" in keys else "",
+        )
+
+    def get_all_jobs(self) -> list[JobOffer]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM jobs
+                ORDER BY
+                    CASE status
+                        WHEN 'SHORTLISTED' THEN 1
+                        WHEN 'DRAFTED' THEN 2
+                        WHEN 'APPLIED' THEN 3
+                        WHEN 'NEW' THEN 4
+                        WHEN 'REJECTED' THEN 5
+                        WHEN 'EXPIRED' THEN 6
+                        WHEN 'DUPLICATE' THEN 7
+                        ELSE 8
+                    END,
+                    COALESCE(match_score, -1) DESC,
+                    fetched_at DESC,
+                    id DESC
+                """
+            ).fetchall()
+        return [self._row_to_job(r) for r in rows]
+
+    def get_jobs_by_status(self, status: str) -> list[JobOffer]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM jobs WHERE status = ? ORDER BY COALESCE(match_score, -1) DESC, id DESC",
+                (status,),
+            ).fetchall()
+        return [self._row_to_job(r) for r in rows]
+
+    def get_status_counts(self) -> dict[str, int]:
+        """Return `{status: count}` summary across all stored rows."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) AS cnt FROM jobs GROUP BY status"
+            ).fetchall()
+        return {str(r["status"]): int(r["cnt"]) for r in rows}
+
+    def insert_job(
+        self,
+        job: JobOffer,
+        dedup_reason: Optional[str] = None,
+        duplicate_of: str = "",
+    ) -> bool:
+        """Insert a job offer. Returns True if inserted, False if canonical URL already exists."""
+        now_iso = job.fetched_at or _utc_now_iso()
+        last_seen = job.last_seen_at or now_iso
+        updated = job.updated_at or now_iso
+        times_seen = max(1, int(job.times_seen or 1))
+        dup_target = duplicate_of or job.duplicate_of or ""
+
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT OR IGNORE INTO jobs (
+                    job_id, source, title, company, location, contract_type,
+                    posted_date, url, description, language, fetched_at,
+                    content_hash, status, match_score, match_reason, letter_path,
+                    easy_apply, years_required, required_languages, language_levels,
+                    dedup_reason, last_seen_at, times_seen, updated_at,
+                    evaluated_at, duplicate_of
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job.job_id,
+                    job.source,
+                    job.title,
+                    job.company,
+                    job.location,
+                    job.contract_type,
+                    job.posted_date,
+                    job.url,
+                    job.description,
+                    job.language,
+                    job.fetched_at or now_iso,
+                    job.content_hash,
+                    job.status,
+                    job.match_score,
+                    job.match_reason,
+                    job.letter_path,
+                    job.easy_apply,
+                    job.years_required,
+                    job.required_languages,
+                    job.language_levels,
+                    dedup_reason or "",
+                    last_seen,
+                    times_seen,
+                    updated,
+                    job.evaluated_at,
+                    dup_target,
+                ),
+            )
+            return cursor.rowcount > 0
+
+    def touch_seen(self, url: str, seen_at: Optional[str] = None) -> bool:
+        """Record that an existing job URL was re-observed without modifying its status."""
+        if not url:
+            return False
+        ts = seen_at or _utc_now_iso()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE jobs
+                SET last_seen_at = ?,
+                    updated_at = ?,
+                    times_seen = COALESCE(times_seen, 1) + 1
+                WHERE url = ?
+                """,
+                (ts, ts, url),
+            )
+            return cursor.rowcount > 0
+
+    def update_score(self, url: str, score: int, reason: str, status: str) -> None:
+        now_iso = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE jobs
+                SET match_score = ?,
+                    match_reason = ?,
+                    status = ?,
+                    evaluated_at = ?,
+                    updated_at = ?
+                WHERE url = ?
+                """,
+                (int(score), reason, status, now_iso, now_iso, url),
+            )
+
+    def update_letter(
+        self, url: str, letter_path: str, status: str = JobStatus.DRAFTED.value
+    ) -> None:
+        now_iso = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE jobs
+                SET letter_path = ?,
+                    status = ?,
+                    updated_at = ?
+                WHERE url = ?
+                """,
+                (str(letter_path), status, now_iso, url),
+            )
+
+    def find_job(self, url: str = "", job_id: str = "") -> Optional[JobOffer]:
+        """Find an existing job by canonical URL first, then exact or prefix job_id."""
+        with self._connect() as conn:
+            if url:
+                row = conn.execute("SELECT * FROM jobs WHERE url = ?", (url,)).fetchone()
+                if row is not None:
+                    return self._row_to_job(row)
+            if job_id:
+                row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+                if row is not None:
+                    return self._row_to_job(row)
+                row = conn.execute(
+                    "SELECT * FROM jobs WHERE job_id LIKE ? ORDER BY id DESC LIMIT 1",
+                    (f"{job_id}%",),
+                ).fetchone()
+                if row is not None:
+                    return self._row_to_job(row)
+        return None
+
+    def update_job_enrichment(
+        self,
+        url: str,
+        description: str,
+        language: str,
+        content_hash: str,
+        title: str = "",
+        company: str = "",
+        location: str = "",
+        contract_type: str = "",
+        posted_date: str = "",
+        easy_apply: str = "",
+        years_required: str = "",
+        required_languages: str = "",
+        language_levels: str = "",
+        overwrite_metadata: bool = False,
+    ) -> None:
+        """Update description, language, content_hash, extracted metadata, and base fields.
+
+        When overwrite_metadata=False (default), only blank base fields are filled.
+        When overwrite_metadata=True, non-empty incoming values replace existing base fields.
+        """
+        overwrite = 1 if overwrite_metadata else 0
+        now_iso = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE jobs
+                SET description = ?,
+                    language = ?,
+                    content_hash = ?,
+                    title = CASE WHEN ? != '' AND (? = 1 OR TRIM(title) = '') THEN ? ELSE title END,
+                    company = CASE WHEN ? != '' AND (? = 1 OR TRIM(company) = '') THEN ? ELSE company END,
+                    location = CASE WHEN ? != '' AND (? = 1 OR TRIM(location) = '') THEN ? ELSE location END,
+                    contract_type = CASE WHEN ? != '' AND (? = 1 OR TRIM(contract_type) = '') THEN ? ELSE contract_type END,
+                    posted_date = CASE WHEN ? != '' AND (? = 1 OR TRIM(posted_date) = '') THEN ? ELSE posted_date END,
+                    easy_apply = CASE WHEN ? != '' THEN ? ELSE easy_apply END,
+                    years_required = CASE WHEN ? != '' THEN ? ELSE years_required END,
+                    required_languages = CASE WHEN ? != '' THEN ? ELSE required_languages END,
+                    language_levels = CASE WHEN ? != '' THEN ? ELSE language_levels END,
+                    last_seen_at = ?,
+                    updated_at = ?
+                WHERE url = ?
+                """,
+                (
+                    description,
+                    language,
+                    content_hash,
+                    title, overwrite, title,
+                    company, overwrite, company,
+                    location, overwrite, location,
+                    contract_type, overwrite, contract_type,
+                    posted_date, overwrite, posted_date,
+                    easy_apply, easy_apply,
+                    years_required, years_required,
+                    required_languages, required_languages,
+                    language_levels, language_levels,
+                    now_iso,
+                    now_iso,
+                    url,
+                ),
+            )
+
+    def mark_duplicate(
+        self,
+        url: str,
+        dedup_reason: str,
+        duplicate_of: str = "",
+    ) -> None:
+        """Mark an existing row as DUPLICATE with audit reason and canonical target URL."""
+        now_iso = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE jobs
+                SET status = ?,
+                    dedup_reason = ?,
+                    duplicate_of = ?,
+                    updated_at = ?
+                WHERE url = ?
+                """,
+                (JobStatus.DUPLICATE.value, dedup_reason, duplicate_of, now_iso, url),
+            )
+
+    def expire_stale_jobs(
+        self,
+        stale_days: int,
+        *,
+        now: Optional[datetime] = None,
+    ) -> int:
+        """Soft-archive untouched NEW/SHORTLISTED rows not re-seen for `stale_days`.
+
+        Preserves dedup history (never deletes rows) and never touches APPLIED,
+        DRAFTED, REJECTED, or DUPLICATE rows.
+        """
+        if stale_days <= 0:
+            return 0
+        ref = now or datetime.now(timezone.utc)
+        now_iso = ref.replace(microsecond=0).isoformat()
+        target_statuses = (JobStatus.NEW.value, JobStatus.SHORTLISTED.value)
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT url, COALESCE(NULLIF(last_seen_at, ''), fetched_at) AS seen_ts
+                FROM jobs
+                WHERE status IN (?, ?)
+                """,
+                target_statuses,
+            ).fetchall()
+
+            to_expire: list[str] = []
+            for row in rows:
+                seen_dt = _parse_iso_date(str(row["seen_ts"] or ""))
+                if seen_dt is None:
+                    continue
+                if (ref.date() - seen_dt.date()).days >= stale_days:
+                    to_expire.append(str(row["url"]))
+
+            if not to_expire:
+                return 0
+
+            conn.executemany(
+                """
+                UPDATE jobs
+                SET status = ?, updated_at = ?
+                WHERE url = ? AND status IN (?, ?)
+                """,
+                [
+                    (JobStatus.EXPIRED.value, now_iso, url, *target_statuses)
+                    for url in to_expire
+                ],
+            )
+            return len(to_expire)
+
+    def prune_non_matching_new(self, keep_fn: Callable[[JobOffer], bool]) -> int:
+        """Delete NEW rows that fail keep_fn. Never deletes SHORTLISTED, DRAFTED, APPLIED, or REJECTED."""
+        new_jobs = self.get_jobs_by_status(JobStatus.NEW.value)
+        to_delete = [j.url for j in new_jobs if not keep_fn(j)]
+        if not to_delete:
+            return 0
+        with self._connect() as conn:
+            conn.executemany(
+                "DELETE FROM jobs WHERE url = ? AND status = ?",
+                [(url, JobStatus.NEW.value) for url in to_delete],
+            )
+        return len(to_delete)
+
+    def delete_duplicates(self) -> int:
+        """Delete all rows marked DUPLICATE from SQLite and return the number deleted."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM jobs WHERE status = ?",
+                (JobStatus.DUPLICATE.value,),
+            )
+            return cursor.rowcount
+
+    @staticmethod
+    def reset_database(
+        db_path: str | Path,
+        *,
+        excel_path: Optional[str | Path] = None,
+        csv_path: Optional[str | Path] = None,
+        backup_dir: Optional[str | Path] = "output/backups",
+    ) -> Optional[Path]:
+        """Back up an existing SQLite DB (WAL-safe) and remove DB + tracker files for a fresh start."""
+        db = Path(db_path)
+        backup_path: Optional[Path] = None
+
+        if db.exists() and backup_dir is not None:
+            b_dir = Path(backup_dir)
+            b_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+            backup_path = b_dir / f"{db.stem}_{stamp}.db"
+            with closing(sqlite3.connect(str(db))) as src, closing(
+                sqlite3.connect(str(backup_path))
+            ) as dst:
+                src.backup(dst)
+
+        for target in (db, Path(f"{db}-wal"), Path(f"{db}-shm")):
+            target.unlink(missing_ok=True)
+
+        for export_file in (excel_path, csv_path):
+            if not export_file:
+                continue
+            p = Path(export_file)
+            if not p.exists():
+                continue
+            try:
+                p.unlink()
+            except PermissionError:
+                print(
+                    f"[warn] Could not remove '{p}' because it is currently open/locked. "
+                    "Close it before exporting to avoid a .pending file."
+                )
+
+        return backup_path
+
+    def log_run(self, stats: RunStats, source: str) -> None:
+        run_at = _utc_now_iso()
+        notes = stats.stopped_reason or ""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO runs (
+                    run_at, source, fetched, new_count, duplicate_count,
+                    shortlisted_count, drafted_count, notes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_at,
+                    source,
+                    stats.fetched,
+                    stats.new,
+                    stats.total_duplicates,
+                    stats.shortlisted,
+                    stats.drafted,
+                    notes,
+                ),
+            )
+
+    def export_tracker(
+        self,
+        excel_path: str | Path = "jobs_tracker.xlsx",
+        csv_path: Optional[str | Path] = "jobs_tracker.csv",
+    ) -> tuple[Path, Optional[Path]]:
+        """Atomically export stored jobs to Excel (.xlsx) and optional UTF-8-SIG CSV."""
+        jobs = self.get_all_jobs()
+        xlsx = Path(excel_path)
+        xlsx.parent.mkdir(parents=True, exist_ok=True)
+        tmp_xlsx = xlsx.parent / f".{xlsx.stem}.tmp.xlsx"
+        pending_xlsx = xlsx.parent / f"{xlsx.stem}.pending.xlsx"
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Jobs Tracker"
+
+        header_font = Font(bold=True, color="FFFFFF", size=11)
+        header_fill = PatternFill("solid", fgColor="1F4E78")
+        header_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+        ws.append(list(TRACKER_COLUMNS))
+        for col_idx, col_name in enumerate(TRACKER_COLUMNS, start=1):
+            cell = ws.cell(row=1, column=col_idx)
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = header_align
+            ws.column_dimensions[get_column_letter(col_idx)].width = _COLUMN_WIDTHS.get(
+                col_name, 20
+            )
+        ws.row_dimensions[1].height = 24
+
+        link_font = Font(color="0563C1", underline="single")
+        body_align = Alignment(horizontal="left", vertical="top", wrap_text=True)
+
+        for row_idx, job in enumerate(jobs, start=2):
+            data = job.to_dict()
+            row_values = []
+            for col in TRACKER_COLUMNS:
+                val = data.get(col, "")
+                if col == "description" and isinstance(val, str) and len(val) > 32000:
+                    val = val[:32000] + "\n...[truncated for Excel cell limit]"
+                row_values.append(val)
+            ws.append(row_values)
+
+            status_fill = _STATUS_FILLS.get(job.status)
+            for col_idx, col_name in enumerate(TRACKER_COLUMNS, start=1):
+                cell = ws.cell(row=row_idx, column=col_idx)
+                cell.alignment = body_align
+                if col_name == "status" and status_fill is not None:
+                    cell.fill = status_fill
+                elif col_name == "url" and isinstance(cell.value, str) and cell.value.startswith("http"):
+                    cell.hyperlink = cell.value
+                    cell.font = link_font
+
+            ws.row_dimensions[row_idx].height = 42
+
+        ws.freeze_panes = "A2"
+        last_col = get_column_letter(len(TRACKER_COLUMNS))
+        ws.auto_filter.ref = f"A1:{last_col}{max(len(jobs) + 1, 1)}"
+
+        try:
+            wb.save(str(tmp_xlsx))
+            saved_xlsx = _atomic_replace(tmp_xlsx, xlsx, pending_xlsx)
+        except Exception:
+            if tmp_xlsx.exists():
+                tmp_xlsx.unlink(missing_ok=True)
+            raise
+
+        saved_csv: Optional[Path] = None
+        if csv_path:
+            csv_target = Path(csv_path)
+            csv_target.parent.mkdir(parents=True, exist_ok=True)
+            tmp_csv = csv_target.parent / f".{csv_target.stem}.tmp.csv"
+            pending_csv = csv_target.parent / f"{csv_target.stem}.pending.csv"
+            try:
+                with tmp_csv.open("w", encoding="utf-8-sig", newline="") as fh:
+                    writer = csv.DictWriter(fh, fieldnames=list(TRACKER_COLUMNS))
+                    writer.writeheader()
+                    for job in jobs:
+                        data = job.to_dict()
+                        writer.writerow({col: data.get(col, "") for col in TRACKER_COLUMNS})
+                saved_csv = _atomic_replace(tmp_csv, csv_target, pending_csv)
+            except Exception:
+                if tmp_csv.exists():
+                    tmp_csv.unlink(missing_ok=True)
+                raise
+
+        return saved_xlsx, saved_csv

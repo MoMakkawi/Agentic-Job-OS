@@ -1,0 +1,21 @@
+# Secrets & environment
+.env
+
+# Local databases & generated trackers
+*.db
+*.db-wal
+*.db-shm
+jobs_tracker*.xlsx
+jobs_tracker*.csv
+output/
+
+# Personal CV files
+cv/*.pdf
+
+# Python / testing caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.deepeval/
+.venv/
+venv/

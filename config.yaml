@@ -1,0 +1,87 @@
+# Active sources to scan when running with `--source all` (default)
+sources:
+  - "hellowork"
+  - "ats_boards"
+  - "jobteaser"
+  - "welcometothejungle"
+
+# Verified public company ATS career boards (full descriptions, zero API keys needed)
+ats_boards:
+  # Ashby
+  - {provider: "ashby", slug: "alan", company: "Alan"}
+  - {provider: "ashby", slug: "pennylane", company: "Pennylane"}
+  - {provider: "ashby", slug: "qonto", company: "Qonto"}
+  - {provider: "ashby", slug: "dust", company: "Dust"}
+  - {provider: "ashby", slug: "n8n", company: "n8n"}
+  - {provider: "ashby", slug: "elevenlabs", company: "ElevenLabs"}
+  - {provider: "ashby", slug: "cohere", company: "Cohere"}
+  - {provider: "ashby", slug: "openai", company: "OpenAI"}
+  # Lever
+  - {provider: "lever", slug: "blablacar", company: "BlaBlaCar"}
+  # Greenhouse
+  - {provider: "greenhouse", slug: "dataiku", company: "Dataiku"}
+  - {provider: "greenhouse", slug: "algolia", company: "Algolia"}
+  - {provider: "greenhouse", slug: "mirakl", company: "Mirakl"}
+  - {provider: "greenhouse", slug: "datadog", company: "Datadog"}
+  - {provider: "greenhouse", slug: "stripe", company: "Stripe"}
+  - {provider: "greenhouse", slug: "anthropic", company: "Anthropic"}
+  - {provider: "greenhouse", slug: "celonis", company: "Celonis"}
+  - {provider: "greenhouse", slug: "cloudflare", company: "Cloudflare"}
+  - {provider: "greenhouse", slug: "databricks", company: "Databricks"}
+  - {provider: "greenhouse", slug: "mongodb", company: "MongoDB"}
+  - {provider: "greenhouse", slug: "gitlab", company: "GitLab"}
+  - {provider: "greenhouse", slug: "adyen", company: "Adyen"}
+  # SmartRecruiters
+  - {provider: "smartrecruiters", slug: "Sodexo", company: "Sodexo"}
+  - {provider: "smartrecruiters", slug: "Ubisoft2", company: "Ubisoft"}
+  - {provider: "smartrecruiters", slug: "LVMH", company: "LVMH"}
+  - {provider: "smartrecruiters", slug: "BoschGroup", company: "Bosch"}
+
+# Search Parameters (Edit before running)
+jobteaser_sitemap_url: "https://assets-cf.jobteaser.com/sitemaps/sitemap.xml"
+wttj_sitemap_url: "https://www.welcometothejungle.com/sitemaps/index.xml.gz"
+hellowork_url: "https://www.hellowork.com/fr-fr/emploi/recherche.html"
+hellowork_fetch_details: true
+jobteaser_fetch_details: true
+
+# Single shared filter file used by ALL scrapers (hellowork, jobteaser, welcometothejungle, ats_boards)
+# and `main.py --prune-non-matching`. Edit `filters.yaml` or override per run with `--filters <file>`.
+filters_path: "filters.yaml"
+
+# Point this to your actual CV file (.pdf, .md, or .txt)
+cv_path: "./cv/MAKKAWI_Mohamad_CV_.pdf"
+
+# Minimum match score (0-100) to shortlist a job and generate a motivation letter
+min_match_score: 70
+
+# Scraping rate limit & safety settings
+scraper:
+  # Keep listing_only: true to scan ALL official sitemaps safely without hitting anti-bot gates.
+  # 0 = scan ALL sitemap shards (9 JobTeaser + 12 WTTJ) with NO cap on matching jobs.
+  listing_only: true
+  min_delay_sec: 1.5
+  max_delay_sec: 3.0
+  max_pages: 0
+  max_jobs_per_run: 0
+  timeout_ms: 25000
+
+# 3-layer deduplication threshold (0.0 - 1.0)
+dedup:
+  fuzzy_threshold: 0.85
+
+# Persistent storage & outputs
+storage:
+  db_path: "jobs.db"
+  excel_path: "jobs_tracker.xlsx"
+  csv_path: "jobs_tracker.csv"
+  letters_dir: "output/letters"
+  # Soft-archive untouched NEW/SHORTLISTED offers not re-seen for 21 days (~7 missed 3-day runs).
+  # Keeps dedup history intact so expired offers are not re-inserted as new. Set null to disable.
+  expire_stale_days: 21
+
+# LLM provider for Stage 3 scoring and Stage 4 motivation letter drafting
+llm:
+  provider: "auto"
+  models:
+    gemini: "gemini-2.5-flash"
+    ollama: "llama3.2"

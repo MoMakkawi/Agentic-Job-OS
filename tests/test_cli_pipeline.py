@@ -1,0 +1,354 @@
+"""End-to-end CLI pipeline tests (enrichment, partial saves, recurring lifecycle)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from conftest import make_job as _make_job
+from core.dedup import compute_content_hash
+from core.models import JobOffer, JobStatus
+from core.storage import JobStorage
+
+
+def test_main_preserves_partial_offers_and_continues_to_next_source(tmp_path: Path, monkeypatch):
+    import yaml
+    import main as cli_main
+    from scrapers.base import HumanInterventionRequiredError
+
+    cfg_path = tmp_path / "config.yaml"
+    db_path = tmp_path / "jobs.db"
+    xlsx_path = tmp_path / "jobs_tracker.xlsx"
+    csv_path = tmp_path / "jobs_tracker.csv"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "sources": ["jobteaser", "welcometothejungle"],
+                "keywords": ["Product Manager"],
+                "storage": {
+                    "db_path": str(db_path),
+                    "excel_path": str(xlsx_path),
+                    "csv_path": str(csv_path),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    partial_jt = _make_job(
+        url="https://www.jobteaser.com/fr/job-offers/11111111-2222-3333-4444-555555555555-pm",
+        job_id="11111111-2222-3333-4444-555555555555",
+        title="Junior Product Manager",
+        company="Partial Co",
+        location="Paris",
+        description="",
+    )
+    partial_jt.content_hash = ""
+
+    wttj_offer = JobOffer(
+        job_id="wttj-next-co-pm_paris",
+        source="welcometothejungle",
+        title="Product Manager",
+        company="Next Co",
+        location="Paris",
+        contract_type="CDI",
+        posted_date="2026-12-20",
+        url="https://www.welcometothejungle.com/fr/companies/next-co/jobs/pm_paris",
+        description="",
+        language="fr",
+        fetched_at="2026-12-20T12:00:00+00:00",
+        content_hash="",
+    )
+
+    class _MockJobTeaser:
+        def scrape(self, **kwargs):
+            raise HumanInterventionRequiredError(
+                reason="HTTP 403 on page 2",
+                url="https://www.jobteaser.com/fr/job-offers?q=Product+Manager&page=2",
+                partial_offers=[partial_jt],
+            )
+
+    class _MockWTTJ:
+        def scrape(self, **kwargs):
+            return [wttj_offer]
+
+    monkeypatch.setitem(cli_main.SCRAPERS, "jobteaser", _MockJobTeaser)
+    monkeypatch.setitem(cli_main.SCRAPERS, "welcometothejungle", _MockWTTJ)
+
+    exit_code = cli_main.main(["--config", str(cfg_path), "--max-pages", "2"])
+    assert exit_code == 0
+
+    storage = JobStorage(db_path)
+    all_jobs = storage.get_all_jobs()
+    sources = {j.source for j in all_jobs}
+    assert len(all_jobs) == 2
+    assert sources == {"jobteaser", "welcometothejungle"}
+    assert xlsx_path.exists()
+    assert csv_path.exists()
+
+
+
+def test_main_enriches_existing_undescribed_jobteaser_row(tmp_path, monkeypatch):
+    import main as main_mod
+    import yaml
+
+    db_path = tmp_path / "jobs.db"
+    xlsx_path = tmp_path / "jobs_tracker.xlsx"
+    csv_path = tmp_path / "jobs_tracker.csv"
+    cv_path = tmp_path / "cv.md"
+    cv_path.write_text("Junior Product Manager, SQL, Agile, Paris, English C1, French native.", encoding="utf-8")
+
+    jt_url = "https://www.jobteaser.com/fr/job-offers/55555555-5555-5555-5555-555555555555-deloitte-product-manager-cdi-paris"
+    storage = JobStorage(db_path)
+    storage.insert_job(
+        JobOffer(
+            job_id="55555555-5555-5555-5555-555555555555",
+            source="jobteaser",
+            title="Deloitte Product Manager CDI Paris",
+            company="",
+            location="Paris",
+            contract_type="CDI",
+            posted_date="2026-12-10",
+            url=jt_url,
+            description="",
+            language="fr",
+            fetched_at="2026-12-15T10:00:00+00:00",
+            content_hash="",
+            status=JobStatus.NEW.value,
+        )
+    )
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "sources": ["jobteaser"],
+                "keywords": ["Product Manager"],
+                "contract_types": ["CDI"],
+                "cv_path": str(cv_path),
+                "min_match_score": 50,
+                "jobteaser_fetch_details": True,
+                "storage": {
+                    "db_path": str(db_path),
+                    "excel_path": str(xlsx_path),
+                    "csv_path": str(csv_path),
+                    "letters_dir": str(tmp_path / "letters"),
+                },
+                "llm": {"provider": "heuristic"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    enriched = JobOffer(
+        job_id="55555555-5555-5555-5555-555555555555",
+        source="jobteaser",
+        title="Junior Product Manager",
+        company="Deloitte France",
+        location="Paris - 75",
+        contract_type="CDI",
+        posted_date="2026-12-18",
+        url=jt_url,
+        description=(
+            "Join Deloitte France as a Junior Product Manager in Paris. "
+            "You will work with engineering, manage Agile backlog, and run SQL analyses. "
+            "English C1 and French native required."
+        ),
+        language="en",
+        fetched_at="2026-12-22T10:00:00+00:00",
+        content_hash=compute_content_hash(
+            "Join Deloitte France as a Junior Product Manager in Paris. "
+            "You will work with engineering, manage Agile backlog, and run SQL analyses. "
+            "English C1 and French native required."
+        ),
+        status=JobStatus.NEW.value,
+        easy_apply="Yes",
+        years_required="0-2 years",
+        required_languages="English, French",
+        language_levels="English (C1), French (Native)",
+    )
+
+    class _FakeJTScraper:
+        def __init__(self):
+            self._on_offer = None
+
+        def configure_incremental(self, known_described_urls=None, on_offer=None):
+            assert jt_url not in (known_described_urls or set())
+            self._on_offer = on_offer
+
+        def scrape(self, config, max_pages=None, max_jobs=None, keyword_override=None, listing_only=None):
+            if self._on_offer is not None:
+                self._on_offer(enriched)
+            return [enriched]
+
+    monkeypatch.setitem(main_mod.SCRAPERS, "jobteaser", _FakeJTScraper)
+    exit_code = main_mod.main(["--config", str(cfg_path), "--source", "jobteaser"])
+    assert exit_code == 0
+
+    stored = storage.find_job(url=jt_url)
+    assert stored is not None
+    assert stored.title == "Junior Product Manager"
+    assert stored.company == "Deloitte France"
+    assert stored.location == "Paris - 75"
+    assert stored.posted_date == "2026-12-18"
+    assert stored.easy_apply == "Yes"
+    assert stored.years_required == "0-2 years"
+    assert "Join Deloitte France" in stored.description
+    assert stored.match_score is not None
+    assert stored.status in (JobStatus.SHORTLISTED.value, JobStatus.REJECTED.value)
+
+
+def test_main_catch_only_and_recurring_resighting_touch_seen(tmp_path: Path, monkeypatch):
+    import yaml
+    import main as main_mod
+
+    db_path = tmp_path / "jobs.db"
+    xlsx_path = tmp_path / "jobs_tracker.xlsx"
+    csv_path = tmp_path / "jobs_tracker.csv"
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "sources": ["hellowork"],
+                "keywords": ["Product Manager"],
+                "contract_types": ["CDI"],
+                "storage": {
+                    "db_path": str(db_path),
+                    "excel_path": str(xlsx_path),
+                    "csv_path": str(csv_path),
+                    "letters_dir": str(tmp_path / "letters"),
+                    "expire_stale_days": 21,
+                },
+                "llm": {"provider": "heuristic"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    offer = JobOffer(
+        job_id="hw-999",
+        source="hellowork",
+        title="Junior Product Manager",
+        company="Acme France",
+        location="Paris - 75",
+        contract_type="CDI",
+        posted_date="2026-12-20",
+        url="https://www.hellowork.com/fr-fr/emplois/999.html",
+        description="A full job description for a Junior Product Manager role in Paris with SQL and Agile.",
+        language="en",
+        fetched_at="2026-12-20T10:00:00+00:00",
+        content_hash=compute_content_hash(
+            "A full job description for a Junior Product Manager role in Paris with SQL and Agile."
+        ),
+    )
+
+    class _FakeHW:
+        def configure_incremental(self, known_described_urls=None, on_offer=None):
+            pass
+
+        def scrape(self, **kwargs):
+            return [offer]
+
+    monkeypatch.setitem(main_mod.SCRAPERS, "hellowork", _FakeHW)
+
+    # Run 1 (Day 1): --catch-only keeps row as NEW without scoring.
+    assert main_mod.main(["--config", str(cfg_path), "--catch-only"]) == 0
+    storage = JobStorage(db_path)
+    row1 = storage.find_job(url=offer.url)
+    assert row1 is not None
+    assert row1.status == JobStatus.NEW.value
+    assert row1.match_score is None
+    assert row1.times_seen == 1
+
+    # Run 2 (Day 4): same URL re-sighted bumps times_seen instead of duplicating.
+    assert main_mod.main(["--config", str(cfg_path), "--catch-only"]) == 0
+    rows = storage.get_all_jobs()
+    assert len(rows) == 1
+    assert rows[0].times_seen == 2
+    assert rows[0].status == JobStatus.NEW.value
+
+
+def test_main_expire_stale_days_flag_soft_archives_old_new_rows(tmp_path: Path):
+    import yaml
+    import main as main_mod
+
+    db_path = tmp_path / "jobs.db"
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "sources": ["hellowork"],
+                "storage": {
+                    "db_path": str(db_path),
+                    "excel_path": str(tmp_path / "jobs_tracker.xlsx"),
+                    "csv_path": str(tmp_path / "jobs_tracker.csv"),
+                },
+                "llm": {"provider": "heuristic"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    storage = JobStorage(db_path)
+    old_job = JobOffer(
+        job_id="hw-old",
+        source="hellowork",
+        title="Junior PMO",
+        company="OldCo",
+        location="Paris",
+        contract_type="CDI",
+        posted_date="2026-10-01",
+        url="https://www.hellowork.com/fr-fr/emplois/101.html",
+        description="Old PMO role description with plenty of characters to be realistic.",
+        language="en",
+        fetched_at="2026-10-01T10:00:00+00:00",
+        content_hash=compute_content_hash("Old PMO role description with plenty of characters to be realistic."),
+        status=JobStatus.NEW.value,
+    )
+    storage.insert_job(old_job)
+
+    assert (
+        main_mod.main(
+            ["--config", str(cfg_path), "--skip-scrape", "--catch-only", "--expire-stale-days", "14"]
+        )
+        == 0
+    )
+    assert storage.find_job(url=old_job.url).status == JobStatus.EXPIRED.value
+
+
+def test_main_reset_db_flag_backs_up_and_rebuilds_fresh_db(tmp_path: Path):
+    import yaml
+    import main as main_mod
+
+    db_path = tmp_path / "jobs.db"
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "sources": ["hellowork"],
+                "storage": {
+                    "db_path": str(db_path),
+                    "excel_path": str(tmp_path / "jobs_tracker.xlsx"),
+                    "csv_path": str(tmp_path / "jobs_tracker.csv"),
+                },
+                "llm": {"provider": "heuristic"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    storage = JobStorage(db_path)
+    existing = _make_job(url="https://www.hellowork.com/fr-fr/emplois/555.html")
+    storage.insert_job(existing)
+
+    # --dry-run must NOT delete or back up the DB.
+    assert main_mod.main(["--config", str(cfg_path), "--reset-db", "--dry-run", "--skip-scrape"]) == 0
+    assert storage.find_job(url=existing.url) is not None
+    assert not (tmp_path / "output" / "backups").exists()
+
+    # Real run backs up old DB and rebuilds a fresh empty DB.
+    assert main_mod.main(["--config", str(cfg_path), "--reset-db", "--skip-scrape", "--catch-only"]) == 0
+    backups = list((tmp_path / "output" / "backups").glob("jobs_*.db"))
+    assert len(backups) == 1
+    assert JobStorage(backups[0]).find_job(url=existing.url) is not None
+    assert JobStorage(db_path).get_all_jobs() == []
+

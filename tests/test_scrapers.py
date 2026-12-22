@@ -1,0 +1,1100 @@
+"""Tests for ScraplingHttpClient and HelloWork, JobTeaser, WTTJ, and ATS scrapers."""
+
+from __future__ import annotations
+
+from conftest import make_job as _make_job
+from core.dedup import canonicalize_url, check_duplicate
+from core.geo import is_in_france
+from core.models import JobOffer, SearchConfig
+from scrapers.ats_boards import (
+    extract_smartrecruiters_description,
+    parse_ashby_jobs,
+    parse_greenhouse_jobs,
+    parse_lever_jobs,
+    parse_smartrecruiters_list,
+)
+from scrapers.hellowork import (
+    HelloWorkScraper,
+    build_search_url,
+    extract_hellowork_job_id,
+    parse_detail_page,
+    parse_relative_fr_date,
+    parse_search_page,
+)
+from scrapers.jobteaser import (
+    filter_jobteaser_sitemap_entries,
+    parse_jobteaser_sitemap_url,
+)
+from scrapers.welcometothejungle import filter_sitemap_entries, parse_wttj_url
+
+
+def test_canonicalize_url_wttj():
+    dirty = "http://www.welcometothejungle.com/fr/companies/ask-mona/jobs/product-manager-f-h_paris?ref=search&utm_source=digest#apply"
+    assert (
+        canonicalize_url(dirty)
+        == "https://www.welcometothejungle.com/fr/companies/ask-mona/jobs/product-manager-f-h_paris"
+    )
+
+
+
+def test_parse_wttj_url_extracts_metadata():
+    p1 = parse_wttj_url(
+        "https://www.welcometothejungle.com/fr/companies/ask-mona/jobs/product-manager-f-h_paris",
+        lastmod="2026-12-18T16:48:32+00:00",
+    )
+    assert p1 is not None
+    assert p1["language"] == "fr"
+    assert p1["company"] == "Ask Mona"
+    assert p1["title"] == "Product Manager (F/H)"
+    assert p1["location"] == "Paris"
+    assert p1["posted_date"] == "2026-12-18"
+    assert p1["job_id"].startswith("wttj-ask-mona-")
+
+    p2 = parse_wttj_url(
+        "https://www.welcometothejungle.com/fr/companies/swagelok-lyon/jobs/cdi-responsable-supply-chain-f-h_genas",
+        lastmod="2026-11-24T15:50:59+00:00",
+    )
+    assert p2 is not None
+    assert p2["contract_type"] == "CDI"
+    assert p2["location"] == "Genas"
+
+    p3 = parse_wttj_url(
+        "https://www.welcometothejungle.com/fr/companies/neocity/jobs/product-manager_paris_NEOCI_6pYGOyV",
+        lastmod="2026-11-27T18:10:34+00:00",
+    )
+    assert p3 is not None
+    assert p3["job_id"] == "NEOCI_6pYGOyV"
+    assert p3["location"] == "Paris"
+
+
+
+def test_wttj_filter_sitemap_entries():
+    config = SearchConfig(
+        keywords=["Product Manager", "AI Transformation", "Supply Chain"],
+        contract_types=["CDI", "CDD"],
+        locations=["France", "Remote", "Paris", "Lyon"],
+        languages_accepted=["en", "fr"],
+    )
+    entries = [
+        # Direct Paris match, newer -> should rank #1
+        ("https://www.welcometothejungle.com/fr/companies/ask-mona/jobs/product-manager-f-h_paris", "2026-12-18T10:00:00+00:00"),
+        # Stage should be excluded when only CDI/CDD accepted
+        ("https://www.welcometothejungle.com/fr/companies/natixis/jobs/stage-product-manager-f-h_paris", "2026-12-19T10:00:00+00:00"),
+        # Foreign city should be excluded
+        ("https://www.welcometothejungle.com/en/companies/acme/jobs/product-manager_new-york", "2026-12-19T12:00:00+00:00"),
+        # France match (other FR city), older -> should rank after direct Paris match
+        ("https://www.welcometothejungle.com/fr/companies/betclic/jobs/product-manager_bordeaux", "2026-12-15T10:00:00+00:00"),
+        # Paris suburb match + multi-word AI Transformation keyword
+        ("https://www.welcometothejungle.com/fr/companies/bnp/jobs/ai-transformation-lead_nanterre", "2026-12-16T10:00:00+00:00"),
+        # Unrelated role
+        ("https://www.welcometothejungle.com/fr/companies/cafe/jobs/senior-barista_paris", "2026-12-19T10:00:00+00:00"),
+    ]
+    offers = filter_sitemap_entries(entries, config)
+    urls = [o.url for o in offers]
+    assert len(offers) == 3
+    assert "ask-mona" in urls[0]
+    assert "bnp" in urls[1]
+    assert "betclic" in urls[2]
+    assert all(o.source == "welcometothejungle" for o in offers)
+
+
+
+def test_jobteaser_sitemap_parsing_and_filtering():
+    config = SearchConfig(
+        keywords=["Product Manager", "Product Owner", "Operations", "Project Manager", "Digital Transformation", "AI Transformation"],
+        contract_types=["CDI", "CDD"],
+        france_only=True,
+        entry_level_only=True,
+        exclude_title_terms=["senior", "lead", "director", "confirme"],
+    )
+    parsed = parse_jobteaser_sitemap_url(
+        "https://www.jobteaser.com/fr/job-offers/1c62f5a1-d217-4bc2-81f2-80a3f31eb980-theodo-product-manager-cdi-paris-theodo",
+        lastmod="2026-11-18T10:21:56+01:00",
+    )
+    assert parsed is not None
+    assert parsed["job_id"] == "1c62f5a1-d217-4bc2-81f2-80a3f31eb980"
+    assert parsed["location"] == "Paris"
+    assert parsed["contract_type"] == "CDI"
+    assert parsed["posted_date"] == "2026-11-18"
+
+    raw = [
+        # Keep: France + CDI + entry-level
+        ("https://www.jobteaser.com/fr/job-offers/1c62f5a1-d217-4bc2-81f2-80a3f31eb980-theodo-product-manager-cdi-paris-theodo", "2026-11-18T10:21:56+01:00"),
+        # Drop: Stage
+        ("https://www.jobteaser.com/fr/job-offers/b51d820b-5a14-4264-b58a-e9236e891aaf-ey-consultant-e-stagiaire-en-supply-chain-operations-f-h-paris", "2026-12-18T20:49:37+01:00"),
+        # Drop: Senior
+        ("https://www.jobteaser.com/fr/job-offers/22222222-d217-4bc2-81f2-80a3f31eb980-acme-senior-product-manager-cdi-paris", "2026-12-19T10:00:00+01:00"),
+        # Drop: Foreign (Munich)
+        ("https://www.jobteaser.com/fr/job-offers/33333333-d217-4bc2-81f2-80a3f31eb980-siemens-product-manager-munich", "2026-12-19T10:00:00+01:00"),
+        # Drop: Missing location evidence
+        ("https://www.jobteaser.com/en/job-offers/44444444-d217-4bc2-81f2-80a3f31eb980-wordappeal-editorial-project-manager", "2026-12-05T02:18:18+01:00"),
+    ]
+    offers = filter_jobteaser_sitemap_entries(raw, config)
+    assert len(offers) == 1
+    assert offers[0].job_id == "1c62f5a1-d217-4bc2-81f2-80a3f31eb980"
+    assert offers[0].location == "Paris"
+
+
+
+def test_wttj_filter_strict_entry_level_and_france():
+    config = SearchConfig(
+        keywords=["Product Manager", "AI Transformation"],
+        contract_types=["CDI", "CDD"],
+        france_only=True,
+        entry_level_only=True,
+        exclude_title_terms=["senior", "lead", "director", "confirme", "architecte"],
+    )
+    entries = [
+        ("https://www.welcometothejungle.com/fr/companies/ask-mona/jobs/product-manager-f-h_paris", "2026-12-18T10:00:00+00:00"),
+        ("https://www.welcometothejungle.com/fr/companies/valiantys/jobs/director-ai-enabled-devops-transformation_paris", "2026-12-19T10:00:00+00:00"),
+        ("https://www.welcometothejungle.com/fr/companies/hubvisory/jobs/product-manager-confirme-h-f_paris_HUBVI_Gw5XAo0", "2026-12-19T10:00:00+00:00"),
+        ("https://www.welcometothejungle.com/fr/companies/unknown/jobs/product-manager", "2026-12-20T10:00:00+00:00"),
+    ]
+    offers = filter_sitemap_entries(entries, config)
+    assert len(offers) == 1
+    assert "ask-mona" in offers[0].url
+
+
+
+def test_ats_parsers_all_four_providers():
+    cfg = SearchConfig(
+        keywords=["Product Manager", "Product Owner", "Operations", "Project Manager", "AI Transformation", "Digital Transformation"],
+        contract_types=["CDI", "CDD"],
+        france_only=True,
+        entry_level_only=True,
+        exclude_title_terms=["senior", "lead", "director", "head of"],
+        languages_accepted=["en", "fr"],
+    )
+
+    gh_payload = {
+        "jobs": [
+            {
+                "id": 101,
+                "title": "Junior Product Manager",
+                "location": {"name": "Paris, France"},
+                "absolute_url": "https://boards.greenhouse.io/dataiku/jobs/101",
+                "updated_at": "2026-12-19T12:00:00Z",
+                "content": "&lt;p&gt;Join Dataiku in Paris. 1-2 years of experience required. Fluent English and French (C1).&lt;/p&gt;",
+            },
+            {
+                "id": 102,
+                "title": "Senior Product Manager",
+                "location": {"name": "Paris, France"},
+                "absolute_url": "https://boards.greenhouse.io/dataiku/jobs/102",
+                "content": "5+ years",
+            },
+            {
+                "id": 103,
+                "title": "Product Manager",
+                "location": {"name": "New York, USA"},
+                "absolute_url": "https://boards.greenhouse.io/dataiku/jobs/103",
+                "content": "US role",
+            },
+        ]
+    }
+    gh_offers = parse_greenhouse_jobs(gh_payload, "Dataiku", cfg)
+    assert len(gh_offers) == 1
+    assert gh_offers[0].source == "ats:greenhouse"
+    assert gh_offers[0].easy_apply == "Yes"
+    assert gh_offers[0].years_required == "1-2 years"
+    assert "English" in gh_offers[0].required_languages
+
+    ashby_payload = {
+        "jobs": [
+            {
+                "id": "a1",
+                "title": "Operations Specialist",
+                "location": "London, UK",
+                "secondaryLocations": [{"location": "Paris, France"}],
+                "employmentType": "FullTime",
+                "publishedAt": "2026-12-18T08:00:00Z",
+                "jobUrl": "https://jobs.ashbyhq.com/alan/a1",
+                "descriptionPlain": "Manage operations in Paris with 0 to 2 years of experience. Bilingual French and English.",
+            }
+        ]
+    }
+    ashby_offers = parse_ashby_jobs(ashby_payload, "Alan", cfg)
+    assert len(ashby_offers) == 1
+    assert ashby_offers[0].source == "ats:ashby"
+    assert ashby_offers[0].location == "Paris"
+    assert ashby_offers[0].contract_type == "CDI"
+    assert ashby_offers[0].years_required == "0-2 years"
+
+    lever_payload = [
+        {
+            "id": "lv1",
+            "text": "Product Owner",
+            "categories": {"location": "Paris", "commitment": "Full-time"},
+            "country": "FR",
+            "createdAt": 1766102400000,
+            "hostedUrl": "https://jobs.lever.co/blablacar/lv1",
+            "descriptionPlain": "Rejoignez BlaBlaCar à Paris. Profil jeune diplômé, français courant et anglais B2.",
+            "lists": [{"text": "Missions", "content": "<li>Piloter le backlog</li>"}],
+        }
+    ]
+    lever_offers = parse_lever_jobs(lever_payload, "BlaBlaCar", cfg)
+    assert len(lever_offers) == 1
+    assert lever_offers[0].source == "ats:lever"
+    assert "Piloter le backlog" in lever_offers[0].description
+    assert lever_offers[0].years_required == "0-1 year (Entry-level)"
+
+    sr_list = {
+        "content": [
+            {
+                "id": "sr1",
+                "name": "Project Manager",
+                "location": {"city": "Lyon", "country": "fr"},
+                "typeOfEmployment": {"label": "Full-time"},
+                "releasedDate": "2026-12-15T10:00:00Z",
+            }
+        ]
+    }
+    sr_seeds = parse_smartrecruiters_list(sr_list, "Sodexo", "Sodexo", cfg)
+    assert len(sr_seeds) == 1
+    assert sr_seeds[0]["location"] == "Lyon"
+    sr_desc = extract_smartrecruiters_description(
+        {"jobAd": {"sections": {"jobDescription": {"title": "Role", "text": "<p>Manage projects in Lyon.</p>"}}}}
+    )
+    assert "Manage projects in Lyon." in sr_desc
+
+
+
+def test_hellowork_canonicalize_url_and_geo_department_suffixes():
+    raw = "http://www.hellowork.com/fr-fr/emplois/86635479.html?utm_source=google&p=2#postuler"
+    assert canonicalize_url(raw) == "https://www.hellowork.com/fr-fr/emplois/86635479.html"
+    assert extract_hellowork_job_id(raw) == "hw-86635479"
+
+    assert is_in_france("Morlaix - 29") == (True, "Morlaix")
+    assert is_in_france("Saint-Estève - 66") == (True, "Saint-Estève")
+    assert is_in_france("Ajaccio - 2A") == (True, "Ajaccio")
+    assert is_in_france("Genève - Suisse")[0] is False
+    assert is_in_france("Luxembourg")[0] is False
+
+
+
+def test_hellowork_relative_date_and_build_search_url():
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+    assert parse_relative_fr_date("aujourd'hui", now=now) == "2026-12-20"
+    assert parse_relative_fr_date("hier", now=now) == "2026-12-19"
+    assert parse_relative_fr_date("il y a 2 jours", now=now) == "2026-12-18"
+    assert parse_relative_fr_date("il y a 3 semaines", now=now) == "2026-11-29"
+
+    url = build_search_url(
+        base_url="https://www.hellowork.com/fr-fr/emploi/recherche.html",
+        keyword="Product Manager",
+        contract_types=["CDI", "CDD"],
+        entry_level_only=True,
+        page=2,
+    )
+    assert "k=Product+Manager" in url
+    assert "c=CDI" in url and "c=CDD" in url
+    assert "e=deb" in url and "e=0-1y" in url and "e=2-3y" in url
+    assert "p=2" in url
+
+
+
+def test_hellowork_parse_search_page():
+    html = """
+    <ul>
+      <li data-id-storage-target="item" data-id-storage-item-id="86615729">
+        <a data-cy="offerTitle" href="/fr-fr/emplois/86615729.html?utm_source=test" title="Product Manager H/F - Le Télégramme">
+          <h3><span>Product Manager H/F</span><span>Le Télégramme</span></h3>
+        </a>
+        <div data-cy="localisationCard">Morlaix - 29</div>
+        <div data-cy="contractCard">CDI</div>
+        <div class="typo-s">il y a 2 jours</div>
+      </li>
+    </ul>
+    <nav>
+      <button name="p" value="1">1</button>
+      <button name="p" value="2">2</button>
+      <button name="p" value="14">14</button>
+    </nav>
+    """
+    seeds, last_page = parse_search_page(html)
+    assert last_page == 14
+    assert len(seeds) == 1
+    s = seeds[0]
+    assert s["job_id"] == "hw-86615729"
+    assert s["url"] == "https://www.hellowork.com/fr-fr/emplois/86615729.html"
+    assert s["title"] == "Product Manager H/F"
+    assert s["company"] == "Le Télégramme"
+    assert s["location"] == "Morlaix - 29"
+    assert s["contract_type"] == "CDI"
+    assert len(s["posted_date"]) == 10
+
+
+
+def test_hellowork_parse_detail_page_direct_apply_and_external():
+    html_direct = """<!doctype html>
+    <html><head>
+      <script type="application/ld+json">
+      {
+        "@context": "https://schema.org/",
+        "@type": "JobPosting",
+        "title": "Product Manager H/F",
+        "datePosted": "2026-12-18T16:16:13Z",
+        "directApply": true,
+        "employmentType": "FULL_TIME",
+        "hiringOrganization": {"@type": "Organization", "name": "Le Télégramme"},
+        "jobLocation": {"@type": "Place", "address": {"addressCountry": "FR", "addressLocality": "Morlaix", "postalCode": "29600"}},
+        "experienceRequirements": {"@type": "OccupationalExperienceRequirements", "monthsOfExperience": 12},
+        "description": "<h2>Les missions</h2><p>Piloter la roadmap produit à Morlaix.</p>",
+        "qualifications": "<ul><li>Français courant (C1) et anglais professionnel (B2).</li></ul>"
+      }
+      </script>
+    </head><body>
+      <ul><li>Morlaix - 29</li><li>CDD</li></ul>
+      <ul><li>Exp. 1 à 3 ans</li><li>Bac +5</li></ul>
+      <div id="postuler"><a href="#postuler">Postuler</a></div>
+    </body></html>"""
+    det_direct = parse_detail_page(html_direct, "https://www.hellowork.com/fr-fr/emplois/86615729.html")
+    assert det_direct["easy_apply"] == "Yes"
+    assert det_direct["contract_type"] == "CDD"
+    assert det_direct["years_required"] == "1-3 years"
+    assert "Piloter la roadmap produit" in det_direct["description"]
+    assert "Profil recherché" in det_direct["description"]
+    assert "French" in det_direct["required_languages"]
+    assert "English" in det_direct["required_languages"]
+
+    html_ext = html_direct.replace('"directApply": true', '"directApply": false').replace(
+        "Exp. 1 à 3 ans", "Exp. 5 ans min."
+    ).replace(
+        '<a href="#postuler">Postuler</a>',
+        'Finalisez votre candidature sur le site du recruteur',
+    )
+    det_ext = parse_detail_page(html_ext, "https://www.hellowork.com/fr-fr/emplois/86258423.html")
+    assert det_ext["easy_apply"] == "No"
+    assert det_ext["years_required"] == "5+ years"
+
+
+
+def test_hellowork_scraper_filters_dedups_and_handles_403(monkeypatch):
+    from scrapers.base import HumanInterventionRequiredError
+    import scrapers.hellowork as hw_mod
+
+    search_html_p1 = """
+    <ul>
+      <li data-id-storage-target="item" data-id-storage-item-id="1">
+        <a data-cy="offerTitle" href="/fr-fr/emplois/1.html" title="Junior Product Manager - GoodCo"><h3><span>Junior Product Manager</span><span>GoodCo</span></h3></a>
+        <div data-cy="localisationCard">Paris - 75</div>
+        <div data-cy="contractCard">CDI</div>
+      </li>
+      <li data-id-storage-target="item" data-id-storage-item-id="2">
+        <a data-cy="offerTitle" href="/fr-fr/emplois/2.html" title="Senior Product Manager - SeniorCo"><h3><span>Senior Product Manager</span><span>SeniorCo</span></h3></a>
+        <div data-cy="localisationCard">Paris - 75</div>
+        <div data-cy="contractCard">CDI</div>
+      </li>
+      <li data-id-storage-target="item" data-id-storage-item-id="3">
+        <a data-cy="offerTitle" href="/fr-fr/emplois/3.html" title="Product Manager - ForeignCo"><h3><span>Product Manager</span><span>ForeignCo</span></h3></a>
+        <div data-cy="localisationCard">Luxembourg</div>
+        <div data-cy="contractCard">CDI</div>
+      </li>
+      <li data-id-storage-target="item" data-id-storage-item-id="4">
+        <a data-cy="offerTitle" href="/fr-fr/emplois/4.html" title="Product Manager - ExpSeniorCo"><h3><span>Product Manager</span><span>ExpSeniorCo</span></h3></a>
+        <div data-cy="localisationCard">Lyon - 69</div>
+        <div data-cy="contractCard">CDI</div>
+      </li>
+      <li data-id-storage-target="item" data-id-storage-item-id="5">
+        <a data-cy="offerTitle" href="/fr-fr/emplois/5.html" title="Product Manager - BlockedCo"><h3><span>Product Manager</span><span>BlockedCo</span></h3></a>
+        <div data-cy="localisationCard">Nantes - 44</div>
+        <div data-cy="contractCard">CDI</div>
+      </li>
+    </ul>
+    """
+    det_good = """<html><head><script type="application/ld+json">{
+      "@type":"JobPosting","title":"Junior Product Manager","directApply":true,
+      "hiringOrganization":{"name":"GoodCo"},
+      "jobLocation":{"address":{"addressCountry":"FR","addressLocality":"Paris","postalCode":"75001"}},
+      "experienceRequirements":{"monthsOfExperience":12},
+      "description":"<p>Rejoignez GoodCo à Paris pour piloter notre produit SaaS B2B.</p>"
+    }</script></head><body><ul><li>Exp. 1 à 2 ans</li></ul></body></html>"""
+    det_senior_pill = det_good.replace("Junior Product Manager", "Product Manager").replace(
+        "GoodCo", "ExpSeniorCo"
+    ).replace("Exp. 1 à 2 ans", "Exp. 5 ans min.")
+
+    class _Resp:
+        def __init__(self, status: int, html_content: str):
+            self.status = status
+            self.html_content = html_content
+            self.body = html_content.encode("utf-8")
+
+    responses = {
+        "recherche.html": _Resp(200, search_html_p1),
+        "/emplois/1.html": _Resp(200, det_good),
+        "/emplois/4.html": _Resp(200, det_senior_pill),
+        "/emplois/5.html": _Resp(403, "Forbidden"),
+    }
+
+    class _FakeSessionCM:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            for key, resp in responses.items():
+                if key in url:
+                    return resp
+            return _Resp(404, "")
+
+    monkeypatch.setattr(hw_mod, "FetcherSession", _FakeSessionCM)
+    monkeypatch.setattr(HelloWorkScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
+
+    cfg = SearchConfig(
+        keywords=["Product Manager"],
+        contract_types=["CDI", "CDD"],
+        france_only=True,
+        entry_level_only=True,
+        exclude_title_terms=["senior"],
+        hellowork_fetch_details=True,
+    )
+    scraper = HelloWorkScraper(logger=lambda _: None)
+    try:
+        scraper.scrape(cfg, max_pages=1, max_jobs=0)
+        raise AssertionError("Expected HumanInterventionRequiredError on HTTP 403")
+    except HumanInterventionRequiredError as exc:
+        assert "403" in exc.reason
+        assert len(exc.partial_offers) == 1
+        assert exc.partial_offers[0].company == "GoodCo"
+        assert exc.partial_offers[0].easy_apply == "Yes"
+        assert exc.partial_offers[0].years_required == "1-2 years"
+
+
+
+def test_hellowork_cross_source_layer2_dedup():
+    existing_wttj = JobOffer(
+        job_id="wttj-acme-junior-pm_paris",
+        source="welcometothejungle",
+        title="Junior Product Manager",
+        company="Acme",
+        location="Paris",
+        contract_type="CDI",
+        posted_date="2026-12-19",
+        url="https://www.welcometothejungle.com/fr/companies/acme/jobs/junior-pm_paris",
+        description="",
+        language="fr",
+        fetched_at="2026-12-20T12:00:00+00:00",
+        content_hash="",
+    )
+    hw_candidate = JobOffer(
+        job_id="hw-99999",
+        source="hellowork",
+        title="Junior Product Manager",
+        company="Acme",
+        location="Paris - 75",
+        contract_type="CDI",
+        posted_date="2026-12-20",
+        url="https://www.hellowork.com/fr-fr/emplois/99999.html",
+        description="",
+        language="fr",
+        fetched_at="2026-12-20T12:05:00+00:00",
+        content_hash="",
+    )
+    res = check_duplicate(hw_candidate, [existing_wttj])
+    assert res.is_duplicate is True
+    assert res.layer == "composite"
+
+
+
+def test_hellowork_retries_on_remote_disconnected_with_fresh_session(monkeypatch):
+    import scrapers.hellowork as hw_mod
+
+    search_p1 = """
+    <ul>
+      <li data-id-storage-target="item" data-id-storage-item-id="10">
+        <a data-cy="offerTitle" href="/fr-fr/emplois/10.html" title="PMO Junior - Alpha"><h3><span>PMO Junior</span><span>Alpha</span></h3></a>
+        <div data-cy="localisationCard">Paris - 75</div>
+        <div data-cy="contractCard">CDI</div>
+      </li>
+    </ul>
+    <button name="p" value="2">2</button>
+    """
+    search_p2 = """
+    <ul>
+      <li data-id-storage-target="item" data-id-storage-item-id="11">
+        <a data-cy="offerTitle" href="/fr-fr/emplois/11.html" title="PMO Analyst - Beta"><h3><span>PMO Analyst</span><span>Beta</span></h3></a>
+        <div data-cy="localisationCard">Lyon - 69</div>
+        <div data-cy="contractCard">CDI</div>
+      </li>
+    </ul>
+    <button name="p" value="2">2</button>
+    """
+    det_html = """<html><head><script type="application/ld+json">{
+      "@type":"JobPosting","title":"PMO Junior","directApply":true,
+      "hiringOrganization":{"name":"Alpha"},
+      "jobLocation":{"address":{"addressCountry":"FR","addressLocality":"Paris","postalCode":"75001"}},
+      "description":"<p>Mission PMO junior à Paris.</p>"
+    }</script></head><body><ul><li>Exp. 0 à 1 an</li></ul></body></html>"""
+
+    class _Resp:
+        def __init__(self, status: int, html_content: str):
+            self.status = status
+            self.html_content = html_content
+            self.body = html_content.encode("utf-8")
+
+    sessions_created = []
+    p2_attempts = {"count": 0}
+
+    class _FakeSessionCM:
+        def __init__(self, **kwargs):
+            self.closed = False
+            sessions_created.append(self)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.closed = True
+            return False
+
+        def get(self, url, **kwargs):
+            if "p=2" in url:
+                p2_attempts["count"] += 1
+                if p2_attempts["count"] == 1:
+                    raise ConnectionError("RemoteDisconnected")
+                return _Resp(200, search_p2)
+            if "recherche.html" in url:
+                return _Resp(200, search_p1)
+            return _Resp(200, det_html)
+
+    monkeypatch.setattr(hw_mod, "FetcherSession", _FakeSessionCM)
+    monkeypatch.setattr(HelloWorkScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
+
+    cfg = SearchConfig(
+        keywords=["PMO"],
+        contract_types=["CDI"],
+        france_only=True,
+        entry_level_only=True,
+        hellowork_fetch_details=True,
+    )
+    offers = HelloWorkScraper(logger=lambda _: None).scrape(cfg, max_pages=2, max_jobs=0)
+    assert len(offers) == 2
+    assert p2_attempts["count"] == 2
+    assert len(sessions_created) == 2
+    assert sessions_created[0].closed is True
+
+
+
+def test_hellowork_exhausted_search_retries_preserves_prior_seeds(monkeypatch):
+    import scrapers.hellowork as hw_mod
+
+    search_p1 = """
+    <ul>
+      <li data-id-storage-target="item" data-id-storage-item-id="20">
+        <a data-cy="offerTitle" href="/fr-fr/emplois/20.html" title="PMO - KeepCo"><h3><span>PMO</span><span>KeepCo</span></h3></a>
+        <div data-cy="localisationCard">Paris - 75</div>
+        <div data-cy="contractCard">CDI</div>
+      </li>
+    </ul>
+    <button name="p" value="2">2</button>
+    """
+    det_html = """<html><head><script type="application/ld+json">{
+      "@type":"JobPosting","title":"PMO","directApply":true,
+      "hiringOrganization":{"name":"KeepCo"},
+      "jobLocation":{"address":{"addressCountry":"FR","addressLocality":"Paris","postalCode":"75001"}},
+      "description":"<p>Mission PMO à Paris.</p>"
+    }</script></head><body><ul><li>Exp. 1 à 2 ans</li></ul></body></html>"""
+
+    class _Resp:
+        def __init__(self, status: int, html_content: str):
+            self.status = status
+            self.html_content = html_content
+            self.body = html_content.encode("utf-8")
+
+    class _FakeSessionCM:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            if "p=2" in url:
+                raise ConnectionError("RemoteDisconnected")
+            if "recherche.html" in url:
+                return _Resp(200, search_p1)
+            return _Resp(200, det_html)
+
+    monkeypatch.setattr(hw_mod, "FetcherSession", _FakeSessionCM)
+    monkeypatch.setattr(HelloWorkScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
+
+    cfg = SearchConfig(
+        keywords=["PMO"],
+        contract_types=["CDI"],
+        france_only=True,
+        entry_level_only=True,
+        hellowork_fetch_details=True,
+    )
+    offers = HelloWorkScraper(logger=lambda _: None).scrape(cfg, max_pages=2, max_jobs=0)
+    assert len(offers) == 1
+    assert offers[0].company == "KeepCo"
+
+
+
+def test_hellowork_incremental_skips_known_and_streams_new(monkeypatch):
+    import scrapers.hellowork as hw_mod
+
+    search_html = """
+    <ul>
+      <li data-id-storage-target="item" data-id-storage-item-id="30">
+        <a data-cy="offerTitle" href="/fr-fr/emplois/30.html" title="PMO - AlreadySaved"><h3><span>PMO</span><span>AlreadySaved</span></h3></a>
+        <div data-cy="localisationCard">Paris - 75</div>
+        <div data-cy="contractCard">CDI</div>
+      </li>
+      <li data-id-storage-target="item" data-id-storage-item-id="31">
+        <a data-cy="offerTitle" href="/fr-fr/emplois/31.html" title="PMO - FreshCo"><h3><span>PMO</span><span>FreshCo</span></h3></a>
+        <div data-cy="localisationCard">Lyon - 69</div>
+        <div data-cy="contractCard">CDI</div>
+      </li>
+    </ul>
+    """
+    det_html = """<html><head><script type="application/ld+json">{
+      "@type":"JobPosting","title":"PMO","directApply":true,
+      "hiringOrganization":{"name":"FreshCo"},
+      "jobLocation":{"address":{"addressCountry":"FR","addressLocality":"Lyon","postalCode":"69001"}},
+      "description":"<p>Mission PMO chez FreshCo à Lyon.</p>"
+    }</script></head><body><ul><li>Exp. 1 à 2 ans</li></ul></body></html>"""
+
+    class _Resp:
+        def __init__(self, status: int, html_content: str):
+            self.status = status
+            self.html_content = html_content
+            self.body = html_content.encode("utf-8")
+
+    fetched_urls = []
+
+    class _FakeSessionCM:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            fetched_urls.append(url)
+            if "recherche.html" in url:
+                return _Resp(200, search_html)
+            return _Resp(200, det_html)
+
+    monkeypatch.setattr(hw_mod, "FetcherSession", _FakeSessionCM)
+    monkeypatch.setattr(HelloWorkScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
+
+    streamed = []
+    scraper = HelloWorkScraper(logger=lambda _: None)
+    scraper.configure_incremental(
+        known_described_urls={"https://www.hellowork.com/fr-fr/emplois/30.html"},
+        on_offer=streamed.append,
+    )
+    cfg = SearchConfig(
+        keywords=["PMO"],
+        contract_types=["CDI"],
+        france_only=True,
+        entry_level_only=True,
+        hellowork_fetch_details=True,
+    )
+    offers = scraper.scrape(cfg, max_pages=1, max_jobs=0)
+    assert len(offers) == 1
+    assert len(streamed) == 1
+    assert streamed[0].company == "FreshCo"
+    assert not any("/30.html" in u for u in fetched_urls)
+
+
+
+def test_jobteaser_parse_detail_page_jsonld_and_metadata():
+    from scrapers.jobteaser import parse_jobteaser_detail_page
+
+    url = "https://www.jobteaser.com/fr/job-offers/aaaaaaaa-1111-2222-3333-444444444444-deloitte-product-owner-cdi-paris"
+    html = """
+    <html>
+      <head>
+        <script type="application/ld+json">{
+          "@context": "https://schema.org",
+          "@type": "JobPosting",
+          "title": "Junior Product Owner",
+          "hiringOrganization": {"@type": "Organization", "name": "Deloitte France"},
+          "jobLocation": {"address": {"addressCountry": "FR", "addressLocality": "Paris", "postalCode": "75008"}},
+          "employmentType": "CDI",
+          "datePosted": "2026-12-18T09:00:00+01:00",
+          "directApply": true,
+          "description": "<p>Join our team with 1-2 years of experience. Fluent English (C1) and professional French (B2) required.</p>",
+          "qualifications": "<p>SQL, Agile backlog management.</p>"
+        }</script>
+      </head>
+      <body><h1>Junior Product Owner</h1></body>
+    </html>
+    """
+    parsed = parse_jobteaser_detail_page(html, url, seed={"job_id": "aaaaaaaa-1111-2222-3333-444444444444"})
+    assert parsed["title"] == "Junior Product Owner"
+    assert parsed["company"] == "Deloitte France"
+    assert parsed["location"] == "Paris - 75"
+    assert parsed["address_country"] == "FR"
+    assert parsed["contract_type"] == "CDI"
+    assert parsed["posted_date"] == "2026-12-18"
+    assert parsed["easy_apply"] == "Yes"
+    assert parsed["years_required"] == "1-2 years"
+    assert "English" in parsed["required_languages"]
+    assert "French" in parsed["required_languages"]
+    assert "Agile backlog management" in parsed["description"]
+
+
+
+def test_jobteaser_parse_detail_page_html_fallback():
+    from scrapers.jobteaser import parse_jobteaser_detail_page
+
+    url = "https://www.jobteaser.com/fr/job-offers/bbbbbbbb-1111-2222-3333-444444444444-acme-chef-de-projet-paris"
+    html = """
+    <html>
+      <body>
+        <h1>Chef de projet Digital Junior (CDI)</h1>
+        <span data-testid="job-header-company-name">Acme Digital</span>
+        <time datetime="2026-12-10T12:00:00Z">10 Dec 2026</time>
+        <div data-testid="jobad-DetailView__Description">
+          <p>Première expérience souhaitée (0 à 2 ans d'expérience) pour piloter nos projets transformation digitale à Paris.</p>
+          <p>Français courant et anglais professionnel (B2).</p>
+        </div>
+        <a href="/fr/job-offers/bbbbbbbb/apply_to_extern_url">Postuler sur le site</a>
+      </body>
+    </html>
+    """
+    parsed = parse_jobteaser_detail_page(html, url, seed={"location": "Paris"})
+    assert parsed["title"] == "Chef de projet Digital Junior (CDI)"
+    assert parsed["company"] == "Acme Digital"
+    assert parsed["contract_type"] == "CDI"
+    assert parsed["posted_date"] == "2026-12-10"
+    assert parsed["location"] == "Paris"
+    assert parsed["easy_apply"] == "No"
+    assert parsed["years_required"] == "0-2 years"
+    assert "transformation digitale" in parsed["description"]
+
+
+
+def test_jobteaser_scraper_fetch_details_success_and_incremental(monkeypatch):
+    import scrapers.jobteaser as jt_mod
+    from scrapers.jobteaser import JobTeaserScraper
+
+    sitemap_index = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <sitemap><loc>https://assets-cf.jobteaser.com/sitemaps/job_ads_sitemap_1.xml.gz</loc></sitemap>
+    </sitemapindex>"""
+    sitemap_shard = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url>
+        <loc>https://www.jobteaser.com/fr/job-offers/11111111-1111-1111-1111-111111111111-oldco-product-manager-cdi-paris</loc>
+        <lastmod>2026-12-15T10:00:00+01:00</lastmod>
+      </url>
+      <url>
+        <loc>https://www.jobteaser.com/fr/job-offers/22222222-2222-2222-2222-222222222222-newco-product-manager-cdi-lyon</loc>
+        <lastmod>2026-12-18T10:00:00+01:00</lastmod>
+      </url>
+    </urlset>"""
+    detail_html = """
+    <html><head><script type="application/ld+json">{
+      "@type": "JobPosting",
+      "title": "Junior Product Manager",
+      "hiringOrganization": {"name": "NewCo"},
+      "jobLocation": {"address": {"addressCountry": "FR", "addressLocality": "Lyon", "postalCode": "69002"}},
+      "employmentType": "CDI",
+      "datePosted": "2026-12-18",
+      "directApply": true,
+      "description": "<p>Rejoignez NewCo à Lyon comme Product Manager junior (1 à 2 ans). Français et anglais courant.</p>"
+    }</script></head><body></body></html>
+    """
+
+    class _Resp:
+        def __init__(self, status: int, body: bytes):
+            self.status = status
+            self.body = body
+            self.html_content = body.decode("utf-8", errors="replace")
+
+    class _FakeFetcher:
+        @staticmethod
+        def get(url, **kwargs):
+            if url.endswith("sitemap.xml"):
+                return _Resp(200, sitemap_index)
+            return _Resp(200, sitemap_shard)
+
+    fetched_details = []
+
+    class _FakeSessionCM:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            fetched_details.append(url)
+            return _Resp(200, detail_html.encode("utf-8"))
+
+    monkeypatch.setattr(jt_mod, "Fetcher", _FakeFetcher)
+    monkeypatch.setattr(jt_mod, "FetcherSession", _FakeSessionCM)
+    monkeypatch.setattr(JobTeaserScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
+
+    streamed = []
+    scraper = JobTeaserScraper(logger=lambda _: None)
+    scraper.configure_incremental(
+        known_described_urls={
+            "https://www.jobteaser.com/fr/job-offers/11111111-1111-1111-1111-111111111111-oldco-product-manager-cdi-paris"
+        },
+        on_offer=streamed.append,
+    )
+    cfg = SearchConfig(
+        keywords=["Product Manager"],
+        contract_types=["CDI"],
+        france_only=True,
+        entry_level_only=True,
+        jobteaser_fetch_details=True,
+    )
+    offers = scraper.scrape(cfg, max_pages=1, max_jobs=0)
+    assert len(offers) == 1
+    assert len(streamed) == 1
+    assert offers[0].company == "NewCo"
+    assert offers[0].location == "Lyon"
+    assert offers[0].easy_apply == "Yes"
+    assert len(offers[0].description) >= 40
+    assert offers[0].content_hash != ""
+    assert len(fetched_details) == 1
+    assert "22222222" in fetched_details[0]
+
+
+
+def test_jobteaser_scraper_stops_cleanly_on_turnstile_blocker(monkeypatch):
+    import pytest
+    import scrapers.jobteaser as jt_mod
+    from scrapers.base import HumanInterventionRequiredError
+    from scrapers.jobteaser import JobTeaserScraper
+
+    sitemap_index = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <sitemap><loc>https://assets-cf.jobteaser.com/sitemaps/job_ads_sitemap_1.xml.gz</loc></sitemap>
+    </sitemapindex>"""
+    sitemap_shard = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url>
+        <loc>https://www.jobteaser.com/fr/job-offers/33333333-3333-3333-3333-333333333333-co1-product-manager-cdi-paris</loc>
+        <lastmod>2026-12-19T10:00:00+01:00</lastmod>
+      </url>
+      <url>
+        <loc>https://www.jobteaser.com/fr/job-offers/44444444-4444-4444-4444-444444444444-co2-product-manager-cdi-lyon</loc>
+        <lastmod>2026-12-18T10:00:00+01:00</lastmod>
+      </url>
+    </urlset>"""
+    ok_detail = """
+    <html><head><script type="application/ld+json">{
+      "@type": "JobPosting",
+      "title": "Product Manager",
+      "hiringOrganization": {"name": "Co1"},
+      "jobLocation": {"address": {"addressCountry": "FR", "addressLocality": "Paris", "postalCode": "75001"}},
+      "employmentType": "CDI",
+      "description": "<p>Great junior Product Manager role in Paris with cross-functional team.</p>"
+    }</script></head><body></body></html>
+    """
+    turnstile_html = "<html><head><title>Just a moment</title></head><body><div class='cf-turnstile'>Verify you are human</div></body></html>"
+
+    class _Resp:
+        def __init__(self, status: int, body: bytes):
+            self.status = status
+            self.body = body
+            self.html_content = body.decode("utf-8", errors="replace")
+
+    class _FakeFetcher:
+        @staticmethod
+        def get(url, **kwargs):
+            if url.endswith("sitemap.xml"):
+                return _Resp(200, sitemap_index)
+            return _Resp(200, sitemap_shard)
+
+    class _FakeSessionCM:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            if "33333333" in url:
+                return _Resp(200, ok_detail.encode("utf-8"))
+            return _Resp(403, turnstile_html.encode("utf-8"))
+
+    monkeypatch.setattr(jt_mod, "Fetcher", _FakeFetcher)
+    monkeypatch.setattr(jt_mod, "FetcherSession", _FakeSessionCM)
+    monkeypatch.setattr(JobTeaserScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
+
+    cfg = SearchConfig(
+        keywords=["Product Manager"],
+        contract_types=["CDI"],
+        france_only=True,
+        entry_level_only=True,
+        jobteaser_fetch_details=True,
+    )
+    with pytest.raises(HumanInterventionRequiredError) as exc_info:
+        JobTeaserScraper(logger=lambda _: None).scrape(cfg, max_pages=1, max_jobs=0)
+
+    # Preserves both the already-enriched offer and the remaining sitemap entry.
+    assert len(exc_info.value.partial_offers) == 2
+    assert any(o.company == "Co1" and len(o.description) >= 40 for o in exc_info.value.partial_offers)
+    assert any("44444444" in o.job_id for o in exc_info.value.partial_offers)
+
+
+
+def test_jobteaser_france_full_country_name_and_contract_testid(monkeypatch):
+    import scrapers.jobteaser as jt_mod
+    from scrapers.jobteaser import JobTeaserScraper, parse_jobteaser_detail_page
+
+    url = "https://www.jobteaser.com/fr/job-offers/66666666-6666-6666-6666-666666666666-theodo-product-manager-paris"
+    html = """
+    <html>
+      <head>
+        <script type="application/ld+json">{
+          "@type": "JobPosting",
+          "title": "Product Manager",
+          "hiringOrganization": {"name": "Theodo"},
+          "jobLocation": {"address": {"addressCountry": "France", "addressLocality": "Paris ", "addressRegion": "Paris"}},
+          "employmentType": "FULL_TIME",
+          "experienceRequirements": "no requirements",
+          "datePosted": "2026-11-23",
+          "directApply": false,
+          "description": "<p>Rejoignez Theodo comme Product Manager à Paris avec 2+ ans d'expérience produit.</p>"
+        }</script>
+      </head>
+      <body>
+        <span data-testid="jobad-DetailView__CandidacyDetails__contract">CDI</span>
+      </body>
+    </html>
+    """
+    parsed = parse_jobteaser_detail_page(html, url)
+    assert parsed["address_country"] == "FRANCE"
+    assert parsed["location"] == "Paris"
+    assert parsed["contract_type"] == "CDI"
+    assert parsed["years_required"] == "2+ years"
+    assert parsed["easy_apply"] == "No"
+
+    sitemap_index = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <sitemap><loc>https://assets-cf.jobteaser.com/sitemaps/job_ads_sitemap_1.xml.gz</loc></sitemap>
+    </sitemapindex>"""
+    sitemap_shard = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url>
+        <loc>https://www.jobteaser.com/fr/job-offers/66666666-6666-6666-6666-666666666666-theodo-product-manager-paris</loc>
+        <lastmod>2026-11-23T10:00:00+01:00</lastmod>
+      </url>
+    </urlset>"""
+
+    class _Resp:
+        def __init__(self, status: int, body: bytes):
+            self.status = status
+            self.body = body
+            self.html_content = body.decode("utf-8", errors="replace")
+
+    class _FakeFetcher:
+        @staticmethod
+        def get(u, **kwargs):
+            if u.endswith("sitemap.xml"):
+                return _Resp(200, sitemap_index)
+            return _Resp(200, sitemap_shard)
+
+    class _FakeSessionCM:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, u, **kwargs):
+            return _Resp(200, html.encode("utf-8"))
+
+    monkeypatch.setattr(jt_mod, "Fetcher", _FakeFetcher)
+    monkeypatch.setattr(jt_mod, "FetcherSession", _FakeSessionCM)
+    monkeypatch.setattr(JobTeaserScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
+
+    cfg = SearchConfig(
+        keywords=["Product Manager"],
+        contract_types=["CDI"],
+        france_only=True,
+        entry_level_only=True,
+        jobteaser_fetch_details=True,
+    )
+    offers = JobTeaserScraper(logger=lambda _: None).scrape(cfg, max_pages=1, max_jobs=3)
+    assert len(offers) == 1
+    assert offers[0].company == "Theodo"
+    assert offers[0].location == "Paris"
+    assert offers[0].contract_type == "CDI"
+    assert offers[0].years_required == "2+ years"
+    assert len(offers[0].description) >= 40
+
+
+
+def test_scrapling_http_client_retries_and_raises_on_blocker():
+    import pytest
+    from scrapers.base import HumanInterventionRequiredError, ScraplingHttpClient
+
+    class _Resp:
+        def __init__(self, status: int, body: str):
+            self.status = status
+            self.html_content = body
+            self.body = body.encode("utf-8")
+
+    sessions = []
+    calls = {"count": 0}
+
+    class _FakeSessionCM:
+        def __init__(self, **kwargs):
+            self.closed = False
+            sessions.append(self)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.closed = True
+            return False
+
+        def get(self, url):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise ConnectionError("transient disconnect")
+            if "blocked" in url:
+                return _Resp(403, "<html><body>cf-turnstile</body></html>")
+            return _Resp(200, "<html><body>ok</body></html>")
+
+    with ScraplingHttpClient(
+        session_factory=_FakeSessionCM,
+        headers={"User-Agent": "test"},
+        timeout_sec=10.0,
+        delay_fn=lambda *a: 0.0,
+        log_fn=lambda _: None,
+        source_label="test",
+    ) as client:
+        assert "ok" in client.get("https://example.com/ok")
+        assert len(sessions) == 2
+        assert sessions[0].closed is True
+
+        with pytest.raises(HumanInterventionRequiredError) as exc_info:
+            client.get("https://example.com/blocked")
+        assert "403" in exc_info.value.reason
+
+    assert sessions[1].closed is True
+

@@ -1,0 +1,95 @@
+# Shared job filters used by ALL scrapers:
+#   hellowork, jobteaser, welcometothejungle, ats_boards, and `main.py --prune-non-matching`.
+# Edit this single file to control what every scraper keeps or rejects.
+# You can also override the file path per run with: `python main.py --filters my_filters.yaml`.
+
+# Target roles (English + French equivalents)
+keywords:
+  - "Product Manager"
+  - "Chef de produit"
+  - "Product Owner"
+  - "Digital Transformation"
+  - "Transformation digitale"
+  - "Transformation numérique"
+  - "AI Transformation"
+  - "Transformation IA"
+  - "Operations"
+  - "Opérations"
+  - "Project Manager"
+  - "Chef de projet"
+  - "Chargé de projet"
+  - "PMO"
+
+# Accepted contract types (leave [] to allow any contract type)
+contract_types:
+  - "CDI"
+  - "CDD"
+
+# Geography
+france_only: true
+# Preferred locations (used for ranking on sitemaps / reference)
+locations:
+  - "France"
+  - "Paris"
+  - "Lyon"
+# Optional strict city/region allowlist. Leave [] to allow all of France.
+# Example: ["Paris", "Lyon", "Remote"]
+required_locations: []
+
+# Experience & seniority
+entry_level_only: true
+# Reject offers explicitly requiring MORE than this many minimum years (e.g. 5+ years).
+# Set to null to disable the years check.
+max_years_required: 3
+experience_levels:
+  - "Entry-level"
+  - "Junior"
+  - "Graduate"
+  - "Non-senior"
+
+# Excluded title terms when entry_level_only is true (whole-word, accent-insensitive)
+exclude_title_terms:
+  - "senior"
+  - "sr"
+  - "confirme"
+  - "experimente"
+  - "principal"
+  - "head of"
+  - "director"
+  - "directeur"
+  - "directrice"
+  - "vp"
+  - "vice president"
+  - "ceo"
+  - "partner"
+  - "architect"
+  - "architecte"
+  - "expert"
+  - "executive"
+  - "responsable de departement"
+  - "directeur de projet"
+  - "manager confirme"
+  - "manager experimente"
+
+# Optional phrases to reject when found in the full job description (accent-insensitive).
+# Example: ["clearance required", "ph.d required"]
+exclude_description_terms: []
+
+# Optional company filters (case- and accent-insensitive substring match).
+# If include_companies is non-empty, ONLY those companies are kept.
+include_companies: []
+# Companies to always skip across all scrapers.
+exclude_companies: []
+
+# Accepted job description / listing languages ("fr", "en")
+languages_accepted:
+  - "en"
+  - "fr"
+  - "ar"
+
+# Optional recency window in days based on posted_date (YYYY-MM-DD). null = no limit.
+# Example: 30
+max_age_days: null
+
+# Optional: set true to keep only offers marked easy_apply == "Yes" when known.
+easy_apply_only: false

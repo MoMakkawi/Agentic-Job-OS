@@ -1,0 +1,608 @@
+"""CLI entry point for the local, human-in-the-loop job search pipeline (powered by Scrapling)."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+from typing import Optional
+
+from dotenv import load_dotenv
+
+from core.dedup import (
+    DedupIndex,
+    canonicalize_url,
+    compute_content_hash,
+    deduplicate_batch,
+    detect_language,
+)
+from core.extractor import extract_offer_metadata
+from core.filters import filters_from_config, matches_stored_job
+from core.matcher import (
+    generate_motivation_letter,
+    load_cv,
+    resolve_llm_provider,
+    score_job,
+)
+from core.models import JobOffer, JobStatus, RunStats, SearchConfig, load_config
+from core.storage import JobStorage
+from scrapers.ats_boards import ATSBoardsScraper
+from scrapers.base import HumanInterventionRequiredError
+from scrapers.hellowork import HelloWorkScraper
+from scrapers.jobteaser import JobTeaserScraper
+from scrapers.welcometothejungle import WelcomeToTheJungleScraper
+
+SCRAPERS = {
+    "hellowork": HelloWorkScraper,
+    "ats_boards": ATSBoardsScraper,
+    "jobteaser": JobTeaserScraper,
+    "welcometothejungle": WelcomeToTheJungleScraper,
+}
+
+# Ensure French accents and symbols print cleanly in Windows PowerShell/cmd.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Local human-in-the-loop job search pipeline powered by Scrapling (no auto-apply)."
+    )
+    parser.add_argument(
+        "--config",
+        default="config.yaml",
+        help="Path to YAML configuration file (default: config.yaml).",
+    )
+    parser.add_argument(
+        "--filters",
+        default=None,
+        help="Path to shared filters YAML file (overrides filters_path in config.yaml).",
+    )
+    parser.add_argument(
+        "--source",
+        choices=["all", "hellowork", "ats_boards", "jobteaser", "welcometothejungle"],
+        default="all",
+        help="Job source to scrape (default: all configured sources in config.yaml).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Scrape and run 3-layer deduplication without writing to jobs.db, exporting spreadsheets, or generating letters.",
+    )
+    parser.add_argument(
+        "--max-pages",
+        type=int,
+        default=None,
+        help="Maximum search pages / sitemap shards to scan per source (0 = ALL).",
+    )
+    parser.add_argument(
+        "--max-jobs",
+        type=int,
+        default=None,
+        help="Maximum job offers to return per source (0 = unlimited).",
+    )
+    parser.add_argument(
+        "--keyword",
+        default=None,
+        help="Optional single keyword override for quick targeted runs.",
+    )
+    parser.add_argument(
+        "--skip-scrape",
+        action="store_true",
+        help="Skip Stage 1 scraping and only run maintenance/scoring/letter generation on stored DB rows.",
+    )
+    parser.add_argument(
+        "--catch-only",
+        "--skip-score",
+        dest="skip_score",
+        action="store_true",
+        help="Catch, deduplicate, enrich, and store jobs without running Stage 2 CV scoring.",
+    )
+    parser.add_argument(
+        "--expire-stale-days",
+        type=int,
+        default=None,
+        help="Soft-archive untouched NEW/SHORTLISTED rows not seen in >= N days (0 disables; overrides config.yaml).",
+    )
+    parser.add_argument(
+        "--listing-only",
+        action="store_true",
+        help="Collect listing cards only (skip fetching detail pages).",
+    )
+    parser.add_argument(
+        "--fetch-details",
+        action="store_true",
+        help="Fetch individual detail pages where supported (overrides listing_only: true in config.yaml).",
+    )
+    parser.add_argument(
+        "--remove-duplicates",
+        action="store_true",
+        help="Delete all rows marked DUPLICATE from jobs.db and refresh Excel/CSV exports.",
+    )
+    parser.add_argument(
+        "--reset-db",
+        action="store_true",
+        help="Back up existing jobs.db to output/backups/, reset the database and tracker files, and start fresh.",
+    )
+    parser.add_argument(
+        "--prune-non-matching",
+        action="store_true",
+        help="Remove existing NEW rows in jobs.db that violate the shared filters in filters.yaml.",
+    )
+    parser.add_argument(
+        "--backfill-extract",
+        action="store_true",
+        help="Extract easy_apply, years_required, required_languages, and language_levels for described DB rows missing them.",
+    )
+    parser.add_argument(
+        "--generate-letters",
+        action="store_true",
+        help="Generate tailored motivation letters for all SHORTLISTED jobs in jobs.db.",
+    )
+    return parser.parse_args(argv)
+
+
+def _print_summary(
+    stats: RunStats,
+    dry_run: bool,
+    min_score: int = 70,
+    status_counts: Optional[dict[str, int]] = None,
+) -> None:
+    mode = "DRY-RUN" if dry_run else "RUN"
+    print(f"\n=== {mode} SUMMARY ===")
+    print(f"Fetched:             {stats.fetched}")
+    print(f"New:                 {stats.new}")
+    print(f"Duplicates (total):  {stats.total_duplicates}")
+    print(f"  - Layer 1 (URL):   {stats.duplicates_url}")
+    print(f"  - Layer 2 (Key):   {stats.duplicates_composite}")
+    print(f"  - Layer 3 (Fuzzy): {stats.duplicates_fuzzy}")
+    if not dry_run:
+        print(f"Shortlisted (>={min_score}):  {stats.shortlisted}")
+        print(f"Rejected:            {stats.rejected}")
+        print(f"Drafted letters:     {stats.drafted}")
+        if status_counts:
+            ordered = ("NEW", "SHORTLISTED", "DRAFTED", "APPLIED", "REJECTED", "EXPIRED", "DUPLICATE")
+            parts = [f"{s}={status_counts[s]}" for s in ordered if s in status_counts]
+            if parts:
+                print(f"DB totals:           {' | '.join(parts)}")
+    if stats.stopped_reason:
+        print(f"Stopped early:       {stats.stopped_reason}")
+    print("===================\n")
+
+
+def _print_dry_run_preview(deduped: list) -> None:
+    if not deduped:
+        print("[dry-run] No job offers extracted.")
+        return
+    print(f"\n--- Extracted Offers Preview ({len(deduped)}) ---")
+    for idx, (job, res) in enumerate(deduped, start=1):
+        status_note = f"DUPLICATE ({res.layer}: {res.reason})" if res.is_duplicate else "NEW"
+        desc_len = len(job.description or "")
+        desc_preview = (job.description or "").replace("\n", " ")[:140]
+        print(
+            f"[{idx}] {status_note}\n"
+            f"    source:             {job.source}\n"
+            f"    job_id:             {job.job_id}\n"
+            f"    title:              {job.title}\n"
+            f"    company:            {job.company}\n"
+            f"    location:           {job.location}\n"
+            f"    contract_type:      {job.contract_type}\n"
+            f"    posted_date:        {job.posted_date}\n"
+            f"    language:           {job.language}\n"
+            f"    easy_apply:         {job.easy_apply}\n"
+            f"    years_required:     {job.years_required}\n"
+            f"    required_languages: {job.required_languages}\n"
+            f"    language_levels:    {job.language_levels}\n"
+            f"    url:                {job.url}\n"
+            f"    content_hash:       {job.content_hash[:16]}{'...' if job.content_hash else ''}\n"
+            f"    description:        {desc_len} chars | {desc_preview}{'...' if desc_len > 140 else ''}"
+        )
+
+
+def _record_dedup_stat(stats: RunStats, layer: Optional[str]) -> None:
+    if layer == "url":
+        stats.duplicates_url += 1
+    elif layer == "composite":
+        stats.duplicates_composite += 1
+    elif layer == "fuzzy":
+        stats.duplicates_fuzzy += 1
+
+
+def _persist_or_enrich_offer(
+    job: JobOffer,
+    *,
+    storage: JobStorage,
+    dedup_index: DedupIndex,
+    existing_undescribed_by_url: dict[str, JobOffer],
+    known_described_urls: set[str],
+    fuzzy_threshold: float,
+    stats: RunStats,
+) -> None:
+    """Persist a new offer or enrich an existing undescribed sitemap row in place."""
+    job.url = canonicalize_url(job.url)
+    if not job.content_hash and job.description:
+        job.content_hash = compute_content_hash(job.description)
+    if not job.language:
+        job.language = detect_language(job.description)
+
+    has_desc = len((job.description or "").strip()) >= 40
+    existing_row = existing_undescribed_by_url.get(job.url)
+    if existing_row is not None and has_desc:
+        storage.update_job_enrichment(
+            url=job.url,
+            description=job.description,
+            language=job.language,
+            content_hash=job.content_hash,
+            title=job.title,
+            company=job.company,
+            location=job.location,
+            contract_type=job.contract_type,
+            posted_date=job.posted_date,
+            easy_apply=job.easy_apply,
+            years_required=job.years_required,
+            required_languages=job.required_languages,
+            language_levels=job.language_levels,
+            overwrite_metadata=True,
+        )
+        dedup_index.remove_url(job.url)
+        res = dedup_index.check(job, fuzzy_threshold=fuzzy_threshold)
+        if res.is_duplicate:
+            if res.matched_url:
+                storage.touch_seen(res.matched_url)
+            if existing_row.status == JobStatus.NEW.value:
+                job.status = JobStatus.DUPLICATE.value
+                storage.mark_duplicate(
+                    job.url,
+                    res.reason or "",
+                    duplicate_of=res.matched_url or "",
+                )
+            else:
+                job.status = existing_row.status
+            _record_dedup_stat(stats, res.layer)
+        else:
+            job.status = (
+                JobStatus.NEW.value
+                if existing_row.status == JobStatus.NEW.value
+                else existing_row.status
+            )
+            dedup_index.add(job)
+        existing_undescribed_by_url.pop(job.url, None)
+        known_described_urls.add(job.url)
+        stats.fetched += 1
+        print(f"[enrich] Updated existing offer with full details: {job.company} — {job.title}")
+        return
+
+    res = dedup_index.check(job, fuzzy_threshold=fuzzy_threshold)
+    if res.is_duplicate:
+        job.status = JobStatus.DUPLICATE.value
+        _record_dedup_stat(stats, res.layer)
+        if res.layer == "url":
+            storage.touch_seen(res.matched_url or job.url)
+        else:
+            if res.matched_url:
+                storage.touch_seen(res.matched_url)
+            storage.insert_job(
+                job,
+                dedup_reason=res.reason,
+                duplicate_of=res.matched_url or "",
+            )
+    else:
+        job.status = JobStatus.NEW.value
+        dedup_index.add(job)
+        stats.new += 1
+        storage.insert_job(job)
+    if has_desc:
+        known_described_urls.add(job.url)
+        existing_undescribed_by_url.pop(job.url, None)
+    stats.fetched += 1
+
+
+def _run_maintenance(args: argparse.Namespace, config: SearchConfig, storage: JobStorage) -> None:
+    if args.remove_duplicates:
+        removed_dups = storage.delete_duplicates()
+        print(f"[dedup] Removed {removed_dups} DUPLICATE row(s) from jobs.db.")
+
+    if args.prune_non_matching:
+        filters = filters_from_config(config)
+        pruned = storage.prune_non_matching_new(
+            lambda job: matches_stored_job(job, filters).keep
+        )
+        print(f"[prune] Removed {pruned} old non-matching NEW row(s) from jobs.db.")
+
+    if args.backfill_extract:
+        backfilled = 0
+        for job in storage.get_all_jobs():
+            if len((job.description or "").strip()) >= 40 and (
+                not job.years_required or not job.required_languages
+            ):
+                extracted = extract_offer_metadata(
+                    description=job.description,
+                    title=job.title,
+                    source=job.source,
+                )
+                storage.update_job_enrichment(
+                    url=job.url,
+                    description=job.description,
+                    language=job.language,
+                    content_hash=job.content_hash,
+                    easy_apply=extracted["easy_apply"],
+                    years_required=extracted["years_required"],
+                    required_languages=extracted["required_languages"],
+                    language_levels=extracted["language_levels"],
+                )
+                backfilled += 1
+        if backfilled:
+            print(f"[extract] Backfilled structured fields on {backfilled} described job(s).")
+
+    stale_days = (
+        args.expire_stale_days
+        if args.expire_stale_days is not None
+        else config.storage.expire_stale_days
+    )
+    if stale_days is not None and stale_days > 0:
+        expired = storage.expire_stale_jobs(stale_days)
+        if expired:
+            print(
+                f"[lifecycle] Soft-expired {expired} stale offer(s) not seen in >= {stale_days} day(s)."
+            )
+
+
+def _run_scoring(config: SearchConfig, storage: JobStorage, stats: RunStats) -> None:
+    all_new_jobs = storage.get_jobs_by_status(JobStatus.NEW.value)
+    scoreable_jobs = [j for j in all_new_jobs if len((j.description or "").strip()) >= 40]
+    awaiting_desc_count = len(all_new_jobs) - len(scoreable_jobs)
+
+    if awaiting_desc_count > 0:
+        print(
+            f"[score] {awaiting_desc_count} NEW sitemap listing(s) do not have descriptions yet "
+            "(WTTJ sitemaps publish URLs/metadata only)."
+        )
+
+    if not scoreable_jobs:
+        return
+
+    provider = resolve_llm_provider(config)
+    print(f"[score] Scoring {len(scoreable_jobs)} NEW job(s) using provider='{provider}'...")
+    try:
+        cv_text = load_cv(config.cv_path)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"[warn] Skipping Stage 3 scoring: {exc}")
+        return
+
+    for job in scoreable_jobs:
+        score, reason = score_job(job, cv_text, config)
+        new_status = (
+            JobStatus.SHORTLISTED.value
+            if score >= config.min_match_score
+            else JobStatus.REJECTED.value
+        )
+        storage.update_score(job.url, score, reason, new_status)
+        if new_status == JobStatus.SHORTLISTED.value:
+            stats.shortlisted += 1
+        else:
+            stats.rejected += 1
+        print(f"  - [{score:>3}/100] {new_status:<11} | {job.company} — {job.title}")
+
+
+def _run_letter_generation(config: SearchConfig, storage: JobStorage, stats: RunStats) -> None:
+    shortlisted_jobs = storage.get_jobs_by_status(JobStatus.SHORTLISTED.value)
+    if not shortlisted_jobs:
+        print("[letters] No SHORTLISTED jobs waiting for motivation letters.")
+        return
+
+    provider = resolve_llm_provider(config)
+    if provider == "heuristic":
+        print(
+            "[warn] Cannot generate motivation letters with provider='heuristic'. "
+            "Copy .env.example to .env and configure GEMINI_API_KEY, OPENAI_API_KEY, "
+            "ANTHROPIC_API_KEY, or OLLAMA_HOST."
+        )
+        return
+
+    cv_text = load_cv(config.cv_path)
+    print(f"[letters] Drafting {len(shortlisted_jobs)} letter(s) using provider='{provider}'...")
+    for job in shortlisted_jobs:
+        try:
+            _, out_path = generate_motivation_letter(job, cv_text, config)
+        except Exception as exc:
+            print(f"  - [error] {job.company} — {job.title}: {exc}")
+            continue
+        storage.update_letter(job.url, str(out_path), status=JobStatus.DRAFTED.value)
+        stats.drafted += 1
+        print(f"  - [DRAFTED] ({job.language}) {out_path}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    load_dotenv()
+    args = parse_args(argv)
+    config = load_config(args.config, filters_path_override=args.filters)
+    if config.filters_path:
+        print(f"[filters] Loaded shared filters from {config.filters_path}")
+    stats = RunStats()
+
+    storage: Optional[JobStorage] = None
+    existing_jobs: list[JobOffer] = []
+    db_path = Path(config.storage.db_path)
+
+    if args.reset_db:
+        if args.dry_run:
+            print("[dry-run] Ignoring --reset-db in dry-run mode (no files deleted).")
+        else:
+            backup_dir = db_path.parent / "output" / "backups"
+            backup_path = JobStorage.reset_database(
+                db_path,
+                excel_path=config.storage.excel_path,
+                csv_path=config.storage.csv_path,
+                backup_dir=backup_dir,
+            )
+            if backup_path is not None:
+                print(f"[reset] Backed up previous DB to {backup_path}")
+            print(f"[reset] Reset {db_path} and tracker files.")
+
+    if args.dry_run:
+        if db_path.exists():
+            existing_jobs = JobStorage(db_path).get_all_jobs()
+            print(f"[dry-run] Loaded {len(existing_jobs)} existing jobs from {db_path} for dedup check (no writes).")
+        else:
+            print(f"[dry-run] No existing {db_path} yet; checking within-run deduplication only.")
+    else:
+        storage = JobStorage(db_path)
+        existing_jobs = storage.get_all_jobs()
+
+    listing_only: Optional[bool] = None
+    if args.fetch_details:
+        listing_only = False
+    elif args.listing_only:
+        listing_only = True
+
+    active_sources = (
+        [s for s in config.sources if s in SCRAPERS]
+        if args.source == "all"
+        else [args.source]
+    )
+    source_label = ",".join(active_sources) if active_sources else "none"
+
+    scraped_offers: list[JobOffer] = []
+    stopped_reasons: list[str] = []
+    streamed_urls: set[str] = set()
+    dedup_index = DedupIndex(existing_jobs)
+    known_described_urls = {
+        canonicalize_url(j.url)
+        for j in existing_jobs
+        if len((j.description or "").strip()) >= 40
+    }
+    existing_undescribed_by_url = {
+        canonicalize_url(j.url): j
+        for j in existing_jobs
+        if len((j.description or "").strip()) < 40
+    }
+
+    def _on_streamed_offer(job: JobOffer) -> None:
+        if args.dry_run or storage is None:
+            return
+        _persist_or_enrich_offer(
+            job,
+            storage=storage,
+            dedup_index=dedup_index,
+            existing_undescribed_by_url=existing_undescribed_by_url,
+            known_described_urls=known_described_urls,
+            fuzzy_threshold=config.dedup.fuzzy_threshold,
+            stats=stats,
+        )
+        streamed_urls.add(job.url)
+        if len(streamed_urls) % 25 == 0:
+            storage.export_tracker(
+                excel_path=config.storage.excel_path,
+                csv_path=config.storage.csv_path,
+            )
+            print(
+                f"[checkpoint] Saved {len(streamed_urls)} streamed offer(s) "
+                f"(new={stats.new}, dups={stats.total_duplicates}) to DB & Excel/CSV."
+            )
+
+    # Stage 1: Scraping (powered by Scrapling)
+    if not args.skip_scrape:
+        try:
+            for src in active_sources:
+                scraper = SCRAPERS[src]()
+                if not args.dry_run and storage is not None and hasattr(scraper, "configure_incremental"):
+                    scraper.configure_incremental(
+                        known_described_urls=known_described_urls,
+                        on_offer=_on_streamed_offer,
+                    )
+                try:
+                    scraped_offers.extend(
+                        scraper.scrape(
+                            config=config,
+                            max_pages=args.max_pages,
+                            max_jobs=args.max_jobs,
+                            keyword_override=args.keyword,
+                            listing_only=listing_only,
+                        )
+                    )
+                except HumanInterventionRequiredError as exc:
+                    kept = len(exc.partial_offers)
+                    if kept:
+                        scraped_offers.extend(exc.partial_offers)
+                    stopped_reasons.append(f"[{src}] Human intervention required: {exc.reason} ({exc.url})")
+                    print(
+                        f"\n[!] SCRAPING PAUSED ({src}) — HUMAN INTERVENTION REQUIRED\n"
+                        f"    Reason: {exc.reason}\n"
+                        f"    URL:    {exc.url}\n"
+                        f"    Kept {kept} offer(s) collected before the pause.\n"
+                    )
+                    continue
+        except KeyboardInterrupt:
+            stopped_reasons.append("Interrupted by user (partial progress saved)")
+            print("\n[!] Interrupted by user — saving collected progress and exporting spreadsheets...")
+
+        if stopped_reasons:
+            stats.stopped_reason = " | ".join(stopped_reasons)
+        if not scraped_offers and not streamed_urls and stopped_reasons and not (
+            args.generate_letters or args.remove_duplicates or args.prune_non_matching
+        ):
+            if not args.dry_run and storage is not None:
+                storage.log_run(stats, source=source_label)
+            return 2
+
+    if streamed_urls:
+        scraped_offers = [
+            o for o in scraped_offers if canonicalize_url(o.url) not in streamed_urls
+        ]
+
+    # Stage 2: 3-Layer Deduplication & Persistence
+    if args.dry_run:
+        stats.fetched += len(scraped_offers)
+        deduped = deduplicate_batch(
+            scraped_offers,
+            existing_jobs,
+            fuzzy_threshold=config.dedup.fuzzy_threshold,
+        )
+        for _, res in deduped:
+            if res.is_duplicate:
+                _record_dedup_stat(stats, res.layer)
+            else:
+                stats.new += 1
+        _print_dry_run_preview(deduped)
+        _print_summary(stats, dry_run=True, min_score=config.min_match_score)
+        return 0
+
+    assert storage is not None
+    for job in scraped_offers:
+        _persist_or_enrich_offer(
+            job,
+            storage=storage,
+            dedup_index=dedup_index,
+            existing_undescribed_by_url=existing_undescribed_by_url,
+            known_described_urls=known_described_urls,
+            fuzzy_threshold=config.dedup.fuzzy_threshold,
+            stats=stats,
+        )
+
+    _run_maintenance(args, config, storage)
+    if not args.skip_score:
+        _run_scoring(config, storage, stats)
+    else:
+        print("[score] Skipped Stage 2 CV scoring (--catch-only / --skip-score).")
+    if args.generate_letters:
+        _run_letter_generation(config, storage, stats)
+
+    storage.log_run(stats, source=source_label)
+    xlsx_path, csv_path = storage.export_tracker(
+        excel_path=config.storage.excel_path,
+        csv_path=config.storage.csv_path,
+    )
+    print(f"[export] Updated {xlsx_path} and {csv_path}")
+    _print_summary(
+        stats,
+        dry_run=False,
+        min_score=config.min_match_score,
+        status_counts=storage.get_status_counts(),
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
