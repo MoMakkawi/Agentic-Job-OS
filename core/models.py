@@ -121,6 +121,7 @@ class SearchConfig:
             "jobteaser",
             "welcometothejungle",
             "startupmap",
+            "stationf",
         ]
     )
     ats_boards: list[ATSBoardConfig] = field(default_factory=list)
@@ -132,10 +133,12 @@ class SearchConfig:
     hellowork_url: str = "https://www.hellowork.com/fr-fr/emploi/recherche.html"
     startupmap_sitemap_url: str = "https://startupmap.one/sitemap.xml"
     startupmap_jobs_sitemap_url: str = "https://startupmap.one/sitemap-jobs.xml"
+    stationf_search_url: str = "https://jobs.stationf.co/search"
     hellowork_fetch_details: bool = True
     jobteaser_fetch_details: bool = True
     wttj_fetch_details: bool = True
     startupmap_fetch_details: bool = True
+    stationf_fetch_details: bool = True
     filters_path: str = ""
     keywords: list[str] = field(
         default_factory=lambda: [
@@ -373,7 +376,14 @@ def load_config(
             str(s).strip().lower()
             for s in (
                 raw.get("sources")
-                or ["hellowork", "ats_boards", "jobteaser", "welcometothejungle", "startupmap"]
+                or [
+                    "hellowork",
+                    "ats_boards",
+                    "jobteaser",
+                    "welcometothejungle",
+                    "startupmap",
+                    "stationf",
+                ]
             )
         ],
         ats_boards=ats_boards,
@@ -390,10 +400,14 @@ def load_config(
         startupmap_jobs_sitemap_url=str(
             raw.get("startupmap_jobs_sitemap_url", SearchConfig.startupmap_jobs_sitemap_url)
         ),
+        stationf_search_url=str(
+            raw.get("stationf_search_url", SearchConfig.stationf_search_url)
+        ),
         hellowork_fetch_details=bool(raw.get("hellowork_fetch_details", True)),
         jobteaser_fetch_details=bool(raw.get("jobteaser_fetch_details", True)),
         wttj_fetch_details=bool(raw.get("wttj_fetch_details", True)),
         startupmap_fetch_details=bool(raw.get("startupmap_fetch_details", True)),
+        stationf_fetch_details=bool(raw.get("stationf_fetch_details", True)),
         filters_path=resolved_filters_path,
         keywords=parsed_filters.keywords,
         contract_types=parsed_filters.contract_types,

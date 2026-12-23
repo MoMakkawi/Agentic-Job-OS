@@ -11,6 +11,7 @@ from scrapers.companies import CompanySitesScraper
 from scrapers.hellowork import HelloWorkScraper
 from scrapers.jobteaser import JobTeaserScraper
 from scrapers.startupmap import StartupMapScraper
+from scrapers.stationf import StationFScraper
 from scrapers.welcometothejungle import WelcomeToTheJungleScraper
 
 __all__ = [
@@ -22,6 +23,7 @@ __all__ = [
     "JobTeaserScraper",
     "ScrapingCancelledError",
     "StartupMapScraper",
+    "StationFScraper",
     "WelcomeToTheJungleScraper",
     "detect_http_blocker",
 ]

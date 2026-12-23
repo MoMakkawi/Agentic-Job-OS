@@ -4,14 +4,14 @@
 ![Scrapling](https://img.shields.io/badge/Scraper-Scrapling-0E7490)
 ![SQLite WAL](https://img.shields.io/badge/Storage-SQLite%20WAL-003B57?logo=sqlite&logoColor=white)
 ![Concurrency](https://img.shields.io/badge/Concurrency-Auto%20AIMD-7C3AED)
-![Tests](https://img.shields.io/badge/Tests-107%20passing-16A34A)
+![Tests](https://img.shields.io/badge/Tests-111%20passing-16A34A)
 ![Human in the Loop](https://img.shields.io/badge/Mode-Human--in--the--Loop-4F46E5)
 
 A local, **human-in-the-loop** job search pipeline for **entry-level CDI/CDD roles in France** across Product, Digital/AI Transformation, Operations, and Project Management (EN/FR). Built on **[Scrapling](https://github.com/D4Vinci/Scrapling)**, adaptive AIMD concurrency, and SQLite WAL — designed to run every 3 days **without ever auto-applying**.
 
 ## Features
 
-- **Full-description multi-source scraping** — HelloWork, JobTeaser, Welcome to the Jungle (sitemaps + public JSON API), StartupMap (sitemaps + SSR JSON-LD), 25 public ATS boards (Ashby, Greenhouse, Lever, SmartRecruiters), and direct company career sites.
+- **Full-description multi-source scraping** — HelloWork, JobTeaser, Welcome to the Jungle (sitemaps + public JSON API), StartupMap (sitemaps + SSR JSON-LD), STATION F (dynamic Algolia + SSR detail pages), 25 public ATS boards (Ashby, Greenhouse, Lever, SmartRecruiters), and direct company career sites.
 - **Auto AIMD concurrency (`concurrency: auto`)** — Sizes worker threads from CPU cores, host profile, polite delays, active sources, and workload, then adapts live on errors or latency spikes.
 - **Graceful stop anytime** — Press `Ctrl+C` (or `q` in an interactive Windows terminal) to halt cleanly, save all collected offers, and skip scoring; press `Ctrl+C` twice to force quit.
 - **Single shared filter file ([filters.yaml](filters.yaml))** — One source of truth for keywords, contracts, France-only rules, experience caps, companies, languages, recency, and easy-apply filtering.
@@ -22,7 +22,7 @@ A local, **human-in-the-loop** job search pipeline for **entry-level CDI/CDD rol
 
 ```mermaid
 flowchart LR
-    S["Parallel Sources\n(HelloWork, JobTeaser, WTTJ API,\nStartupMap, 25 ATS APIs, Companies)"] --> C["Auto AIMD Concurrency\n(core/concurrency.py)"]
+    S["Parallel Sources\n(HelloWork, JobTeaser, WTTJ API,\nStartupMap, STATION F, 25 ATS APIs, Companies)"] --> C["Auto AIMD Concurrency\n(core/concurrency.py)"]
     C --> F["Shared Filters\n(filters.yaml)"]
     F --> D["3-Layer DedupIndex\n(URL · Key · ≥85% Fuzzy)"]
     D --> DB[("SQLite WAL\n(jobs.db)")]
@@ -35,7 +35,7 @@ flowchart LR
 
 Scraping is organized into **two distinct parts**:
 
-- **Part 1 — Job Boards (`--source boards`)**: `hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`
+- **Part 1 — Job Boards (`--source boards`)**: `hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`
 - **Part 2 — Direct Company Career Sites (`--source companies`)**: one explicit scraper per company under `scrapers/companies/sites/` (auto-discovered), sharing reusable portal adapters in `scrapers/companies/adapters/` and the `BaseCompanyScraper` pipeline template.
 
 | Source | Part | Method | Details Fetched |
@@ -44,6 +44,7 @@ Scraping is organized into **two distinct parts**:
 | **`jobteaser`** | Part 1: Boards | Sitemaps (`Fetcher`) + detail pages (`FetcherSession`) | Full descriptions, JSON-LD & contract badges, `easy_apply`, languages |
 | **`welcometothejungle`** | Part 1: Boards | Sitemaps (`Fetcher`) + public JSON API (`get_json()`) | Full descriptions, contract types, experience levels, `easy_apply`, languages |
 | **`startupmap`** | Part 1: Boards | Sitemaps + SSR hubs & detail JSON-LD (`FetcherSession`) | Full descriptions, contract types, `posted_date`, `easy_apply`, languages |
+| **`stationf`** | Part 1: Boards | Dynamic Algolia config + SSR detail pages (`FetcherSession`) | Full descriptions (boilerplate-trimmed), contract types, experience hints, `easy_apply`, languages |
 | **`ats_boards`** | Shared ATS APIs | Public JSON APIs (`Fetcher`, 25 boards) | Full descriptions, direct-apply status, dates, languages |
 | **`companies`** | Part 2: Companies | `scrapers/companies/sites/<slug>.py` + reusable `adapters/` | Full descriptions, normalized cities, apply-redirect detection, health summary |
 
@@ -99,7 +100,7 @@ python main.py --reset-db --catch-only
 
 | Flag | Description |
 | :--- | :--- |
-| `--source {all,boards,hellowork,ats_boards,jobteaser,welcometothejungle,startupmap,companies}` | Source to scrape: `boards` (Part 1), `companies` (Part 2), a single source, or `all`. |
+| `--source {all,boards,hellowork,ats_boards,jobteaser,welcometothejungle,startupmap,stationf,companies}` | Source to scrape: `boards` (Part 1), `companies` (Part 2), a single source, or `all`. |
 | `--companies FILE` | Override operational `companies.yaml` path. |
 | `--company SLUG` | Limit direct company scraping to specific slug(s) (repeatable or comma-separated; defaults `--source` to `companies`). |
 | `--list-companies` | Print a table of all auto-discovered direct company scrapers and exit. |
@@ -122,7 +123,7 @@ python main.py --reset-db --catch-only
 python -m pytest -v
 ```
 
-**107 tests passing** — covering auto-concurrency/AIMD, graceful cancellation, 3-layer deduplication, SQLite WAL migrations & atomic exports, shared filters, extractors, all scrapers (boards, StartupMap, ATS APIs, direct companies), and end-to-end CLI pipelines.
+**111 tests passing** — covering auto-concurrency/AIMD, graceful cancellation, 3-layer deduplication, SQLite WAL migrations & atomic exports, shared filters, extractors, all scrapers (boards, StartupMap, STATION F, ATS APIs, direct companies), and end-to-end CLI pipelines.
 
 ## Ethics & Privacy
 

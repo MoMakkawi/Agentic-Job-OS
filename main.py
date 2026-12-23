@@ -37,9 +37,10 @@ from scrapers.companies import CompanySitesScraper, list_company_classes
 from scrapers.hellowork import HelloWorkScraper
 from scrapers.jobteaser import JobTeaserScraper
 from scrapers.startupmap import StartupMapScraper
+from scrapers.stationf import StationFScraper
 from scrapers.welcometothejungle import WelcomeToTheJungleScraper
 
-BOARD_SOURCES = ("hellowork", "jobteaser", "welcometothejungle", "startupmap")
+BOARD_SOURCES = ("hellowork", "jobteaser", "welcometothejungle", "startupmap", "stationf")
 
 SCRAPERS = {
     "hellowork": HelloWorkScraper,
@@ -47,6 +48,7 @@ SCRAPERS = {
     "jobteaser": JobTeaserScraper,
     "welcometothejungle": WelcomeToTheJungleScraper,
     "startupmap": StartupMapScraper,
+    "stationf": StationFScraper,
     "companies": CompanySitesScraper,
 }
 
@@ -98,6 +100,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "jobteaser",
             "welcometothejungle",
             "startupmap",
+            "stationf",
             "companies",
         ],
         default="all",

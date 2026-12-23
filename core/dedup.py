@@ -84,6 +84,7 @@ def canonicalize_url(url: str) -> str:
         or "welcometothejungle.com" in parts.netloc.lower()
         or "hellowork.com" in parts.netloc.lower()
         or "startupmap.one" in parts.netloc.lower()
+        or "jobs.stationf.co" in parts.netloc.lower()
     ):
         scheme = "https"
     netloc = parts.netloc.lower()

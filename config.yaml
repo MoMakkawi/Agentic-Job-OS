@@ -5,6 +5,7 @@ sources:
   - "jobteaser"
   - "welcometothejungle"
   - "startupmap"
+  - "stationf"
   - "companies"
 
 # Verified public company ATS career boards (full descriptions, zero API keys needed)
@@ -45,10 +46,12 @@ wttj_sitemap_url: "https://www.welcometothejungle.com/sitemaps/index.xml.gz"
 hellowork_url: "https://www.hellowork.com/fr-fr/emploi/recherche.html"
 startupmap_sitemap_url: "https://startupmap.one/sitemap.xml"
 startupmap_jobs_sitemap_url: "https://startupmap.one/sitemap-jobs.xml"
+stationf_search_url: "https://jobs.stationf.co/search"
 hellowork_fetch_details: true
 jobteaser_fetch_details: true
 wttj_fetch_details: true
 startupmap_fetch_details: true
+stationf_fetch_details: true
 
 # Single shared filter file used by ALL scrapers (hellowork, jobteaser, welcometothejungle, ats_boards)
 # and `main.py --prune-non-matching`. Edit `filters.yaml` or override per run with `--filters <file>`.

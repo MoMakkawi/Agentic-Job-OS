@@ -2209,3 +2209,308 @@ def test_startupmap_scraper_end_to_end_incremental_filtering_and_blocker(monkeyp
     assert len(exc_info.value.partial_offers) == 4
     assert any(o.company == "GoodCo" and len(o.description) >= 40 for o in exc_info.value.partial_offers)
 
+
+def test_canonicalize_url_stationf():
+    from core.dedup import canonicalize_url
+
+    assert (
+        canonicalize_url(
+            "http://jobs.stationf.co/companies/acme-ai/jobs/product-manager-paris?utm_source=linkedin#apply"
+        )
+        == "https://jobs.stationf.co/companies/acme-ai/jobs/product-manager-paris"
+    )
+
+
+def test_stationf_extract_algolia_config_and_parse_hit():
+    import pytest
+    from scrapers.stationf import extract_stationf_algolia_config, parse_stationf_hit
+
+    search_html = """
+    <html><body>
+      <input id="algolia_api_key" type="hidden" value="read-only-scoped-key-123" />
+      <script>
+        window.config = {
+          algoliaAppId: "TESTAPP01",
+          algoliaIndexSuffix: "production_careers"
+        };
+      </script>
+    </body></html>
+    """
+    cfg = extract_stationf_algolia_config(search_html)
+    assert cfg == {
+        "app_id": "TESTAPP01",
+        "index_name": "wk_cms_jobs_production_careers",
+        "api_key": "read-only-scoped-key-123",
+    }
+
+    with pytest.raises(RuntimeError, match="missing"):
+        extract_stationf_algolia_config("<html><body>no config</body></html>")
+
+    hit_fr = {
+        "objectID": "obj-1",
+        "reference": "REF-42",
+        "name": "Product Manager",
+        "slug": "product-manager-paris",
+        "language": "FR",
+        "contract_type": "FULL_TIME",
+        "published_at": "2026-12-20T10:30:00Z",
+        "experience_level_minimum": 1,
+        "office": {"city": "London", "country_code": "GB", "country": "United Kingdom"},
+        "offices": [
+            {"city": "London", "country_code": "GB", "country": "United Kingdom"},
+            {"city": "Paris", "country_code": "FR", "country": "France"},
+        ],
+        "organization": {"name": "StationStartup", "slug": "station-startup"},
+    }
+    parsed = parse_stationf_hit(hit_fr)
+    assert parsed is not None
+    assert parsed["job_id"] == "sf-REF-42"
+    assert parsed["url"] == "https://jobs.stationf.co/companies/station-startup/jobs/product-manager-paris"
+    assert parsed["company"] == "StationStartup"
+    assert parsed["location"] == "Paris"
+    assert parsed["address_country"] == "FR"
+    assert parsed["contract_type"] == "CDI"
+    assert parsed["experience_hint"] == "1+ years"
+    assert parsed["posted_date"] == "2026-12-20"
+    assert parsed["language"] == "fr"
+
+    # Explicit title hint beats generic contract_type and 0.5 maps to "moins d'1 an"
+    hit_alt = {
+        **hit_fr,
+        "name": "Alternance - Product Owner",
+        "contract_type": "FULL_TIME",
+        "experience_level_minimum": 0.5,
+    }
+    parsed_alt = parse_stationf_hit(hit_alt)
+    assert parsed_alt is not None
+    assert parsed_alt["contract_type"] == "Alternance"
+    assert parsed_alt["experience_hint"] == "moins d'1 an"
+
+    # Missing org/slug returns None
+    assert parse_stationf_hit({"name": "Broken Hit"}) is None
+
+
+def test_stationf_parse_detail_page_fr_and_en_easy_apply():
+    from scrapers.stationf import parse_stationf_detail_page
+
+    url = "https://jobs.stationf.co/companies/acme/jobs/junior-pm"
+    fr_html = """
+    <html><body>
+      <div class="job-header"><h1>Product Manager Junior</h1><span>CDI</span></div>
+      <div class="job-content text-formated">
+        <h2>À propos</h2>
+        <p>Acme est une startup française de 200 personnes avec un boilerplate identique sur toutes les offres.</p>
+      </div>
+      <div class="job-content text-formated">
+        <h2>Descriptif du poste</h2>
+        <p>Piloter la roadmap produit B2B. 1 à 2 ans d'expérience souhaités.</p>
+      </div>
+      <div class="job-content text-formated">
+        <h2>Profil recherché</h2>
+        <p>Français courant et anglais professionnel (B2).</p>
+      </div>
+      <a class="btn btn-primary" href="https://jobs.lever.co/acme/12345">Postuler</a>
+    </body></html>
+    """
+    parsed_fr = parse_stationf_detail_page(fr_html, url, seed={"job_id": "sf-1", "company": "Acme"})
+    assert parsed_fr["title"] == "Product Manager Junior"
+    assert parsed_fr["contract_type"] == "CDI"
+    assert "boilerplate identique" not in parsed_fr["description"]
+    assert "roadmap produit B2B" in parsed_fr["description"]
+    assert parsed_fr["easy_apply"] == "No"
+    assert parsed_fr["years_required"] == "1-2 years"
+    assert "French" in parsed_fr["required_languages"]
+    assert "English" in parsed_fr["required_languages"]
+
+    en_html = """
+    <html><body>
+      <div class="job-header"><h1>Operations Analyst</h1></div>
+      <div class="job-content text-formated">
+        <h2>About</h2>
+        <p>Standard repeated company intro text.</p>
+      </div>
+      <div class="job-content text-formated">
+        <h2>Job Description</h2>
+        <p>Own daily operations analytics in Paris. Fluent English required.</p>
+      </div>
+      <button class="btn btn-primary" data-testid="apply-button">Apply Now</button>
+    </body></html>
+    """
+    parsed_en = parse_stationf_detail_page(en_html, url, seed={"job_id": "sf-2", "company": "Acme", "experience_hint": "2+ years"})
+    assert "Standard repeated company intro" not in parsed_en["description"]
+    assert "daily operations analytics" in parsed_en["description"]
+    assert parsed_en["easy_apply"] == "Yes"
+    assert parsed_en["years_required"] == "2+ years"
+
+
+def test_stationf_scraper_end_to_end_incremental_filtering_and_blocker(monkeypatch):
+    import json
+    import threading
+    import pytest
+    import scrapers.stationf as sf_mod
+    from core.models import ScraperSettings
+    from scrapers.base import HumanInterventionRequiredError
+    from scrapers.stationf import StationFScraper
+
+    search_html = """
+    <html><body>
+      <input id="algolia_api_key" value="scoped-key-xyz" />
+      <script>algoliaAppId: "SFAPP1"; algoliaIndexSuffix: "production_careers";</script>
+    </body></html>
+    """
+    algolia_payload = {
+        "nbPages": 1,
+        "hits": [
+            {
+                "objectID": "1",
+                "reference": "GOOD1",
+                "name": "Junior Product Manager",
+                "slug": "junior-pm",
+                "language": "en",
+                "contract_type": "FULL_TIME",
+                "published_at": "2026-12-22T09:00:00Z",
+                "experience_level_minimum": 1,
+                "office": {"city": "Paris", "country_code": "FR", "country": "France"},
+                "organization": {"name": "GoodCo", "slug": "goodco"},
+            },
+            {
+                "objectID": "2",
+                "reference": "SAVED2",
+                "name": "Product Manager",
+                "slug": "pm-saved",
+                "language": "en",
+                "contract_type": "FULL_TIME",
+                "published_at": "2026-12-21T09:00:00Z",
+                "experience_level_minimum": 1,
+                "office": {"city": "Paris", "country_code": "FR", "country": "France"},
+                "organization": {"name": "SavedCo", "slug": "savedco"},
+            },
+            {
+                "objectID": "3",
+                "reference": "UK3",
+                "name": "Product Manager",
+                "slug": "pm-london",
+                "language": "en",
+                "contract_type": "FULL_TIME",
+                "published_at": "2026-12-20T09:00:00Z",
+                "experience_level_minimum": 1,
+                "office": {"city": "London", "country_code": "GB", "country": "United Kingdom"},
+                "organization": {"name": "UKCo", "slug": "ukco"},
+            },
+            {
+                "objectID": "4",
+                "reference": "EXP4",
+                "name": "Product Manager",
+                "slug": "pm-exp",
+                "language": "en",
+                "contract_type": "FULL_TIME",
+                "published_at": "2026-12-19T09:00:00Z",
+                "experience_level_minimum": 5,
+                "office": {"city": "Paris", "country_code": "FR", "country": "France"},
+                "organization": {"name": "ExpCo", "slug": "expco"},
+            },
+        ],
+    }
+
+    detail_good = """
+    <html><body>
+      <div class="job-header"><h1>Junior Product Manager</h1></div>
+      <div class="job-content text-formated"><h2>About</h2><p>Generic GoodCo intro.</p></div>
+      <div class="job-content text-formated"><h2>Job Description</h2><p>Work with product and engineering in Paris. 1-2 years experience. Fluent English.</p></div>
+      <a class="btn btn-primary" href="https://jobs.lever.co/goodco/1">Apply Now</a>
+    </body></html>
+    """
+
+    class _Resp:
+        def __init__(self, status: int, body: bytes, wrap_html: bool = False):
+            self.status = status
+            self.body = body
+            decoded = body.decode("utf-8", errors="replace")
+            self.html_content = f"<html><body><p>{decoded}</p></body></html>" if wrap_html else decoded
+
+    posted_requests = []
+
+    class _FakeFetcher:
+        @staticmethod
+        def get(u, **kwargs):
+            return _Resp(200, search_html.encode("utf-8"))
+
+        @staticmethod
+        def post(u, **kwargs):
+            posted_requests.append((u, kwargs))
+            return _Resp(200, json.dumps(algolia_payload).encode("utf-8"), wrap_html=True)
+
+    fetched_details = []
+
+    class _FakeSession:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, u, **kwargs):
+            fetched_details.append(u)
+            if "goodco/jobs/junior-pm" in u:
+                return _Resp(200, detail_good.encode("utf-8"))
+            return _Resp(404, b"Not Found")
+
+    monkeypatch.setattr(sf_mod, "Fetcher", _FakeFetcher)
+    monkeypatch.setattr(sf_mod, "FetcherSession", _FakeSession)
+    monkeypatch.setattr(StationFScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
+
+    cfg = SearchConfig(
+        keywords=["Product Manager"],
+        contract_types=["CDI", "CDD"],
+        france_only=True,
+        entry_level_only=True,
+        max_years_required=3,
+        stationf_fetch_details=True,
+        scraper=ScraperSettings(concurrency=1),
+    )
+    streamed = []
+    scraper = StationFScraper(logger=lambda _: None)
+    scraper.configure_incremental(
+        known_described_urls={"https://jobs.stationf.co/companies/savedco/jobs/pm-saved"},
+        on_offer=streamed.append,
+    )
+    offers = scraper.scrape(cfg, max_pages=1, max_jobs=0)
+    assert len(posted_requests) == 1
+    assert "sfapp1-dsn.algolia.net/1/indexes/wk_cms_jobs_production_careers/query" in posted_requests[0][0]
+    assert posted_requests[0][1]["headers"]["X-Algolia-API-Key"] == "scoped-key-xyz"
+    assert len(offers) == 1
+    assert len(streamed) == 1
+    assert offers[0].source == "stationf"
+    assert offers[0].company == "GoodCo"
+    assert offers[0].easy_apply == "No"
+    assert offers[0].years_required == "1+ years"
+    assert "Generic GoodCo intro" not in offers[0].description
+    assert not any("savedco" in u for u in fetched_details)
+
+    # listing_only=True returns both FR <=3y seeds (GoodCo + SavedCo) without detail fetches
+    fetched_details.clear()
+    listing = StationFScraper(logger=lambda _: None).scrape(cfg, max_pages=1, listing_only=True)
+    assert len(listing) == 2
+    assert fetched_details == []
+
+    # stop_event already set returns [] immediately
+    ev = threading.Event()
+    ev.set()
+    s_stopped = StationFScraper(logger=lambda _: None)
+    s_stopped.set_stop_event(ev)
+    assert s_stopped.scrape(cfg, max_pages=1) == []
+
+    # HTTP 429 on Algolia raises HumanInterventionRequiredError
+    class _BlockedAlgoliaFetcher(_FakeFetcher):
+        @staticmethod
+        def post(u, **kwargs):
+            return _Resp(429, b"Too Many Requests")
+
+    monkeypatch.setattr(sf_mod, "Fetcher", _BlockedAlgoliaFetcher)
+    with pytest.raises(HumanInterventionRequiredError) as exc_info:
+        StationFScraper(logger=lambda _: None).scrape(cfg, max_pages=1)
+    assert "429" in exc_info.value.reason
+

@@ -108,7 +108,13 @@ _LEVEL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Basic", re.compile(r"\b(?:notions|basic|debutant|elementaire|beginner|elementary)\b", re.IGNORECASE)),
 ]
 
-_SAME_HOST_ALLOWLIST = ("jobteaser.com", "welcometothejungle.com", "welcomekit.co", "hellowork.com")
+_SAME_HOST_ALLOWLIST = (
+    "jobteaser.com",
+    "welcometothejungle.com",
+    "welcomekit.co",
+    "hellowork.com",
+    "jobs.stationf.co",
+)
 
 
 def _is_external_href(href: str) -> bool:
