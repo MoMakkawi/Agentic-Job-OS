@@ -417,55 +417,107 @@ class JobTeaserScraper(BaseScraper):
         )
         timeout_sec = max(15.0, config.scraper.timeout_ms / 1000.0)
 
-        raw_entries, partial_error = load_sitemap_entries(
-            config.jobteaser_sitemap_url,
-            fetcher=Fetcher,
-            shard_filter="job_ads_sitemap",
-            source_label=self.source_name,
-            timeout_sec=timeout_sec,
-            max_shards=max_shards,
-            min_delay_sec=config.scraper.min_delay_sec,
-            max_delay_sec=config.scraper.max_delay_sec,
-            headers=DEFAULT_BROWSER_HEADERS,
-            concurrency=config.scraper.concurrency,
-            active_sources=config.scraper.active_sources_count,
-            delay_fn=self.polite_delay,
-            log_fn=self._info,
-            stop_event=self._stop_event,
-            rate_limiter=config.scraper.rate_limiter,
-        )
-        offers = filter_jobteaser_sitemap_entries(
-            raw_entries,
-            config=config,
-            keyword_override=keyword_override,
-            max_jobs=0 if fetch_details else jobs_limit,
-        )
-        self._info(
-            f"[jobteaser] Matched {len(offers)} entry-level France offer(s) "
-            f"from {len(raw_entries)} sitemap entries (fetch_details={fetch_details})."
-        )
-        if partial_error is not None:
-            partial_error.partial_offers = offers
-            raise partial_error
-
-        if self._is_stopped():
-            return [] if fetch_details else offers
-
-        if not fetch_details or not offers:
-            return offers
-
         filters = filters_from_config(config)
-        candidates = offers
-        if self._known_described_urls:
+        checkpoint = self._checkpoint
+
+        def _serialize_jt_seed(o: JobOffer) -> dict[str, str]:
+            return {
+                "job_id": o.job_id,
+                "title": o.title,
+                "company": o.company,
+                "location": o.location,
+                "contract_type": o.contract_type,
+                "posted_date": o.posted_date,
+                "url": o.url,
+                "language": o.language,
+                "fetched_at": o.fetched_at,
+            }
+
+        def _deserialize_jt_seed(d: dict[str, Any]) -> JobOffer:
+            return JobOffer(
+                job_id=str(d.get("job_id") or ""),
+                source=self.source_name,
+                title=str(d.get("title") or ""),
+                company=str(d.get("company") or ""),
+                location=str(d.get("location") or ""),
+                contract_type=str(d.get("contract_type") or ""),
+                posted_date=str(d.get("posted_date") or ""),
+                url=str(d.get("url") or ""),
+                description="",
+                language=str(d.get("language") or "fr"),
+                fetched_at=str(d.get("fetched_at") or datetime.now(timezone.utc).replace(microsecond=0).isoformat()),
+                content_hash="",
+                status=JobStatus.NEW.value,
+            )
+
+        resumed_stage_a = bool(
+            fetch_details
+            and checkpoint is not None
+            and checkpoint.is_unit_done(self.source_name, "stage_a_done")
+        )
+        if resumed_stage_a and checkpoint is not None:
+            raw_pending = checkpoint.load_pending_candidates(self.source_name)
+            candidates = [_deserialize_jt_seed(d) for d in raw_pending if d.get("url")]
+            self._info(
+                f"[jobteaser] Resuming from checkpoint — skipping Stage A sitemaps "
+                f"({len(candidates)} pending candidate(s))."
+            )
+        else:
+            raw_entries, partial_error = load_sitemap_entries(
+                config.jobteaser_sitemap_url,
+                fetcher=Fetcher,
+                shard_filter="job_ads_sitemap",
+                source_label=self.source_name,
+                timeout_sec=timeout_sec,
+                max_shards=max_shards,
+                min_delay_sec=config.scraper.min_delay_sec,
+                max_delay_sec=config.scraper.max_delay_sec,
+                headers=DEFAULT_BROWSER_HEADERS,
+                concurrency=config.scraper.concurrency,
+                active_sources=config.scraper.active_sources_count,
+                delay_fn=self.polite_delay,
+                log_fn=self._info,
+                stop_event=self._stop_event,
+                rate_limiter=config.scraper.rate_limiter,
+                network_guard=config.scraper.network_guard,
+            )
+            offers = filter_jobteaser_sitemap_entries(
+                raw_entries,
+                config=config,
+                keyword_override=keyword_override,
+                max_jobs=0 if fetch_details else jobs_limit,
+            )
+            self._info(
+                f"[jobteaser] Matched {len(offers)} entry-level France offer(s) "
+                f"from {len(raw_entries)} sitemap entries (fetch_details={fetch_details})."
+            )
+            if partial_error is not None:
+                partial_error.partial_offers = offers
+                raise partial_error
+
+            if self._is_stopped():
+                return [] if fetch_details else offers
+
+            if not fetch_details or not offers:
+                return offers
+
+            candidates = offers
+
+        if self._known_described_urls or self._cached_skip_urls:
             before_count = len(candidates)
-            candidates = [
-                o for o in candidates if canonicalize_url(o.url) not in self._known_described_urls
-            ]
+            candidates = [o for o in candidates if not self._should_skip_url(o.url)]
             skipped_existing = before_count - len(candidates)
             if skipped_existing > 0:
                 self._info(
-                    f"[jobteaser] Skipping {skipped_existing} already-saved offer(s) with full descriptions."
+                    f"[jobteaser] Skipping {skipped_existing} already-saved/cached offer(s)."
                 )
+
+        if not resumed_stage_a and checkpoint is not None:
+            checkpoint.save_candidates(
+                self.source_name,
+                [(canonicalize_url(o.url), _serialize_jt_seed(o)) for o in candidates],
+            )
+            checkpoint.mark_unit_done(self.source_name, "stage_a_done")
 
         if not candidates:
             return []
@@ -483,6 +535,7 @@ class JobTeaserScraper(BaseScraper):
                 stop_event=self._stop_event,
                 rate_limiter=config.scraper.rate_limiter,
                 rate_limit_profile="single_host_html",
+                network_guard=config.scraper.network_guard,
             )
 
         def _process_candidate(
@@ -491,8 +544,18 @@ class JobTeaserScraper(BaseScraper):
             total: int,
             seed_offer: JobOffer,
         ) -> Optional[JobOffer]:
+            canon_url = canonicalize_url(seed_offer.url)
             self._info(f"[jobteaser] Fetching detail {idx}/{total}: {seed_offer.title}")
-            det_html = client.get(seed_offer.url)
+            try:
+                det_html = client.get(seed_offer.url)
+            except RuntimeError as exc:
+                msg = str(exc)
+                if "HTTP 404" in msg or "HTTP 410" in msg:
+                    self._record_outcome(canon_url, "NOT_FOUND", msg)
+                    if checkpoint is not None:
+                        checkpoint.mark_candidate(self.source_name, canon_url, "SKIPPED")
+                    return None
+                raise
             parsed = parse_jobteaser_detail_page(
                 det_html,
                 seed_offer.url,
@@ -524,9 +587,15 @@ class JobTeaserScraper(BaseScraper):
             if not detail_decision.keep:
                 if "experience" in detail_decision.reason:
                     self._info(f"[jobteaser]   skipped ({detail_decision.reason})")
+                self._record_outcome(canon_url, "FILTERED", detail_decision.reason)
+                if checkpoint is not None:
+                    checkpoint.mark_candidate(self.source_name, canon_url, "SKIPPED")
                 return None
             if detail_decision.location:
                 parsed["location"] = detail_decision.location
+
+            if checkpoint is not None:
+                checkpoint.mark_candidate(self.source_name, canon_url, "DONE")
 
             return JobOffer(
                 job_id=parsed["job_id"],

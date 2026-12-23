@@ -79,6 +79,10 @@ scraper:
   # Set a positive integer (e.g. 4) to fix workers, or use --sequential / concurrency: 1.
   concurrency: auto
   parallel_sources: true
+  # Cache FILTERED / 404 detail URLs in jobs.db so re-runs skip wasted fetches (0 disables).
+  url_cache_ttl_days: 14
+  # Seconds to wait for internet reconnection during an outage before pausing cleanly (0 = pause immediately).
+  offline_wait_sec: 300
 
 # 3-layer deduplication threshold (0.0 - 1.0)
 dedup:

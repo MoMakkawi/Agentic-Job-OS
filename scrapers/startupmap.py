@@ -478,89 +478,7 @@ class StartupMapScraper(BaseScraper):
         )
         timeout_sec = max(15.0, config.scraper.timeout_ms / 1000.0)
         filters = filters_from_config(config)
-
-        # Stage A.1 & A.2: Fetch sitemap.xml (and sitemap-jobs.xml concurrently when parallel)
-        sitemap_locs: list[str] = []
-        lastmod_by_url: dict[str, str] = {}
-        extra_sitemap_entries: list[tuple[str, str]] = []
-
-        def _load_main_sitemap() -> list[str]:
-            self._info(f"[startupmap] Fetching sitemap index: {config.startupmap_sitemap_url}")
-            sm_root = fetch_sitemap_xml(
-                config.startupmap_sitemap_url,
-                fetcher=Fetcher,
-                headers=DEFAULT_BROWSER_HEADERS,
-                timeout_sec=timeout_sec,
-                source_label=self.source_name,
-            )
-            return [
-                el.text.strip()
-                for el in sm_root.findall(".//s:loc", SITEMAP_NS)
-                if el.text
-            ]
-
-        def _load_jobs_sitemap() -> tuple[dict[str, str], list[tuple[str, str]]]:
-            lm_map: dict[str, str] = {}
-            extra: list[tuple[str, str]] = []
-            try:
-                jobs_sm_root = fetch_sitemap_xml(
-                    config.startupmap_jobs_sitemap_url,
-                    fetcher=Fetcher,
-                    headers=DEFAULT_BROWSER_HEADERS,
-                    timeout_sec=timeout_sec,
-                    source_label=self.source_name,
-                )
-                for url_el in jobs_sm_root.findall("s:url", SITEMAP_NS):
-                    loc = (url_el.findtext("s:loc", "", SITEMAP_NS) or "").strip()
-                    lm = (url_el.findtext("s:lastmod", "", SITEMAP_NS) or "").strip()
-                    if not loc:
-                        continue
-                    canon = canonicalize_url(loc)
-                    norm_lm = normalize_iso_date(lm)
-                    if norm_lm:
-                        lm_map[canon] = norm_lm
-                    extra.append((canon, norm_lm))
-                self._info(
-                    f"[startupmap] Loaded {len(lm_map)} lastmod timestamp(s) from sitemap-jobs.xml."
-                )
-            except HumanInterventionRequiredError:
-                raise
-            except Exception as exc:
-                self._info(
-                    f"[startupmap] Warning: could not load sitemap-jobs.xml ({exc}); continuing with hub pages."
-                )
-            return lm_map, extra
-
-        if config.startupmap_jobs_sitemap_url and config.scraper.concurrency != 1:
-            with ThreadPoolExecutor(max_workers=2) as sm_ex:
-                f_main = sm_ex.submit(_load_main_sitemap)
-                f_jobs = sm_ex.submit(_load_jobs_sitemap)
-                sitemap_locs = f_main.result()
-                lastmod_by_url, extra_sitemap_entries = f_jobs.result()
-        else:
-            sitemap_locs = _load_main_sitemap()
-            if config.startupmap_jobs_sitemap_url and not self._is_stopped():
-                lastmod_by_url, extra_sitemap_entries = _load_jobs_sitemap()
-
-        hub_urls = select_startupmap_hub_urls(
-            sitemap_locs,
-            filters=filters,
-            keyword_override=keyword_override,
-        )
-        if pages_limit > 0:
-            hub_urls = hub_urls[:pages_limit]
-        self._info(
-            f"[startupmap] Selected {len(hub_urls)} hub page(s) from sitemap.xml "
-            f"(fetch_details={fetch_details})."
-        )
-
-        if self._is_stopped():
-            return []
-
-        # Stage A.3: Fetch and parse selected SSR hub pages
-        seeds_by_url: dict[str, dict[str, str]] = {}
-        seeds_lock = threading.Lock()
-        hub_blocker: list[HumanInterventionRequiredError] = []
+        checkpoint = self._checkpoint
 
         def _client_factory(profile: str = "single_host_html") -> ScraplingHttpClient:
             return ScraplingHttpClient(
@@ -575,128 +493,227 @@ class StartupMapScraper(BaseScraper):
                 stop_event=self._stop_event,
                 rate_limiter=config.scraper.rate_limiter,
                 rate_limit_profile=profile,
+                network_guard=config.scraper.network_guard,
             )
 
-        def _process_hub_html(hub_url: str, html: str) -> None:
-            raw_seeds = parse_startupmap_hub_page(html, hub_url=hub_url)
-            kept = 0
-            for seed in raw_seeds:
-                canon = seed["url"]
-                if not seed["posted_date"] and canon in lastmod_by_url:
-                    seed["posted_date"] = lastmod_by_url[canon]
-                with seeds_lock:
-                    if canon in seeds_by_url:
-                        continue
-                decision = filter_listing_candidate(
-                    title=seed["title"],
-                    company=seed["company"],
-                    location=seed["location"],
-                    contract_type=seed["contract_type"],
-                    posted_date=seed["posted_date"],
-                    filters=filters,
-                    keyword_override=keyword_override,
-                )
-                if not decision.keep:
-                    continue
-                seed["location"] = decision.location or seed["location"]
-                with seeds_lock:
-                    seeds_by_url[canon] = seed
-                kept += 1
-            self._info(f"[startupmap]   hub {hub_url}: {len(raw_seeds)} links, {kept} matched filters")
-
-        hub_plan = compute_concurrency_plan(
-            config.scraper.concurrency,
-            source_profile="search_html",
-            min_delay_sec=config.scraper.min_delay_sec,
-            max_delay_sec=config.scraper.max_delay_sec,
-            active_sources=config.scraper.active_sources_count,
-            item_count=len(hub_urls),
+        resumed_stage_a = bool(
+            fetch_details
+            and checkpoint is not None
+            and checkpoint.is_unit_done(self.source_name, "stage_a_done")
         )
-        hub_workers = hub_plan.max_workers
-        if hub_workers <= 1 or len(hub_urls) <= 1:
-            with _client_factory("search_html") as http:
-                for hub_url in hub_urls:
-                    if self._is_stopped():
-                        break
-                    try:
-                        html = http.get(hub_url)
-                    except ScrapingCancelledError:
-                        break
-                    except HumanInterventionRequiredError as exc:
-                        hub_blocker.append(exc)
-                        break
-                    except Exception as exc:
-                        self._info(f"[startupmap] Warning: skipped hub {hub_url} ({exc})")
-                        continue
-                    _process_hub_html(hub_url, html)
+        if resumed_stage_a and checkpoint is not None:
+            matched_seeds = checkpoint.load_pending_candidates(self.source_name)
+            self._info(
+                f"[startupmap] Resuming from checkpoint — skipping Stage A sitemaps & hubs "
+                f"({len(matched_seeds)} pending candidate(s))."
+            )
+            hub_blocker: list[HumanInterventionRequiredError] = []
         else:
-            hub_stop = threading.Event()
-            hub_iter = iter(hub_urls)
-            hub_lock = threading.Lock()
+            # Stage A.1 & A.2: Fetch sitemap.xml (and sitemap-jobs.xml concurrently when parallel)
+            sitemap_locs: list[str] = []
+            lastmod_by_url: dict[str, str] = {}
+            extra_sitemap_entries: list[tuple[str, str]] = []
 
-            def _hub_worker() -> None:
+            def _load_main_sitemap() -> list[str]:
+                self._info(f"[startupmap] Fetching sitemap index: {config.startupmap_sitemap_url}")
+                sm_root = fetch_sitemap_xml(
+                    config.startupmap_sitemap_url,
+                    fetcher=Fetcher,
+                    headers=DEFAULT_BROWSER_HEADERS,
+                    timeout_sec=timeout_sec,
+                    source_label=self.source_name,
+                    network_guard=config.scraper.network_guard,
+                )
+                return [
+                    el.text.strip()
+                    for el in sm_root.findall(".//s:loc", SITEMAP_NS)
+                    if el.text
+                ]
+
+            def _load_jobs_sitemap() -> tuple[dict[str, str], list[tuple[str, str]]]:
+                lm_map: dict[str, str] = {}
+                extra: list[tuple[str, str]] = []
+                try:
+                    jobs_sm_root = fetch_sitemap_xml(
+                        config.startupmap_jobs_sitemap_url,
+                        fetcher=Fetcher,
+                        headers=DEFAULT_BROWSER_HEADERS,
+                        timeout_sec=timeout_sec,
+                        source_label=self.source_name,
+                        network_guard=config.scraper.network_guard,
+                    )
+                    for url_el in jobs_sm_root.findall("s:url", SITEMAP_NS):
+                        loc = (url_el.findtext("s:loc", "", SITEMAP_NS) or "").strip()
+                        lm = (url_el.findtext("s:lastmod", "", SITEMAP_NS) or "").strip()
+                        if not loc:
+                            continue
+                        canon = canonicalize_url(loc)
+                        norm_lm = normalize_iso_date(lm)
+                        if norm_lm:
+                            lm_map[canon] = norm_lm
+                        extra.append((canon, norm_lm))
+                    self._info(
+                        f"[startupmap] Loaded {len(lm_map)} lastmod timestamp(s) from sitemap-jobs.xml."
+                    )
+                except HumanInterventionRequiredError:
+                    raise
+                except Exception as exc:
+                    self._info(
+                        f"[startupmap] Warning: could not load sitemap-jobs.xml ({exc}); continuing with hub pages."
+                    )
+                return lm_map, extra
+
+            if config.startupmap_jobs_sitemap_url and config.scraper.concurrency != 1:
+                with ThreadPoolExecutor(max_workers=2) as sm_ex:
+                    f_main = sm_ex.submit(_load_main_sitemap)
+                    f_jobs = sm_ex.submit(_load_jobs_sitemap)
+                    sitemap_locs = f_main.result()
+                    lastmod_by_url, extra_sitemap_entries = f_jobs.result()
+            else:
+                sitemap_locs = _load_main_sitemap()
+                if config.startupmap_jobs_sitemap_url and not self._is_stopped():
+                    lastmod_by_url, extra_sitemap_entries = _load_jobs_sitemap()
+
+            hub_urls = select_startupmap_hub_urls(
+                sitemap_locs,
+                filters=filters,
+                keyword_override=keyword_override,
+            )
+            if pages_limit > 0:
+                hub_urls = hub_urls[:pages_limit]
+            self._info(
+                f"[startupmap] Selected {len(hub_urls)} hub page(s) from sitemap.xml "
+                f"(fetch_details={fetch_details})."
+            )
+
+            if self._is_stopped():
+                return []
+
+            # Stage A.3: Fetch and parse selected SSR hub pages
+            seeds_by_url: dict[str, dict[str, str]] = {}
+            seeds_lock = threading.Lock()
+            hub_blocker = []
+
+            def _process_hub_html(hub_url: str, html: str) -> None:
+                raw_seeds = parse_startupmap_hub_page(html, hub_url=hub_url)
+                kept = 0
+                for seed in raw_seeds:
+                    canon = seed["url"]
+                    if not seed["posted_date"] and canon in lastmod_by_url:
+                        seed["posted_date"] = lastmod_by_url[canon]
+                    with seeds_lock:
+                        if canon in seeds_by_url:
+                            continue
+                    decision = filter_listing_candidate(
+                        title=seed["title"],
+                        company=seed["company"],
+                        location=seed["location"],
+                        contract_type=seed["contract_type"],
+                        posted_date=seed["posted_date"],
+                        filters=filters,
+                        keyword_override=keyword_override,
+                    )
+                    if not decision.keep:
+                        continue
+                    seed["location"] = decision.location or seed["location"]
+                    with seeds_lock:
+                        seeds_by_url[canon] = seed
+                    kept += 1
+                self._info(f"[startupmap]   hub {hub_url}: {len(raw_seeds)} links, {kept} matched filters")
+
+            hub_plan = compute_concurrency_plan(
+                config.scraper.concurrency,
+                source_profile="search_html",
+                min_delay_sec=config.scraper.min_delay_sec,
+                max_delay_sec=config.scraper.max_delay_sec,
+                active_sources=config.scraper.active_sources_count,
+                item_count=len(hub_urls),
+            )
+            hub_workers = hub_plan.max_workers
+            if hub_workers <= 1 or len(hub_urls) <= 1:
                 with _client_factory("search_html") as http:
-                    while not (self._is_stopped() or hub_stop.is_set()):
-                        with hub_lock:
-                            if self._is_stopped() or hub_stop.is_set():
-                                return
-                            hub_url = next(hub_iter, None)
-                        if hub_url is None:
-                            return
+                    for hub_url in hub_urls:
+                        if self._is_stopped():
+                            break
                         try:
                             html = http.get(hub_url)
                         except ScrapingCancelledError:
-                            return
+                            break
                         except HumanInterventionRequiredError as exc:
-                            with hub_lock:
-                                if not hub_blocker:
-                                    hub_blocker.append(exc)
-                                hub_stop.set()
-                            return
+                            hub_blocker.append(exc)
+                            break
                         except Exception as exc:
                             self._info(f"[startupmap] Warning: skipped hub {hub_url} ({exc})")
                             continue
                         _process_hub_html(hub_url, html)
+            else:
+                hub_stop = threading.Event()
+                hub_iter = iter(hub_urls)
+                hub_lock = threading.Lock()
 
-            with ThreadPoolExecutor(max_workers=hub_workers) as ex:
-                futures = [ex.submit(_hub_worker) for _ in range(hub_workers)]
-                for fut in futures:
-                    fut.result()
+                def _hub_worker() -> None:
+                    with _client_factory("search_html") as http:
+                        while not (self._is_stopped() or hub_stop.is_set()):
+                            with hub_lock:
+                                if self._is_stopped() or hub_stop.is_set():
+                                    return
+                                hub_url = next(hub_iter, None)
+                            if hub_url is None:
+                                return
+                            try:
+                                html = http.get(hub_url)
+                            except ScrapingCancelledError:
+                                return
+                            except HumanInterventionRequiredError as exc:
+                                with hub_lock:
+                                    if not hub_blocker:
+                                        hub_blocker.append(exc)
+                                    hub_stop.set()
+                                return
+                            except Exception as exc:
+                                self._info(f"[startupmap] Warning: skipped hub {hub_url} ({exc})")
+                                continue
+                            _process_hub_html(hub_url, html)
 
-        # When doing a full scan (pages_limit == 0), also pick up explicitly FR-slugged
-        # matches from sitemap-jobs.xml that might not appear on the top-100 SSR hub slices.
-        if pages_limit == 0 and extra_sitemap_entries and not self._is_stopped():
-            for canon, lm in extra_sitemap_entries:
-                if canon in seeds_by_url:
-                    continue
-                candidate = _seed_from_jobs_sitemap_url(canon, lm)
-                if not candidate:
-                    continue
-                slug_no_id = _strip_job_id_suffix(canon.rsplit("/job/", 1)[-1])
-                if filters.france_only and has_foreign_marker(slug_no_id, strict_short_codes=False):
-                    continue
-                decision = filter_listing_candidate(
-                    title=candidate["title"],
-                    keyword_text=slug_no_id,
-                    company=candidate["company"],
-                    location=candidate["location"],
-                    extra_location_text=slug_no_id,
-                    contract_type=candidate["contract_type"],
-                    posted_date=candidate["posted_date"],
-                    filters=filters,
-                    keyword_override=keyword_override,
-                )
-                if not decision.keep:
-                    continue
-                candidate["location"] = decision.location or candidate["location"]
-                seeds_by_url[canon] = candidate
+                with ThreadPoolExecutor(max_workers=hub_workers) as ex:
+                    futures = [ex.submit(_hub_worker) for _ in range(hub_workers)]
+                    for fut in futures:
+                        fut.result()
 
-        matched_seeds = list(seeds_by_url.values())
-        matched_seeds.sort(key=lambda s: s.get("posted_date") or "", reverse=True)
-        self._info(
-            f"[startupmap] Pre-filtered {len(matched_seeds)} candidate offer(s) "
-            f"(fetch_details={fetch_details})."
-        )
+            # When doing a full scan (pages_limit == 0), also pick up explicitly FR-slugged
+            # matches from sitemap-jobs.xml that might not appear on the top-100 SSR hub slices.
+            if pages_limit == 0 and extra_sitemap_entries and not self._is_stopped():
+                for canon, lm in extra_sitemap_entries:
+                    if canon in seeds_by_url:
+                        continue
+                    candidate = _seed_from_jobs_sitemap_url(canon, lm)
+                    if not candidate:
+                        continue
+                    slug_no_id = _strip_job_id_suffix(canon.rsplit("/job/", 1)[-1])
+                    if filters.france_only and has_foreign_marker(slug_no_id, strict_short_codes=False):
+                        continue
+                    decision = filter_listing_candidate(
+                        title=candidate["title"],
+                        keyword_text=slug_no_id,
+                        company=candidate["company"],
+                        location=candidate["location"],
+                        extra_location_text=slug_no_id,
+                        contract_type=candidate["contract_type"],
+                        posted_date=candidate["posted_date"],
+                        filters=filters,
+                        keyword_override=keyword_override,
+                    )
+                    if not decision.keep:
+                        continue
+                    candidate["location"] = decision.location or candidate["location"]
+                    seeds_by_url[canon] = candidate
+
+            matched_seeds = list(seeds_by_url.values())
+            matched_seeds.sort(key=lambda s: s.get("posted_date") or "", reverse=True)
+            self._info(
+                f"[startupmap] Pre-filtered {len(matched_seeds)} candidate offer(s) "
+                f"(fetch_details={fetch_details})."
+            )
 
         if hub_blocker:
             partial = [
@@ -754,16 +771,21 @@ class StartupMapScraper(BaseScraper):
 
         # Stage B: Fetch full JobPosting details with incremental skipping & auto AIMD
         candidates = matched_seeds
-        if self._known_described_urls:
+        if self._known_described_urls or self._cached_skip_urls:
             before_count = len(candidates)
-            candidates = [
-                s for s in candidates if canonicalize_url(s["url"]) not in self._known_described_urls
-            ]
+            candidates = [s for s in candidates if not self._should_skip_url(s["url"])]
             skipped_existing = before_count - len(candidates)
             if skipped_existing > 0:
                 self._info(
-                    f"[startupmap] Skipping {skipped_existing} already-saved offer(s) with full descriptions."
+                    f"[startupmap] Skipping {skipped_existing} already-saved/cached offer(s)."
                 )
+
+        if not resumed_stage_a and checkpoint is not None:
+            checkpoint.save_candidates(
+                self.source_name,
+                [(canonicalize_url(s["url"]), s) for s in candidates],
+            )
+            checkpoint.mark_unit_done(self.source_name, "stage_a_done")
 
         if not candidates:
             return []
@@ -774,6 +796,7 @@ class StartupMapScraper(BaseScraper):
             total: int,
             seed: dict[str, str],
         ) -> Optional[JobOffer]:
+            canon_url = canonicalize_url(seed["url"])
             self._info(
                 f"[startupmap] Fetching detail {idx}/{total}: "
                 f"{seed['company'] or 'Startup'} — {seed['title']}"
@@ -784,6 +807,9 @@ class StartupMapScraper(BaseScraper):
                 msg = str(exc)
                 if "HTTP 404" in msg or "HTTP 410" in msg:
                     self._info(f"[startupmap]   skipped closed/removed offer ({msg})")
+                    self._record_outcome(canon_url, "NOT_FOUND", msg)
+                    if checkpoint is not None:
+                        checkpoint.mark_candidate(self.source_name, canon_url, "SKIPPED")
                     return None
                 raise
 
@@ -807,9 +833,15 @@ class StartupMapScraper(BaseScraper):
             if not detail_decision.keep:
                 if "experience" in detail_decision.reason or "country" in detail_decision.reason:
                     self._info(f"[startupmap]   skipped ({detail_decision.reason})")
+                self._record_outcome(canon_url, "FILTERED", detail_decision.reason)
+                if checkpoint is not None:
+                    checkpoint.mark_candidate(self.source_name, canon_url, "SKIPPED")
                 return None
             if detail_decision.location:
                 parsed["location"] = detail_decision.location
+
+            if checkpoint is not None:
+                checkpoint.mark_candidate(self.source_name, canon_url, "DONE")
 
             return JobOffer(
                 job_id=parsed["job_id"],

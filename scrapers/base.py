@@ -62,6 +62,21 @@ class ScrapingCancelledError(Exception):
     """Raised internally when the user requests a graceful stop."""
 
 
+class NetworkOfflineError(Exception):
+    """Raised when local internet connectivity drops past offline_wait_sec."""
+
+    def __init__(
+        self,
+        reason: str,
+        url: str = "",
+        partial_offers: Optional[list[JobOffer]] = None,
+    ) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.url = url
+        self.partial_offers: list[JobOffer] = list(partial_offers or [])
+
+
 class HumanInterventionRequiredError(Exception):
     """Raised when a CAPTCHA, anti-bot challenge, or rate limit blocks scraping."""
 
@@ -252,6 +267,7 @@ class ScraplingHttpClient:
         stop_event: Optional[threading.Event] = None,
         rate_limiter: Optional[HostRateLimiterRegistry] = None,
         rate_limit_profile: str = "single_host_html",
+        network_guard: Optional[Any] = None,
     ) -> None:
         self._session_factory = session_factory
         self._headers = headers
@@ -265,6 +281,7 @@ class ScraplingHttpClient:
         self._stop_event = stop_event
         self._rate_limiter = rate_limiter
         self._rate_limit_profile = rate_limit_profile
+        self._network_guard = network_guard
         self._cm: Any = None
         self._session: Any = None
         self._request_count = 0
@@ -334,14 +351,24 @@ class ScraplingHttpClient:
         self._request_count += 1
 
         last_exc: Optional[Exception] = None
-        for attempt in range(self._max_retries + 1):
+        attempt = 0
+        recovered_count = 0
+        while attempt <= self._max_retries:
             if self._stop_event is not None and self._stop_event.is_set():
                 raise ScrapingCancelledError("Stopped by user")
+            if self._network_guard is not None and not self._network_guard.wait_if_offline():
+                if self._stop_event is not None and self._stop_event.is_set():
+                    raise ScrapingCancelledError("Stopped by user")
+                raise NetworkOfflineError(
+                    reason="Internet connection lost",
+                    url=url,
+                    partial_offers=partial_offers,
+                )
             try:
                 t_net = time.perf_counter()
                 resp = self._session.get(url)
                 self.last_http_latency_sec = time.perf_counter() - t_net
-            except (HumanInterventionRequiredError, ScrapingCancelledError):
+            except (HumanInterventionRequiredError, ScrapingCancelledError, NetworkOfflineError):
                 raise
             except Exception as exc:
                 last_exc = exc
@@ -349,6 +376,19 @@ class ScraplingHttpClient:
                     self._rate_limiter.backoff(url, profile=self._rate_limit_profile)
                 if self._stop_event is not None and self._stop_event.is_set():
                     raise ScrapingCancelledError("Stopped by user") from exc
+                if self._network_guard is not None:
+                    action = self._network_guard.handle_connection_error(exc, self._source_label)
+                    if action == "offline_timeout":
+                        raise NetworkOfflineError(
+                            reason="Internet connection lost — paused safely",
+                            url=url,
+                            partial_offers=partial_offers,
+                        ) from exc
+                    if action == "recovered" and recovered_count < 5:
+                        recovered_count += 1
+                        self._close()
+                        self._open()
+                        continue
                 if attempt >= self._max_retries:
                     raise
                 backoff = 2.0 * (attempt + 1)
@@ -361,6 +401,7 @@ class ScraplingHttpClient:
                 _interruptible_delay(self._delay_fn, backoff, backoff + 1.0, self._stop_event)
                 if self._stop_event is not None and self._stop_event.is_set():
                     raise ScrapingCancelledError("Stopped by user") from exc
+                attempt += 1
                 continue
 
             status_code = int(getattr(resp, "status", 0) or 0)
@@ -416,9 +457,30 @@ def fetch_sitemap_xml(
     timeout_sec: float,
     source_label: str,
     reject_empty_202: bool = False,
+    network_guard: Optional[Any] = None,
 ) -> ET.Element:
     """Fetch and parse an XML or gzipped-XML sitemap using standard Scrapling Fetcher."""
-    resp = fetcher.get(url, headers=headers, stealthy_headers=False, timeout=timeout_sec)
+    recovered = 0
+    while True:
+        if network_guard is not None and not network_guard.wait_if_offline():
+            raise NetworkOfflineError(reason="Internet connection lost", url=url)
+        try:
+            resp = fetcher.get(url, headers=headers, stealthy_headers=False, timeout=timeout_sec)
+            break
+        except (HumanInterventionRequiredError, ScrapingCancelledError, NetworkOfflineError):
+            raise
+        except Exception as exc:
+            if network_guard is not None:
+                action = network_guard.handle_connection_error(exc, source_label)
+                if action == "offline_timeout":
+                    raise NetworkOfflineError(
+                        reason="Internet connection lost while fetching sitemap",
+                        url=url,
+                    ) from exc
+                if action == "recovered" and recovered < 5:
+                    recovered += 1
+                    continue
+            raise
     status_code = int(getattr(resp, "status", 0) or 0)
     reason = detect_http_blocker(status_code, response_html(resp), url)
     if reason:
@@ -457,6 +519,7 @@ def load_sitemap_entries(
     log_fn: Optional[Callable[[str], None]] = None,
     stop_event: Optional[threading.Event] = None,
     rate_limiter: Optional[HostRateLimiterRegistry] = None,
+    network_guard: Optional[Any] = None,
 ) -> tuple[list[tuple[str, str]], Optional[HumanInterventionRequiredError]]:
     """Load (loc, lastmod) pairs from a sitemap index and matching shards."""
     if stop_event is not None and stop_event.is_set():
@@ -474,7 +537,27 @@ def load_sitemap_entries(
 
     def _fetch_xml_with(client: Any, target_url: str) -> ET.Element:
         if use_session:
-            resp = client.get(target_url)
+            recovered = 0
+            while True:
+                if network_guard is not None and not network_guard.wait_if_offline():
+                    raise NetworkOfflineError(reason="Internet connection lost", url=target_url)
+                try:
+                    resp = client.get(target_url)
+                    break
+                except (HumanInterventionRequiredError, ScrapingCancelledError, NetworkOfflineError):
+                    raise
+                except Exception as exc:
+                    if network_guard is not None:
+                        action = network_guard.handle_connection_error(exc, source_label)
+                        if action == "offline_timeout":
+                            raise NetworkOfflineError(
+                                reason="Internet connection lost while fetching sitemap",
+                                url=target_url,
+                            ) from exc
+                        if action == "recovered" and recovered < 5:
+                            recovered += 1
+                            continue
+                    raise
             status_code = int(getattr(resp, "status", 0) or 0)
             reason = detect_http_blocker(status_code, response_html(resp), target_url)
             if reason:
@@ -500,6 +583,7 @@ def load_sitemap_entries(
             timeout_sec=timeout_sec,
             source_label=source_label,
             reject_empty_202=reject_empty_202,
+            network_guard=network_guard,
         )
 
     def _pace(target_url: str, worker_reqs: int) -> None:
@@ -726,6 +810,7 @@ def run_parallel_detail_fetch(
     collected: list[JobOffer] = []
     unfetched_failed: list[tuple[int, T]] = []
     blocker_exc: Optional[HumanInterventionRequiredError] = None
+    offline_exc: Optional[NetworkOfflineError] = None
     consecutive_errors = 0
     stopped_for_instability = False
 
@@ -733,7 +818,7 @@ def run_parallel_detail_fetch(
         return local_stop.is_set() or (stop_event is not None and stop_event.is_set())
 
     def _worker() -> None:
-        nonlocal next_idx, blocker_exc, consecutive_errors, stopped_for_instability
+        nonlocal next_idx, blocker_exc, offline_exc, consecutive_errors, stopped_for_instability
         with client_factory() as client:
             while True:
                 acquired = False
@@ -763,6 +848,15 @@ def run_parallel_detail_fetch(
                 except ScrapingCancelledError:
                     if acquired and controller is not None:
                         controller.release_cancelled()
+                    return
+                except NetworkOfflineError as exc:
+                    if acquired and controller is not None:
+                        controller.release_cancelled()
+                    with lock:
+                        unfetched_failed.append((item_idx, item))
+                        if offline_exc is None:
+                            offline_exc = exc
+                        local_stop.set()
                     return
                 except HumanInterventionRequiredError as exc:
                     if acquired and controller is not None:
@@ -825,7 +919,7 @@ def run_parallel_detail_fetch(
             for fut in futures:
                 fut.result()
 
-    if stop_event is not None and stop_event.is_set() and blocker_exc is None:
+    if stop_event is not None and stop_event.is_set() and blocker_exc is None and offline_exc is None:
         return collected
 
     if preserve_unfetched_items:
@@ -834,6 +928,10 @@ def run_parallel_detail_fetch(
         ] + list(items[next_idx:])
     else:
         remaining = []
+
+    if offline_exc is not None:
+        offline_exc.partial_offers = collected + remaining
+        raise offline_exc
 
     if blocker_exc is not None:
         blocker_exc.partial_offers = collected + remaining
@@ -871,6 +969,7 @@ def run_streaming_detail_fetch(
     local_stop = threading.Event()
     collected: list[JobOffer] = []
     blocker_exc: Optional[HumanInterventionRequiredError] = None
+    offline_exc: Optional[NetworkOfflineError] = None
     consecutive_errors = 0
     stopped_for_instability = False
     processed_count = 0
@@ -883,7 +982,7 @@ def run_streaming_detail_fetch(
             on_limit_reached()
 
     def _worker() -> None:
-        nonlocal blocker_exc, consecutive_errors, stopped_for_instability, processed_count
+        nonlocal blocker_exc, offline_exc, consecutive_errors, stopped_for_instability, processed_count
         with client_factory() as client:
             while True:
                 if _should_stop():
@@ -918,6 +1017,14 @@ def run_streaming_detail_fetch(
                     offer = process_item(client, idx, total_display, item)
                 except ScrapingCancelledError:
                     controller.release_cancelled()
+                    return
+                except NetworkOfflineError as exc:
+                    controller.release_cancelled()
+                    with lock:
+                        if offline_exc is None:
+                            offline_exc = exc
+                        local_stop.set()
+                    _trigger_limit_reached()
                     return
                 except HumanInterventionRequiredError as exc:
                     controller.release_cancelled()
@@ -982,8 +1089,12 @@ def run_streaming_detail_fetch(
             for fut in futures:
                 fut.result()
 
-    if stop_event is not None and stop_event.is_set() and blocker_exc is None:
+    if stop_event is not None and stop_event.is_set() and blocker_exc is None and offline_exc is None:
         return collected
+
+    if offline_exc is not None:
+        offline_exc.partial_offers = list(collected)
+        raise offline_exc
 
     if blocker_exc is not None:
         blocker_exc.partial_offers = list(collected)
@@ -1078,6 +1189,11 @@ def run_parallel_work(
                 res, item_offers = worker_fn(idx, total, item, combined_stop)
             except ScrapingCancelledError:
                 break
+            except NetworkOfflineError as exc:
+                if exc.partial_offers:
+                    collected_offers.extend(exc.partial_offers)
+                exc.partial_offers = collected_offers
+                raise
             except HumanInterventionRequiredError as exc:
                 if exc.partial_offers:
                     collected_offers.extend(exc.partial_offers)
@@ -1107,6 +1223,7 @@ def run_parallel_work(
     )
     item_iter = iter(enumerate(items, start=1))
     blocker_exc: list[HumanInterventionRequiredError] = []
+    offline_exc: list[NetworkOfflineError] = []
 
     def _worker() -> None:
         while True:
@@ -1128,6 +1245,15 @@ def run_parallel_work(
                 res, item_offers = worker_fn(idx, total, item, combined_stop)
             except ScrapingCancelledError:
                 controller.release_cancelled()
+                return
+            except NetworkOfflineError as exc:
+                controller.release_cancelled()
+                with lock:
+                    if exc.partial_offers:
+                        collected_offers.extend(exc.partial_offers)
+                    if not offline_exc:
+                        offline_exc.append(exc)
+                    local_stop.set()
                 return
             except HumanInterventionRequiredError as exc:
                 controller.release_cancelled()
@@ -1163,6 +1289,10 @@ def run_parallel_work(
         for fut in futures:
             fut.result()
 
+    if offline_exc:
+        offline_exc[0].partial_offers = collected_offers
+        raise offline_exc[0]
+
     if blocker_exc:
         blocker_exc[0].partial_offers = collected_offers
         raise blocker_exc[0]
@@ -1179,7 +1309,10 @@ class BaseScraper(ABC):
     def __init__(self, logger: Optional[Callable[[str], None]] = None) -> None:
         self._log = logger
         self._known_described_urls: set[str] = set()
+        self._cached_skip_urls: set[str] = set()
         self._on_offer: Optional[Callable[[JobOffer], None]] = None
+        self._on_url_outcome: Optional[Callable[[str, str, str], None]] = None
+        self._checkpoint: Optional[Any] = None
         self._stop_event: Optional[threading.Event] = None
 
     def set_stop_event(self, stop_event: Optional[threading.Event]) -> None:
@@ -1193,12 +1326,35 @@ class BaseScraper(ABC):
         self,
         known_described_urls: Optional[set[str]] = None,
         on_offer: Optional[Callable[[JobOffer], None]] = None,
+        cached_skip_urls: Optional[set[str]] = None,
+        on_url_outcome: Optional[Callable[[str, str, str], None]] = None,
+        checkpoint: Optional[Any] = None,
     ) -> None:
-        """Configure resume-skipping of already-described URLs and per-offer checkpointing."""
+        """Configure resume-skipping, URL outcome cache, checkpointing, and per-offer callbacks."""
         self._known_described_urls = {
             canonicalize_url(u) for u in (known_described_urls or set()) if u
         }
+        self._cached_skip_urls = {
+            canonicalize_url(u) for u in (cached_skip_urls or set()) if u
+        }
         self._on_offer = on_offer
+        self._on_url_outcome = on_url_outcome
+        self._checkpoint = checkpoint
+
+    def _should_skip_url(self, url: str) -> bool:
+        canon = canonicalize_url(url)
+        return bool(
+            canon and (canon in self._known_described_urls or canon in self._cached_skip_urls)
+        )
+
+    def _record_outcome(self, url: str, outcome: str, reason: str = "") -> None:
+        canon = canonicalize_url(url)
+        if not canon:
+            return
+        if self._on_url_outcome is not None:
+            self._on_url_outcome(canon, outcome, reason)
+        elif self._checkpoint is not None:
+            self._checkpoint.record_url_outcome(canon, self.source_name, outcome, reason)
 
     def _info(self, message: str) -> None:
         if self._log is not None:

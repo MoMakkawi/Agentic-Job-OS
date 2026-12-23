@@ -10,6 +10,7 @@ from core.models import CompanyOverrideConfig, JobOffer, SearchConfig
 from scrapers.base import (
     BaseScraper,
     HumanInterventionRequiredError,
+    NetworkOfflineError,
     ScrapingCancelledError,
     run_parallel_work,
 )
@@ -103,9 +104,23 @@ class CompanySitesScraper(BaseScraper):
             self._info("[companies] No matching enabled company scrapers found.")
             return []
 
+        checkpoint = self._checkpoint
+        if checkpoint is not None:
+            done_units = checkpoint.get_completed_units(self.source_name)
+            before = len(targets)
+            targets = [t for t in targets if f"company:{t[0].meta.slug}" not in done_units]
+            skipped = before - len(targets)
+            if skipped > 0:
+                self._info(
+                    f"[companies] Resuming from checkpoint — skipping {skipped} completed company site(s)."
+                )
+        if not targets:
+            return []
+
         raw_jobs = config.scraper.max_jobs_per_run if max_jobs is None else max_jobs
         jobs_limit = raw_jobs if (raw_jobs and raw_jobs > 0) else 0
         known_snapshot = set(self._known_described_urls)
+        cached_snapshot = set(self._cached_skip_urls)
 
         def _worker(
             idx: int,
@@ -136,7 +151,9 @@ class CompanySitesScraper(BaseScraper):
                     location_override=eff_location,
                     listing_only=eff_listing_only,
                     known_described_urls=known_snapshot,
+                    cached_skip_urls=cached_snapshot,
                     on_offer=self._on_offer,
+                    on_url_outcome=self._record_outcome,
                     stop_event=combined_stop,
                     log_fn=self._info,
                 )
@@ -152,7 +169,7 @@ class CompanySitesScraper(BaseScraper):
                     ),
                     [],
                 )
-            except HumanInterventionRequiredError:
+            except (HumanInterventionRequiredError, NetworkOfflineError):
                 raise
             except Exception as exc:
                 self._info(
@@ -171,6 +188,8 @@ class CompanySitesScraper(BaseScraper):
                 )
 
         def _on_result(res: CompanyRunResult, _offers: list[JobOffer]) -> None:
+            if checkpoint is not None and res.status == "ok":
+                checkpoint.mark_unit_done(self.source_name, f"company:{res.slug}")
             self._info(
                 f"[companies] {res.company:<14} ({res.adapter:<9}) -> "
                 f"scanned={res.scanned}, matched={res.matched_listings}, "

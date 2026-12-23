@@ -36,6 +36,7 @@ from scrapers.base import (
     BaseScraper,
     DEFAULT_BROWSER_HEADERS,
     HumanInterventionRequiredError,
+    NetworkOfflineError,
     ScraplingHttpClient,
     ScrapingCancelledError,
     find_job_posting_jsonld,
@@ -415,6 +416,17 @@ class HelloWorkScraper(BaseScraper):
             if keyword_override
             else (deduplicate_search_keywords(config.keywords) or [""])
         )
+        checkpoint = self._checkpoint
+        if fetch_details and checkpoint is not None and not keyword_override:
+            done_units = checkpoint.get_completed_units(self.source_name)
+            before_kw = len(active_keywords)
+            active_keywords = [kw for kw in active_keywords if f"kw:{kw}" not in done_units]
+            skipped_kw = before_kw - len(active_keywords)
+            if skipped_kw > 0:
+                self._info(
+                    f"[hellowork] Resuming from checkpoint — skipping {skipped_kw} already-scanned keyword(s) "
+                    f"({len(active_keywords)} remaining)."
+                )
         filters = filters_from_config(config)
         accepted_langs = {l.strip().lower() for l in (filters.languages_accepted or [])}
 
@@ -424,6 +436,24 @@ class HelloWorkScraper(BaseScraper):
         collected: list[JobOffer] = []
         detail_queue: Optional[queue.Queue[Optional[dict[str, str]]]] = None
         skipped_known_count = 0
+        pending_from_checkpoint: list[dict[str, str]] = []
+        if fetch_details and checkpoint is not None:
+            for seed in checkpoint.load_pending_candidates(self.source_name):
+                canon = canonicalize_url(str(seed.get("url") or ""))
+                if not canon:
+                    continue
+                if self._should_skip_url(canon):
+                    checkpoint.mark_candidate(self.source_name, canon, "SKIPPED")
+                    continue
+                jid = str(seed.get("job_id") or "")
+                if jid:
+                    seen_ids.add(jid)
+                matched_seeds.append(seed)
+                pending_from_checkpoint.append(seed)
+            if pending_from_checkpoint:
+                self._info(
+                    f"[hellowork] Loaded {len(pending_from_checkpoint)} pending detail candidate(s) from checkpoint."
+                )
 
         def _client_factory(profile: str = "single_host_html") -> ScraplingHttpClient:
             return ScraplingHttpClient(
@@ -438,6 +468,7 @@ class HelloWorkScraper(BaseScraper):
                 stop_event=self._stop_event,
                 rate_limiter=config.scraper.rate_limiter,
                 rate_limit_profile=profile,
+                network_guard=config.scraper.network_guard,
             )
 
         def _scan_keyword(
@@ -448,14 +479,17 @@ class HelloWorkScraper(BaseScraper):
             nonlocal skipped_known_count
             page_num = 1
             last_page = 1
+            completed_cleanly = True
             while True:
                 if self._is_stopped() or (stop_event is not None and stop_event.is_set()):
+                    completed_cleanly = False
                     break
                 if pages_limit and page_num > pages_limit:
                     break
                 if jobs_limit and not fetch_details:
                     with seed_lock:
                         if len(matched_seeds) >= jobs_limit * 3:
+                            completed_cleanly = False
                             break
                 search_url = build_search_url(
                     base_url=config.hellowork_url,
@@ -468,10 +502,13 @@ class HelloWorkScraper(BaseScraper):
                 try:
                     html = http.get(search_url, partial_offers=collected)
                 except ScrapingCancelledError:
+                    completed_cleanly = False
                     break
-                except HumanInterventionRequiredError:
+                except (HumanInterventionRequiredError, NetworkOfflineError):
+                    completed_cleanly = False
                     raise
                 except Exception as exc:
+                    completed_cleanly = False
                     self._info(
                         f"[hellowork] Warning: skipping remaining pages for '{kw}' after "
                         f"repeated request failure ({exc})."
@@ -509,14 +546,19 @@ class HelloWorkScraper(BaseScraper):
                         matched_seeds.append(seed)
                     kept_on_page += 1
                     if detail_queue is not None:
-                        if (
-                            self._known_described_urls
-                            and canonicalize_url(seed["url"]) in self._known_described_urls
-                        ):
+                        if self._should_skip_url(seed["url"]):
                             with seed_lock:
                                 skipped_known_count += 1
                         else:
+                            if checkpoint is not None:
+                                checkpoint.save_candidates(
+                                    self.source_name, [(canonicalize_url(seed["url"]), seed)]
+                                )
                             detail_queue.put(seed)
+                    elif checkpoint is not None and fetch_details and not self._should_skip_url(seed["url"]):
+                        checkpoint.save_candidates(
+                            self.source_name, [(canonicalize_url(seed["url"]), seed)]
+                        )
 
                 self._info(
                     f"[hellowork]   page {page_num}/{last_page}: {len(seeds)} cards, "
@@ -526,19 +568,25 @@ class HelloWorkScraper(BaseScraper):
                     break
                 page_num += 1
 
+            if (
+                completed_cleanly
+                and fetch_details
+                and checkpoint is not None
+                and not keyword_override
+                and not self._is_stopped()
+                and not (stop_event is not None and stop_event.is_set())
+            ):
+                checkpoint.mark_unit_done(self.source_name, f"kw:{kw}")
+
         def _filter_known_seeds(seeds: list[dict[str, str]]) -> list[dict[str, str]]:
-            if not (fetch_details and self._known_described_urls):
+            if not (fetch_details and (self._known_described_urls or self._cached_skip_urls)):
                 return seeds
             before_count = len(seeds)
-            filtered = [
-                s
-                for s in seeds
-                if canonicalize_url(s["url"]) not in self._known_described_urls
-            ]
+            filtered = [s for s in seeds if not self._should_skip_url(s["url"])]
             skipped_existing = before_count - len(filtered)
             if skipped_existing > 0:
                 self._info(
-                    f"[hellowork] Skipping {skipped_existing} already-saved offer(s) with full descriptions."
+                    f"[hellowork] Skipping {skipped_existing} already-saved/cached offer(s)."
                 )
             return filtered
 
@@ -576,11 +624,21 @@ class HelloWorkScraper(BaseScraper):
             total: int,
             seed: dict[str, str],
         ) -> Optional[JobOffer]:
+            canon_url = canonicalize_url(seed["url"])
             self._info(
                 f"[hellowork] Fetching detail {idx}/{total}: "
                 f"{seed['company']} — {seed['title']}"
             )
-            det_html = http.get(seed["url"], partial_offers=collected)
+            try:
+                det_html = http.get(seed["url"], partial_offers=collected)
+            except RuntimeError as exc:
+                msg = str(exc)
+                if "HTTP 404" in msg or "HTTP 410" in msg:
+                    self._record_outcome(canon_url, "NOT_FOUND", msg)
+                    if checkpoint is not None:
+                        checkpoint.mark_candidate(self.source_name, canon_url, "SKIPPED")
+                    return None
+                raise
             parsed = parse_detail_page(det_html, seed["url"], seed=seed)
             desc = parsed["description"]
             lang = detect_language(desc or parsed["title"], default="fr")
@@ -602,9 +660,15 @@ class HelloWorkScraper(BaseScraper):
             if not detail_decision.keep:
                 if "experience" in detail_decision.reason:
                     self._info(f"[hellowork]   skipped ({detail_decision.reason})")
+                self._record_outcome(canon_url, "FILTERED", detail_decision.reason)
+                if checkpoint is not None:
+                    checkpoint.mark_candidate(self.source_name, canon_url, "SKIPPED")
                 return None
             if detail_decision.location:
                 parsed["location"] = detail_decision.location
+
+            if checkpoint is not None:
+                checkpoint.mark_candidate(self.source_name, canon_url, "DONE")
 
             return JobOffer(
                 job_id=parsed["job_id"],
@@ -657,7 +721,7 @@ class HelloWorkScraper(BaseScraper):
                             consecutive_errors = 0
                         except ScrapingCancelledError:
                             break
-                        except HumanInterventionRequiredError:
+                        except (HumanInterventionRequiredError, NetworkOfflineError):
                             raise
                         except Exception as exc:
                             consecutive_errors += 1
@@ -739,10 +803,13 @@ class HelloWorkScraper(BaseScraper):
                 collected = _collect_listing_only(matched_seeds)
             else:
                 detail_queue = queue.Queue()
+                for pending_seed in pending_from_checkpoint:
+                    detail_queue.put(pending_seed)
                 kw_stop = threading.Event()
                 kw_lock = threading.Lock()
                 kw_iter = iter(active_keywords)
                 kw_blocker = []
+                kw_offline: list[NetworkOfflineError] = []
 
                 detail_plan = compute_concurrency_plan(
                     config.scraper.concurrency,
@@ -765,6 +832,7 @@ class HelloWorkScraper(BaseScraper):
 
                 detail_result: list[JobOffer] = []
                 detail_blocker: list[HumanInterventionRequiredError] = []
+                detail_offline: list[NetworkOfflineError] = []
                 detail_other_exc: list[BaseException] = []
 
                 def _detail_runner() -> None:
@@ -783,6 +851,9 @@ class HelloWorkScraper(BaseScraper):
                             total_hint_fn=lambda: len(matched_seeds) - skipped_known_count,
                         )
                         detail_result.extend(offers_out)
+                    except NetworkOfflineError as exc:
+                        detail_offline.append(exc)
+                        kw_stop.set()
                     except HumanInterventionRequiredError as exc:
                         detail_blocker.append(exc)
                         kw_stop.set()
@@ -798,10 +869,15 @@ class HelloWorkScraper(BaseScraper):
                 detail_thread.start()
 
                 try:
-                    if kw_workers <= 1:
+                    if not active_keywords:
+                        pass
+                    elif kw_workers <= 1:
                         with _client_factory("search_html") as http:
                             try:
                                 _scan_keyword(http, active_keywords[0], stop_event=kw_stop)
+                            except NetworkOfflineError as exc:
+                                kw_offline.append(exc)
+                                kw_stop.set()
                             except HumanInterventionRequiredError as exc:
                                 kw_blocker.append(exc)
                                 kw_stop.set()
@@ -818,6 +894,12 @@ class HelloWorkScraper(BaseScraper):
                                     try:
                                         _scan_keyword(http, kw, stop_event=kw_stop)
                                     except ScrapingCancelledError:
+                                        return
+                                    except NetworkOfflineError as exc:
+                                        with kw_lock:
+                                            if not kw_offline:
+                                                kw_offline.append(exc)
+                                            kw_stop.set()
                                         return
                                     except HumanInterventionRequiredError as exc:
                                         with kw_lock:
@@ -837,7 +919,7 @@ class HelloWorkScraper(BaseScraper):
                 collected = detail_result
                 if skipped_known_count > 0:
                     self._info(
-                        f"[hellowork] Skipping {skipped_known_count} already-saved offer(s) with full descriptions."
+                        f"[hellowork] Skipping {skipped_known_count} already-saved/cached offer(s)."
                     )
                 self._info(
                     f"[hellowork] Pre-filtered {len(matched_seeds)} candidate offer(s) "
@@ -845,6 +927,11 @@ class HelloWorkScraper(BaseScraper):
                 )
                 if detail_other_exc:
                     raise detail_other_exc[0]
+                if detail_offline:
+                    raise detail_offline[0]
+                if kw_offline:
+                    kw_offline[0].partial_offers = collected
+                    raise kw_offline[0]
                 if detail_blocker:
                     raise detail_blocker[0]
                 if kw_blocker:

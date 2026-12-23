@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 import queue
 import signal
 import sys
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed, wait
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
 
+from core.checkpoint import NetworkGuard, RunCheckpoint
 from core.concurrency import (
     HostRateLimiterRegistry,
     compute_concurrency_plan,
@@ -37,7 +41,11 @@ from core.matcher import (
 from core.models import JobOffer, JobStatus, RunStats, SearchConfig, load_config
 from core.storage import JobStorage
 from scrapers.ats_boards import ATSBoardsScraper
-from scrapers.base import HumanInterventionRequiredError, ScrapingCancelledError
+from scrapers.base import (
+    HumanInterventionRequiredError,
+    NetworkOfflineError,
+    ScrapingCancelledError,
+)
 from scrapers.companies import CompanySitesScraper, list_company_classes
 from scrapers.hellowork import HelloWorkScraper
 from scrapers.jobteaser import JobTeaserScraper
@@ -108,7 +116,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "stationf",
             "companies",
         ],
-        default="all",
+        default=None,
         help="Job source to scrape: 'boards' (Part 1), 'companies' (Part 2), a single source, or 'all'.",
     )
     parser.add_argument(
@@ -205,9 +213,43 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Export Excel (.xlsx) and CSV tracker files at the end of the run (overrides storage.export_tracker).",
     )
     parser.add_argument(
+        "--export-excel",
+        nargs="?",
+        const="__DEFAULT__",
+        default=None,
+        metavar="PATH",
+        help="Export jobs.db to an Excel (.xlsx) file (optional output path). Runs standalone when no scrape/maintenance flags are passed, or once at the end of a run.",
+    )
+    parser.add_argument(
         "--no-export",
         action="store_true",
         help="Skip Excel (.xlsx) and CSV tracker exports for this run.",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume the latest unfinished (PAUSED/RUNNING) scraping session from SQLite checkpoint.",
+    )
+    parser.add_argument(
+        "--status",
+        action="store_true",
+        help="Print DB totals, URL cache stats, and latest checkpoint session progress, then exit.",
+    )
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="Abandon any previous paused session and start a new scrape session.",
+    )
+    parser.add_argument(
+        "--ignore-cache",
+        action="store_true",
+        help="Ignore cached FILTERED/404 URLs in url_cache for this run.",
+    )
+    parser.add_argument(
+        "--offline-wait",
+        type=float,
+        default=None,
+        help="Seconds to wait for internet reconnection before pausing & saving checkpoint (0 = pause immediately).",
     )
     return parser.parse_args(argv)
 
@@ -587,6 +629,65 @@ def _run_letter_generation(config: SearchConfig, storage: JobStorage, stats: Run
             print(f"  - [DRAFTED] ({job.language}) {out_path}")
 
 
+def _print_status(storage: JobStorage) -> None:
+    counts = storage.get_status_counts()
+    cache_counts = storage.get_url_cache_counts()
+    print("\n=== PIPELINE STATUS ===")
+    if counts:
+        ordered = ("NEW", "SHORTLISTED", "DRAFTED", "APPLIED", "REJECTED", "EXPIRED", "DUPLICATE")
+        parts = [f"{s}={counts[s]}" for s in ordered if s in counts]
+        print(f"DB totals:     {' | '.join(parts)}")
+    else:
+        print("DB totals:     (empty)")
+
+    if cache_counts:
+        c_parts = [f"{k}={cache_counts[k]}" for k in sorted(cache_counts)]
+        print(f"URL cache:     {' | '.join(c_parts)}")
+    else:
+        print("URL cache:     (empty)")
+
+    sess = storage.get_latest_session()
+    if sess is None:
+        print("Last session:  (none)")
+        print("=======================\n")
+        return
+
+    print(
+        f"Last session:  {sess['session_id']}  status={sess['status']}\n"
+        f"  Started:     {sess['started_at']}\n"
+        f"  Updated:     {sess['updated_at']}\n"
+        f"  Sources:     {', '.join(sess['sources']) or 'none'}"
+    )
+    if sess["pause_reason"]:
+        print(f"  Reason:      {sess['pause_reason']}")
+
+    progress = storage.get_session_progress(sess["session_id"])
+    for src in sess["sources"]:
+        p = progress.get(src) or {"source_done": False, "units_done": 0, "candidates": {}}
+        state = "DONE" if p["source_done"] else "PENDING"
+        c = p["candidates"]
+        c_str = (
+            f"pending={c.get('PENDING', 0)}, done={c.get('DONE', 0)}, skipped={c.get('SKIPPED', 0)}"
+            if c
+            else "no queued details"
+        )
+        print(f"  - {src:<20} {state:<7} | units_done={p['units_done']} | {c_str}")
+    if sess["status"] in ("PAUSED", "RUNNING"):
+        print("Tip: run 'python main.py --resume' to continue where this session stopped.")
+    print("=======================\n")
+
+
+def _run_standalone_excel_export(db_path: Path, excel_path: Path) -> int:
+    if not db_path.exists():
+        print(f"[export] No database found yet at {db_path}.")
+        return 1
+    storage = JobStorage(db_path)
+    saved_xlsx, _ = storage.export_tracker(excel_path=excel_path, csv_path=None)
+    total = sum(storage.get_status_counts().values())
+    print(f"[export] Exported {total} job(s) to {saved_xlsx}")
+    return 0
+
+
 def _print_companies_table(config: SearchConfig) -> None:
     classes = list_company_classes()
     if not classes:
@@ -620,6 +721,46 @@ def main(argv: list[str] | None = None) -> int:
     if args.list_companies:
         _print_companies_table(config)
         return 0
+    if args.status:
+        db_path = Path(config.storage.db_path)
+        if not db_path.exists():
+            print(f"[status] No database found yet at {db_path}.")
+            return 0
+        _print_status(JobStorage(db_path))
+        return 0
+    excel_override_path: Optional[Path] = (
+        None
+        if args.export_excel is None
+        else (
+            Path(config.storage.excel_path)
+            if args.export_excel == "__DEFAULT__"
+            else Path(args.export_excel)
+        )
+    )
+    has_pipeline_flags = any(
+        (
+            args.source is not None,
+            bool(args.company),
+            args.resume,
+            args.fresh,
+            args.skip_score,
+            args.skip_scrape,
+            args.generate_letters,
+            args.prune_non_matching,
+            args.remove_duplicates,
+            args.backfill_extract,
+            args.reset_db,
+            args.dry_run,
+            args.keyword is not None,
+            args.max_pages is not None,
+            args.max_jobs is not None,
+            args.listing_only,
+            args.fetch_details,
+            args.export_tracker,
+        )
+    )
+    if excel_override_path is not None and not has_pipeline_flags:
+        return _run_standalone_excel_export(Path(config.storage.db_path), excel_override_path)
     if config.filters_path:
         print(f"[filters] Loaded shared filters from {config.filters_path}")
     company_filter: list[str] = []
@@ -685,24 +826,96 @@ def main(argv: list[str] | None = None) -> int:
             HostRateLimiterRegistry() if config.scraper.concurrency != 1 else None
         )
 
-    if args.source == "boards":
+    explicit_source = args.source
+    effective_source = explicit_source if explicit_source is not None else "all"
+    if effective_source == "boards":
         active_sources = [s for s in config.sources if s in BOARD_SOURCES] or list(BOARD_SOURCES)
-    elif args.source == "all":
+    elif effective_source == "all":
         active_sources = (
             ["companies"]
             if company_filter
             else [s for s in config.sources if s in SCRAPERS]
         )
     else:
-        active_sources = [args.source]
+        active_sources = [effective_source]
     if "companies" in active_sources and config.companies_path:
         print(f"[companies] Loaded company overrides from {config.companies_path}")
+
+    checkpoint: Optional[RunCheckpoint] = None
+    cached_skip_urls: set[str] = set()
+    skipped_done_sources: list[str] = []
+    if not args.dry_run and not args.skip_scrape and storage is not None:
+        if not args.ignore_cache and config.scraper.url_cache_ttl_days > 0:
+            cached_skip_urls = storage.get_cached_skip_urls(config.scraper.url_cache_ttl_days)
+            if cached_skip_urls:
+                print(
+                    f"[cache] Loaded {len(cached_skip_urls)} cached FILTERED/404 URL(s) "
+                    f"(TTL={config.scraper.url_cache_ttl_days}d; --ignore-cache to re-check)."
+                )
+
+        if args.resume:
+            unfinished = storage.get_latest_unfinished_session()
+            if unfinished is not None:
+                session_id = unfinished["session_id"]
+                if explicit_source is None and not company_filter and unfinished["sources"]:
+                    active_sources = [s for s in unfinished["sources"] if s in SCRAPERS]
+                storage.update_scrape_session(session_id, status="RUNNING", pause_reason="")
+                checkpoint = RunCheckpoint(storage, session_id, resumed=True)
+                remaining_sources: list[str] = []
+                for src in active_sources:
+                    if checkpoint.is_source_done(src):
+                        skipped_done_sources.append(src)
+                    else:
+                        remaining_sources.append(src)
+                if skipped_done_sources:
+                    print(
+                        f"[resume] Resuming session {session_id} — skipping completed source(s): "
+                        f"{', '.join(skipped_done_sources)}"
+                    )
+                else:
+                    print(f"[resume] Resuming session {session_id} ({', '.join(remaining_sources)})")
+                active_sources = remaining_sources
+            else:
+                print("[resume] No unfinished session found — starting a new session.")
+        else:
+            unfinished = storage.get_latest_unfinished_session()
+            if unfinished is not None:
+                if args.fresh:
+                    storage.update_scrape_session(
+                        unfinished["session_id"],
+                        status="ABANDONED",
+                        pause_reason="Replaced by --fresh run",
+                    )
+                else:
+                    print(
+                        f"[resume] Tip: unfinished session {unfinished['session_id']} exists "
+                        "(use --resume to continue, or --status to inspect)."
+                    )
+
+        if checkpoint is None and active_sources:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+            session_id = f"{stamp}_{uuid.uuid4().hex[:6]}"
+            storage.create_scrape_session(
+                session_id,
+                active_sources,
+                options={
+                    "max_pages": args.max_pages,
+                    "max_jobs": args.max_jobs,
+                    "keyword": args.keyword,
+                    "listing_only": listing_only,
+                },
+            )
+            checkpoint = RunCheckpoint(storage, session_id, resumed=False)
+
+    config.scraper.checkpoint = checkpoint
     config.scraper.active_sources_count = (
         len(active_sources)
         if (len(active_sources) > 1 and config.scraper.parallel_sources)
         else 1
     )
-    source_label = ",".join(active_sources) if active_sources else "none"
+    source_label = ",".join(active_sources) if active_sources else (
+        ",".join(skipped_done_sources) if skipped_done_sources else "none"
+    )
 
     scraped_offers: list[JobOffer] = []
     stopped_reasons: list[str] = []
@@ -710,6 +923,20 @@ def main(argv: list[str] | None = None) -> int:
     persist_lock = threading.Lock()
     stop_event = threading.Event()
     stop_msg_lock = threading.Lock()
+    eff_offline_wait = (
+        max(0.0, float(args.offline_wait))
+        if args.offline_wait is not None
+        else max(0.0, float(config.scraper.offline_wait_sec))
+    )
+    network_guard = (
+        NetworkGuard(
+            offline_wait_sec=eff_offline_wait,
+            stop_event=stop_event,
+        )
+        if not args.dry_run
+        else None
+    )
+    config.scraper.network_guard = network_guard
     offer_queue: queue.Queue[Optional[JobOffer]] = queue.Queue()
     writer_exc: list[BaseException] = []
     last_checkpoint = {"count": 0}
@@ -794,10 +1021,28 @@ def main(argv: list[str] | None = None) -> int:
         if not args.dry_run and storage is not None and hasattr(scraper, "configure_incremental"):
             with persist_lock:
                 known_snapshot = set(known_described_urls)
-            scraper.configure_incremental(
-                known_described_urls=known_snapshot,
-                on_offer=_on_streamed_offer,
+            inc_kwargs: dict[str, object] = {
+                "known_described_urls": known_snapshot,
+                "on_offer": _on_streamed_offer,
+            }
+            try:
+                sig_params = inspect.signature(scraper.configure_incremental).parameters
+            except (TypeError, ValueError):
+                sig_params = {}
+            accepts_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
             )
+            if accepts_var_kw or "cached_skip_urls" in sig_params:
+                inc_kwargs["cached_skip_urls"] = cached_skip_urls
+            if accepts_var_kw or "on_url_outcome" in sig_params:
+                inc_kwargs["on_url_outcome"] = (
+                    lambda url, outcome, reason="": storage.record_url_outcome(
+                        url, src, outcome, reason=reason
+                    )
+                )
+            if accepts_var_kw or "checkpoint" in sig_params:
+                inc_kwargs["checkpoint"] = checkpoint
+            scraper.configure_incremental(**inc_kwargs)
         try:
             offers = scraper.scrape(
                 config=config,
@@ -806,9 +1051,24 @@ def main(argv: list[str] | None = None) -> int:
                 keyword_override=args.keyword,
                 listing_only=listing_only,
             )
+            if (
+                checkpoint is not None
+                and not stop_event.is_set()
+                and not (network_guard is not None and network_guard.offline_aborted)
+            ):
+                checkpoint.mark_source_done(src)
             return list(offers), None
         except ScrapingCancelledError:
             return [], None
+        except NetworkOfflineError as exc:
+            partial = list(exc.partial_offers)
+            stop_msg = f"[{src}] Paused due to internet outage: {exc.reason}"
+            print(
+                f"\n[!] SCRAPING PAUSED ({src}) — INTERNET OFFLINE\n"
+                f"    Reason: {exc.reason}\n"
+                f"    Kept {len(partial)} offer(s) collected before disconnect.\n"
+            )
+            return partial, stop_msg
         except HumanInterventionRequiredError as exc:
             partial = list(exc.partial_offers)
             kept = len(partial)
@@ -872,28 +1132,57 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 pool_workers = 1
 
-            ex = ThreadPoolExecutor(max_workers=pool_workers)
-            futures = {src: ex.submit(_run_one_source, src) for src in active_sources}
-            forced_quit = False
-            try:
-                pending = set(futures.values())
-                while pending:
-                    _, pending = wait(pending, timeout=0.2)
-                    if pending and not stop_event.is_set() and _poll_stop_keypress():
-                        _request_stop("key 'q'")
-                ex.shutdown(wait=True)
-            except KeyboardInterrupt:
-                forced_quit = True
-                stop_event.set()
-                for fut in futures.values():
-                    fut.cancel()
-                ex.shutdown(wait=False, cancel_futures=True)
-                stopped_reasons.append("Interrupted by user (partial progress saved)")
-                print("\n[!] Interrupted by user — saving collected progress...")
-            finally:
-                if writer_thread is not None:
-                    offer_queue.put(None)
-                    writer_thread.join()
+            if not active_sources:
+                print("[resume] All sources in this session are already completed.")
+            else:
+                ex = ThreadPoolExecutor(max_workers=pool_workers)
+                futures = {src: ex.submit(_run_one_source, src) for src in active_sources}
+                forced_quit = False
+                try:
+                    pending = set(futures.values())
+                    while pending:
+                        _, pending = wait(pending, timeout=0.2)
+                        if pending and not stop_event.is_set() and _poll_stop_keypress():
+                            _request_stop("key 'q'")
+                    ex.shutdown(wait=True)
+                except KeyboardInterrupt:
+                    forced_quit = True
+                    stop_event.set()
+                    for fut in futures.values():
+                        fut.cancel()
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    stopped_reasons.append("Interrupted by user (partial progress saved)")
+                    print("\n[!] Interrupted by user — saving collected progress...")
+                finally:
+                    if writer_thread is not None:
+                        offer_queue.put(None)
+                        writer_thread.join()
+                    if on_main_thread:
+                        for sig, prev in prev_handlers.items():
+                            try:
+                                signal.signal(sig, prev)  # type: ignore[arg-type]
+                            except (ValueError, OSError):
+                                pass
+
+                if writer_exc:
+                    raise writer_exc[0]
+
+                for src in active_sources:
+                    fut = futures[src]
+                    if not fut.done() or fut.cancelled():
+                        continue
+                    offers, stop_msg = fut.result()
+                    if offers:
+                        scraped_offers.extend(offers)
+                    if stop_msg:
+                        stopped_reasons.append(stop_msg)
+
+                if stop_event.is_set() and not forced_quit:
+                    stopped_reasons.append("Stopped by user (partial progress saved)")
+
+            if writer_thread is not None and not active_sources:
+                offer_queue.put(None)
+                writer_thread.join()
                 if on_main_thread:
                     for sig, prev in prev_handlers.items():
                         try:
@@ -901,24 +1190,19 @@ def main(argv: list[str] | None = None) -> int:
                         except (ValueError, OSError):
                             pass
 
-            if writer_exc:
-                raise writer_exc[0]
-
-            for src in active_sources:
-                fut = futures[src]
-                if not fut.done() or fut.cancelled():
-                    continue
-                offers, stop_msg = fut.result()
-                if offers:
-                    scraped_offers.extend(offers)
-                if stop_msg:
-                    stopped_reasons.append(stop_msg)
-
-            if stop_event.is_set() and not forced_quit:
-                stopped_reasons.append("Stopped by user (partial progress saved)")
-
             if stopped_reasons:
                 stats.stopped_reason = " | ".join(stopped_reasons)
+            if checkpoint is not None:
+                if stop_event.is_set() or stopped_reasons or (
+                    network_guard is not None and network_guard.offline_aborted
+                ):
+                    checkpoint.mark_paused(stats.stopped_reason or "Stopped by user")
+                    print(
+                        f"[resume] Progress checkpointed (session {checkpoint.session_id}). "
+                        "Run 'python main.py --resume' anytime to continue."
+                    )
+                else:
+                    checkpoint.mark_completed()
             if not stop_event.is_set() and not scraped_offers and not streamed_urls and stopped_reasons and not (
                 args.generate_letters or args.remove_duplicates or args.prune_non_matching
             ):
@@ -974,19 +1258,28 @@ def main(argv: list[str] | None = None) -> int:
                 _run_letter_generation(config, storage, stats)
 
         storage.log_run(stats, source=source_label)
-        should_export = (
-            True
-            if args.export_tracker
-            else (False if args.no_export else bool(config.storage.export_tracker))
-        )
-        if should_export:
-            xlsx_path, csv_path = storage.export_tracker(
-                excel_path=config.storage.excel_path,
-                csv_path=config.storage.csv_path,
+        if excel_override_path is not None and not args.no_export and not args.export_tracker:
+            xlsx_path, _ = storage.export_tracker(
+                excel_path=excel_override_path,
+                csv_path=None,
             )
-            print(f"[export] Updated {xlsx_path} and {csv_path}")
+            print(f"[export] Exported Excel tracker to {xlsx_path}")
         else:
-            print("[export] Skipped Excel/CSV export (disabled; pass --export-tracker to generate).")
+            should_export = (
+                True
+                if args.export_tracker
+                else (False if args.no_export else bool(config.storage.export_tracker))
+            )
+            if should_export:
+                xlsx_path, csv_path = storage.export_tracker(
+                    excel_path=config.storage.excel_path,
+                    csv_path=config.storage.csv_path,
+                )
+                print(f"[export] Updated {xlsx_path} and {csv_path}")
+            else:
+                print(
+                    "[export] Skipped Excel/CSV export (disabled; pass --export-excel or --export-tracker to generate)."
+                )
         _print_summary(
             stats,
             dry_run=False,

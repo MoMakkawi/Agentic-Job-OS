@@ -63,7 +63,11 @@ class ScraperSettings:
     concurrency: int | str = "auto"
     parallel_sources: bool = True
     active_sources_count: int = 1
+    url_cache_ttl_days: int = 14
+    offline_wait_sec: float = 300.0
     rate_limiter: Optional[Any] = field(default=None, repr=False, compare=False)
+    network_guard: Optional[Any] = field(default=None, repr=False, compare=False)
+    checkpoint: Optional[Any] = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -437,6 +441,8 @@ def load_config(
             timeout_ms=int(scraper_raw.get("timeout_ms", 25000)),
             concurrency=parse_concurrency_setting(scraper_raw.get("concurrency", "auto")),
             parallel_sources=bool(scraper_raw.get("parallel_sources", True)),
+            url_cache_ttl_days=int(scraper_raw.get("url_cache_ttl_days", 14)),
+            offline_wait_sec=float(scraper_raw.get("offline_wait_sec", 300.0)),
         ),
         dedup=DedupSettings(
             fuzzy_threshold=float(dedup_raw.get("fuzzy_threshold", 0.85)),

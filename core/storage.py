@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
 import re
 import sqlite3
@@ -10,7 +11,7 @@ import threading
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -275,6 +276,65 @@ class JobStorage:
                 "CREATE INDEX IF NOT EXISTS idx_jobs_source_status ON jobs(source, status)"
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_last_seen ON jobs(last_seen_at)")
+
+            # Durable URL outcome cache (avoids re-fetching FILTERED / 404 detail pages across runs).
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS url_cache (
+                    url TEXT PRIMARY KEY,
+                    source TEXT NOT NULL DEFAULT '',
+                    outcome TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    checked_at TEXT NOT NULL,
+                    hits INTEGER NOT NULL DEFAULT 1
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_url_cache_outcome_ts ON url_cache(outcome, checked_at)"
+            )
+
+            # Resumable scrape sessions, completed work units, and durable candidate frontier queue.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS scrape_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    sources_json TEXT NOT NULL,
+                    options_json TEXT NOT NULL DEFAULT '{}',
+                    pause_reason TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS checkpoint_units (
+                    session_id TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    unit_key TEXT NOT NULL,
+                    completed_at TEXT NOT NULL,
+                    PRIMARY KEY (session_id, source, unit_key)
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pending_candidates (
+                    session_id TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'PENDING',
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (session_id, source, url)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_pending_lookup ON pending_candidates(session_id, source, status)"
+            )
 
     @staticmethod
     def _row_to_job(row: sqlite3.Row) -> JobOffer:
@@ -780,3 +840,269 @@ class JobStorage:
                 raise
 
         return saved_xlsx, saved_csv
+
+    # ------------------------------------------------------------------
+    # URL outcome cache (persistent across runs)
+    # ------------------------------------------------------------------
+
+    def record_url_outcome(
+        self,
+        url: str,
+        source: str,
+        outcome: str,
+        reason: str = "",
+        checked_at: Optional[str] = None,
+    ) -> None:
+        """Record the outcome ('SAVED', 'FILTERED', 'NOT_FOUND', 'ERROR') of checking a URL."""
+        if not url:
+            return
+        ts = checked_at or _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO url_cache (url, source, outcome, reason, checked_at, hits)
+                VALUES (?, ?, ?, ?, ?, 1)
+                ON CONFLICT(url) DO UPDATE SET
+                    source = excluded.source,
+                    outcome = excluded.outcome,
+                    reason = excluded.reason,
+                    checked_at = excluded.checked_at,
+                    hits = url_cache.hits + 1
+                """,
+                (url, source, outcome, (reason or "")[:300], ts),
+            )
+
+    def get_cached_skip_urls(
+        self,
+        ttl_days: int = 14,
+        *,
+        now: Optional[datetime] = None,
+    ) -> set[str]:
+        """Return URLs with FILTERED/NOT_FOUND outcome still inside ttl_days."""
+        if ttl_days <= 0:
+            return set()
+        ref = now or datetime.now(timezone.utc)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT url, checked_at FROM url_cache WHERE outcome IN ('FILTERED', 'NOT_FOUND')"
+            ).fetchall()
+        skip: set[str] = set()
+        for row in rows:
+            dt = _parse_iso_date(str(row["checked_at"] or ""))
+            if dt is None:
+                continue
+            if (ref.date() - dt.date()).days < ttl_days:
+                skip.add(str(row["url"]))
+        return skip
+
+    def get_url_cache_counts(self) -> dict[str, int]:
+        """Return `{outcome: count}` across all rows in url_cache."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT outcome, COUNT(*) AS cnt FROM url_cache GROUP BY outcome"
+            ).fetchall()
+        return {str(r["outcome"]): int(r["cnt"]) for r in rows}
+
+    # ------------------------------------------------------------------
+    # Resumable scrape sessions, checkpoint units & frontier queue
+    # ------------------------------------------------------------------
+
+    def create_scrape_session(
+        self,
+        session_id: str,
+        sources: list[str],
+        options: Optional[dict[str, Any]] = None,
+    ) -> str:
+        ts = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO scrape_sessions (
+                    session_id, status, started_at, updated_at,
+                    sources_json, options_json, pause_reason
+                ) VALUES (?, 'RUNNING', ?, ?, ?, ?, '')
+                """,
+                (
+                    session_id,
+                    ts,
+                    ts,
+                    json.dumps(list(sources)),
+                    json.dumps(options or {}),
+                ),
+            )
+        return session_id
+
+    def update_scrape_session(
+        self,
+        session_id: str,
+        *,
+        status: Optional[str] = None,
+        pause_reason: Optional[str] = None,
+    ) -> None:
+        ts = _utc_now_iso()
+        with self._connect() as conn:
+            if status is not None and pause_reason is not None:
+                conn.execute(
+                    "UPDATE scrape_sessions SET status = ?, pause_reason = ?, updated_at = ? WHERE session_id = ?",
+                    (status, pause_reason, ts, session_id),
+                )
+            elif status is not None:
+                conn.execute(
+                    "UPDATE scrape_sessions SET status = ?, updated_at = ? WHERE session_id = ?",
+                    (status, ts, session_id),
+                )
+            elif pause_reason is not None:
+                conn.execute(
+                    "UPDATE scrape_sessions SET pause_reason = ?, updated_at = ? WHERE session_id = ?",
+                    (pause_reason, ts, session_id),
+                )
+
+    @staticmethod
+    def _row_to_session(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "session_id": str(row["session_id"]),
+            "status": str(row["status"]),
+            "started_at": str(row["started_at"]),
+            "updated_at": str(row["updated_at"]),
+            "sources": json.loads(row["sources_json"] or "[]"),
+            "options": json.loads(row["options_json"] or "{}"),
+            "pause_reason": str(row["pause_reason"] or ""),
+        }
+
+    def get_latest_unfinished_session(self) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM scrape_sessions
+                WHERE status IN ('PAUSED', 'RUNNING')
+                ORDER BY updated_at DESC, rowid DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        return self._row_to_session(row) if row is not None else None
+
+    def get_latest_session(self) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM scrape_sessions ORDER BY updated_at DESC, rowid DESC LIMIT 1"
+            ).fetchone()
+        return self._row_to_session(row) if row is not None else None
+
+    def mark_checkpoint_unit(self, session_id: str, source: str, unit_key: str) -> None:
+        ts = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO checkpoint_units (session_id, source, unit_key, completed_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (session_id, source, unit_key, ts),
+            )
+
+    def get_checkpoint_units(self, session_id: str, source: str) -> set[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT unit_key FROM checkpoint_units WHERE session_id = ? AND source = ?",
+                (session_id, source),
+            ).fetchall()
+        return {str(r["unit_key"]) for r in rows}
+
+    def save_pending_candidates(
+        self,
+        session_id: str,
+        source: str,
+        items: list[tuple[str, dict[str, Any]]],
+    ) -> None:
+        if not items:
+            return
+        ts = _utc_now_iso()
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO pending_candidates (
+                    session_id, source, url, payload_json, status, updated_at
+                ) VALUES (?, ?, ?, ?, 'PENDING', ?)
+                """,
+                [
+                    (session_id, source, url, json.dumps(payload), ts)
+                    for url, payload in items
+                    if url
+                ],
+            )
+
+    def get_pending_candidates(self, session_id: str, source: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT payload_json FROM pending_candidates
+                WHERE session_id = ? AND source = ? AND status = 'PENDING'
+                ORDER BY rowid ASC
+                """,
+                (session_id, source),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                out.append(json.loads(row["payload_json"]))
+            except Exception:
+                continue
+        return out
+
+    def mark_pending_candidate(
+        self,
+        session_id: str,
+        source: str,
+        url: str,
+        status: str,
+    ) -> None:
+        if not url:
+            return
+        ts = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE pending_candidates
+                SET status = ?, updated_at = ?
+                WHERE session_id = ? AND source = ? AND url = ?
+                """,
+                (status, ts, session_id, source, url),
+            )
+
+    def get_session_progress(self, session_id: str) -> dict[str, Any]:
+        """Return per-source unit completion and pending/done/skipped candidate counts."""
+        progress: dict[str, dict[str, Any]] = {}
+        with self._connect() as conn:
+            unit_rows = conn.execute(
+                "SELECT source, unit_key FROM checkpoint_units WHERE session_id = ?",
+                (session_id,),
+            ).fetchall()
+            for r in unit_rows:
+                src = str(r["source"])
+                uk = str(r["unit_key"])
+                entry = progress.setdefault(
+                    src,
+                    {"source_done": False, "units_done": 0, "candidates": {}},
+                )
+                if uk == "__source_done__":
+                    entry["source_done"] = True
+                else:
+                    entry["units_done"] += 1
+
+            cand_rows = conn.execute(
+                """
+                SELECT source, status, COUNT(*) AS cnt
+                FROM pending_candidates
+                WHERE session_id = ?
+                GROUP BY source, status
+                """,
+                (session_id,),
+            ).fetchall()
+            for r in cand_rows:
+                src = str(r["source"])
+                st = str(r["status"])
+                entry = progress.setdefault(
+                    src,
+                    {"source_done": False, "units_done": 0, "candidates": {}},
+                )
+                entry["candidates"][st] = int(r["cnt"])
+        return progress

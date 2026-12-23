@@ -45,7 +45,9 @@ from scrapers.base import (
     BaseScraper,
     DEFAULT_BROWSER_HEADERS,
     HumanInterventionRequiredError,
+    NetworkOfflineError,
     ScraplingHttpClient,
+    ScrapingCancelledError,
     _interruptible_delay,
     detect_http_blocker,
     node_text,
@@ -412,190 +414,263 @@ class StationFScraper(BaseScraper):
         )
         timeout_sec = max(15.0, config.scraper.timeout_ms / 1000.0)
         filters = filters_from_config(config)
+        checkpoint = self._checkpoint
 
-        # Stage A.1: Fetch `/search` to discover the public read-only Algolia config dynamically.
-        self._info(f"[stationf] Fetching search page config: {config.stationf_search_url}")
-        search_resp = Fetcher.get(
-            config.stationf_search_url,
-            headers=DEFAULT_BROWSER_HEADERS,
-            stealthy_headers=False,
-            timeout=timeout_sec,
-        )
-        search_status = int(getattr(search_resp, "status", 0) or 0)
-        search_html = response_html(search_resp)
-        blocker = detect_http_blocker(search_status, search_html, config.stationf_search_url)
-        if blocker:
-            raise HumanInterventionRequiredError(
-                reason=blocker,
-                url=config.stationf_search_url,
+        def _discover_stage_a() -> tuple[list[dict[str, str]], Optional[HumanInterventionRequiredError]]:
+            # Stage A.1: Fetch `/search` to discover the public read-only Algolia config dynamically.
+            self._info(f"[stationf] Fetching search page config: {config.stationf_search_url}")
+            search_resp = Fetcher.get(
+                config.stationf_search_url,
+                headers=DEFAULT_BROWSER_HEADERS,
+                stealthy_headers=False,
+                timeout=timeout_sec,
             )
-        if search_status >= 400:
-            raise RuntimeError(
-                f"HTTP {search_status} while fetching Station F search page: {config.stationf_search_url}"
-            )
-
-        algolia_cfg = extract_stationf_algolia_config(search_html)
-        algolia_url = (
-            f"https://{algolia_cfg['app_id'].lower()}-dsn.algolia.net"
-            f"/1/indexes/{algolia_cfg['index_name']}/query"
-        )
-        algolia_headers = {
-            **DEFAULT_BROWSER_HEADERS,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "X-Algolia-Application-Id": algolia_cfg["app_id"],
-            "X-Algolia-API-Key": algolia_cfg["api_key"],
-            "Origin": _STATIONF_BASE_URL,
-            "Referer": config.stationf_search_url,
-        }
-
-        if self._is_stopped():
-            return []
-
-        # Stage A.2: Paginate Algolia index & pre-filter candidates (parallel pages 1..N).
-        seeds_by_url: dict[str, dict[str, str]] = {}
-        query_str = (keyword_override or "").strip()
-        algolia_blocker: Optional[HumanInterventionRequiredError] = None
-        use_algolia_session = Fetcher is _REAL_FETCHER
-        rate_limiter = config.scraper.rate_limiter
-
-        def _process_algolia_hits(hits: list[Any], page_idx: int, nb_pages_val: Optional[int]) -> int:
-            kept = 0
-            for hit in hits:
-                seed = parse_stationf_hit(hit, base_url=_STATIONF_BASE_URL)
-                if not seed:
-                    continue
-                canon = seed["url"]
-                if canon in seeds_by_url:
-                    continue
-                if (
-                    filters.france_only
-                    and seed["address_country"]
-                    and not is_france_country(seed["address_country"])
-                ):
-                    continue
-                decision = filter_listing_candidate(
-                    title=seed["title"],
-                    company=seed["company"],
-                    location=seed["location"],
-                    contract_type=seed["contract_type"],
-                    posted_date=seed["posted_date"],
-                    filters=filters,
-                    keyword_override=keyword_override,
-                )
-                if not decision.keep:
-                    continue
-                if exceeds_max_years("", filters.max_years_required, experience_hint=seed["experience_hint"]):
-                    continue
-                if decision.location:
-                    seed["location"] = decision.location
-                seeds_by_url[canon] = seed
-                kept += 1
-            self._info(
-                f"[stationf] Algolia page {page_idx + 1}/{nb_pages_val or '?'}: "
-                f"{len(hits)} hit(s), {kept} matched filters"
-            )
-            return kept
-
-        def _fetch_algolia_page(page_idx: int, session_obj: Any = None) -> tuple[list[Any], Optional[int]]:
-            payload = {
-                "query": query_str,
-                "hitsPerPage": 100,
-                "page": page_idx,
-            }
-            if session_obj is not None:
-                resp = session_obj.post(algolia_url, json=payload)
-            else:
-                resp = Fetcher.post(
-                    algolia_url,
-                    headers=algolia_headers,
-                    json=payload,
-                    stealthy_headers=False,
-                    timeout=timeout_sec,
-                )
-            status_code = int(getattr(resp, "status", 0) or 0)
-            raw_text = ""
-            raw_body = getattr(resp, "body", b"")
-            if isinstance(raw_body, (bytes, bytearray)):
-                raw_text = raw_body.decode("utf-8", errors="replace")
-            elif isinstance(raw_body, str):
-                raw_text = raw_body
-            blocker_msg = detect_http_blocker(status_code, raw_text, algolia_url)
-            if blocker_msg:
+            search_status = int(getattr(search_resp, "status", 0) or 0)
+            search_html = response_html(search_resp)
+            blocker = detect_http_blocker(search_status, search_html, config.stationf_search_url)
+            if blocker:
                 raise HumanInterventionRequiredError(
-                    reason=blocker_msg,
-                    url=algolia_url,
+                    reason=blocker,
+                    url=config.stationf_search_url,
                 )
-            if status_code >= 400:
-                raise RuntimeError(f"HTTP {status_code} while querying Station F Algolia index")
-            data = _response_json_raw(resp)
-            hits = data.get("hits") if isinstance(data, dict) else None
-            nb = int(data["nbPages"]) if isinstance(data, dict) and isinstance(data.get("nbPages"), int) else None
-            return (hits if isinstance(hits, list) else []), nb
-
-        def _pace_algolia(page_idx: int) -> None:
-            if (
-                rate_limiter is not None
-                and self.polite_delay is BaseScraper.polite_delay
-                and (config.scraper.min_delay_sec > 0.0 or config.scraper.max_delay_sec > 0.0)
-            ):
-                rate_limiter.wait_for(
-                    algolia_url,
-                    profile="single_host_api",
-                    min_delay_sec=config.scraper.min_delay_sec,
-                    max_delay_sec=config.scraper.max_delay_sec,
-                    stop_event=self._stop_event,
-                )
-            elif page_idx > 0:
-                _interruptible_delay(
-                    self.polite_delay,
-                    config.scraper.min_delay_sec,
-                    config.scraper.max_delay_sec,
-                    self._stop_event,
+            if search_status >= 400:
+                raise RuntimeError(
+                    f"HTTP {search_status} while fetching Station F search page: {config.stationf_search_url}"
                 )
 
-        nb_pages: Optional[int] = None
-        if not self._is_stopped():
-            try:
-                if use_algolia_session:
-                    with FetcherSession(
-                        headers=algolia_headers,
-                        stealthy_headers=False,
-                        timeout=timeout_sec,
-                        retries=1,
-                    ) as alg_session:
-                        hits0, nb_pages = _fetch_algolia_page(0, session_obj=alg_session)
+            algolia_cfg = extract_stationf_algolia_config(search_html)
+            algolia_url = (
+                f"https://{algolia_cfg['app_id'].lower()}-dsn.algolia.net"
+                f"/1/indexes/{algolia_cfg['index_name']}/query"
+            )
+            algolia_headers = {
+                **DEFAULT_BROWSER_HEADERS,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "X-Algolia-Application-Id": algolia_cfg["app_id"],
+                "X-Algolia-API-Key": algolia_cfg["api_key"],
+                "Origin": _STATIONF_BASE_URL,
+                "Referer": config.stationf_search_url,
+            }
+
+            if self._is_stopped():
+                return [], None
+
+            seeds_by_url: dict[str, dict[str, str]] = {}
+            query_str = (keyword_override or "").strip()
+            alg_blocker: Optional[HumanInterventionRequiredError] = None
+            use_algolia_session = Fetcher is _REAL_FETCHER
+            rate_limiter = config.scraper.rate_limiter
+            net_guard = config.scraper.network_guard
+
+            def _process_algolia_hits(hits: list[Any], page_idx: int, nb_pages_val: Optional[int]) -> int:
+                kept = 0
+                for hit in hits:
+                    seed = parse_stationf_hit(hit, base_url=_STATIONF_BASE_URL)
+                    if not seed:
+                        continue
+                    canon = seed["url"]
+                    if canon in seeds_by_url:
+                        continue
+                    if (
+                        filters.france_only
+                        and seed["address_country"]
+                        and not is_france_country(seed["address_country"])
+                    ):
+                        continue
+                    decision = filter_listing_candidate(
+                        title=seed["title"],
+                        company=seed["company"],
+                        location=seed["location"],
+                        contract_type=seed["contract_type"],
+                        posted_date=seed["posted_date"],
+                        filters=filters,
+                        keyword_override=keyword_override,
+                    )
+                    if not decision.keep:
+                        continue
+                    if exceeds_max_years("", filters.max_years_required, experience_hint=seed["experience_hint"]):
+                        continue
+                    if decision.location:
+                        seed["location"] = decision.location
+                    seeds_by_url[canon] = seed
+                    kept += 1
+                self._info(
+                    f"[stationf] Algolia page {page_idx + 1}/{nb_pages_val or '?'}: "
+                    f"{len(hits)} hit(s), {kept} matched filters"
+                )
+                return kept
+
+            def _fetch_algolia_page(page_idx: int, session_obj: Any = None) -> tuple[list[Any], Optional[int]]:
+                payload = {
+                    "query": query_str,
+                    "hitsPerPage": 100,
+                    "page": page_idx,
+                }
+                recovered = 0
+                while True:
+                    if net_guard is not None and not net_guard.wait_if_offline():
+                        raise NetworkOfflineError(reason="Internet connection lost", url=algolia_url)
+                    try:
+                        if session_obj is not None:
+                            resp = session_obj.post(algolia_url, json=payload)
+                        else:
+                            resp = Fetcher.post(
+                                algolia_url,
+                                headers=algolia_headers,
+                                json=payload,
+                                stealthy_headers=False,
+                                timeout=timeout_sec,
+                            )
+                        break
+                    except (HumanInterventionRequiredError, ScrapingCancelledError, NetworkOfflineError):
+                        raise
+                    except Exception as exc:
+                        if net_guard is not None:
+                            action = net_guard.handle_connection_error(exc, self.source_name)
+                            if action == "offline_timeout":
+                                raise NetworkOfflineError(
+                                    reason="Internet connection lost querying Station F Algolia",
+                                    url=algolia_url,
+                                ) from exc
+                            if action == "recovered" and recovered < 5:
+                                recovered += 1
+                                continue
+                        raise
+                status_code = int(getattr(resp, "status", 0) or 0)
+                raw_text = ""
+                raw_body = getattr(resp, "body", b"")
+                if isinstance(raw_body, (bytes, bytearray)):
+                    raw_text = raw_body.decode("utf-8", errors="replace")
+                elif isinstance(raw_body, str):
+                    raw_text = raw_body
+                blocker_msg = detect_http_blocker(status_code, raw_text, algolia_url)
+                if blocker_msg:
+                    raise HumanInterventionRequiredError(
+                        reason=blocker_msg,
+                        url=algolia_url,
+                    )
+                if status_code >= 400:
+                    raise RuntimeError(f"HTTP {status_code} while querying Station F Algolia index")
+                data = _response_json_raw(resp)
+                hits = data.get("hits") if isinstance(data, dict) else None
+                nb = int(data["nbPages"]) if isinstance(data, dict) and isinstance(data.get("nbPages"), int) else None
+                return (hits if isinstance(hits, list) else []), nb
+
+            def _pace_algolia(page_idx: int) -> None:
+                if (
+                    rate_limiter is not None
+                    and self.polite_delay is BaseScraper.polite_delay
+                    and (config.scraper.min_delay_sec > 0.0 or config.scraper.max_delay_sec > 0.0)
+                ):
+                    rate_limiter.wait_for(
+                        algolia_url,
+                        profile="single_host_api",
+                        min_delay_sec=config.scraper.min_delay_sec,
+                        max_delay_sec=config.scraper.max_delay_sec,
+                        stop_event=self._stop_event,
+                    )
+                elif page_idx > 0:
+                    _interruptible_delay(
+                        self.polite_delay,
+                        config.scraper.min_delay_sec,
+                        config.scraper.max_delay_sec,
+                        self._stop_event,
+                    )
+
+            nb_pages: Optional[int] = None
+            hits0: list[Any] = []
+            if not self._is_stopped():
+                try:
+                    if use_algolia_session:
+                        with FetcherSession(
+                            headers=algolia_headers,
+                            stealthy_headers=False,
+                            timeout=timeout_sec,
+                            retries=1,
+                        ) as alg_session:
+                            hits0, nb_pages = _fetch_algolia_page(0, session_obj=alg_session)
+                    else:
+                        hits0, nb_pages = _fetch_algolia_page(0, session_obj=None)
+                except HumanInterventionRequiredError as exc:
+                    alg_blocker = exc
+                    hits0 = []
+                if hits0:
+                    _process_algolia_hits(hits0, 0, nb_pages)
+
+            if alg_blocker is None and hits0 and not self._is_stopped():
+                if nb_pages is not None:
+                    target_pages = min(nb_pages, pages_limit) if pages_limit > 0 else nb_pages
                 else:
-                    hits0, nb_pages = _fetch_algolia_page(0, session_obj=None)
-            except HumanInterventionRequiredError as exc:
-                algolia_blocker = exc
-                hits0 = []
-            if hits0:
-                _process_algolia_hits(hits0, 0, nb_pages)
+                    target_pages = pages_limit if pages_limit > 0 else 0
 
-        if algolia_blocker is None and hits0 and not self._is_stopped():
-            if nb_pages is not None:
-                target_pages = min(nb_pages, pages_limit) if pages_limit > 0 else nb_pages
-            else:
-                target_pages = pages_limit if pages_limit > 0 else 0
+                remaining_pages = list(range(1, target_pages)) if target_pages > 1 else []
+                if remaining_pages and config.scraper.concurrency != 1 and len(remaining_pages) >= 2:
+                    alg_workers = compute_concurrency_plan(
+                        config.scraper.concurrency,
+                        source_profile="single_host_api",
+                        min_delay_sec=config.scraper.min_delay_sec,
+                        max_delay_sec=config.scraper.max_delay_sec,
+                        active_sources=config.scraper.active_sources_count,
+                        item_count=len(remaining_pages),
+                    ).max_workers
+                    alg_lock = threading.Lock()
+                    alg_stop = threading.Event()
+                    page_iter = iter(remaining_pages)
+                    page_hits: dict[int, list[Any]] = {}
+                    alg_err: list[HumanInterventionRequiredError] = []
 
-            remaining_pages = list(range(1, target_pages)) if target_pages > 1 else []
-            if remaining_pages and config.scraper.concurrency != 1 and len(remaining_pages) >= 2:
-                alg_workers = compute_concurrency_plan(
-                    config.scraper.concurrency,
-                    source_profile="single_host_api",
-                    min_delay_sec=config.scraper.min_delay_sec,
-                    max_delay_sec=config.scraper.max_delay_sec,
-                    active_sources=config.scraper.active_sources_count,
-                    item_count=len(remaining_pages),
-                ).max_workers
-                alg_lock = threading.Lock()
-                alg_stop = threading.Event()
-                page_iter = iter(remaining_pages)
-                page_hits: dict[int, list[Any]] = {}
-                alg_err: list[HumanInterventionRequiredError] = []
+                    def _alg_worker() -> None:
+                        session_ctx = (
+                            FetcherSession(
+                                headers=algolia_headers,
+                                stealthy_headers=False,
+                                timeout=timeout_sec,
+                                retries=1,
+                            )
+                            if use_algolia_session
+                            else None
+                        )
+                        sess = session_ctx.__enter__() if session_ctx is not None else None
+                        try:
+                            while not (self._is_stopped() or alg_stop.is_set()):
+                                with alg_lock:
+                                    if self._is_stopped() or alg_stop.is_set():
+                                        return
+                                    p_idx = next(page_iter, None)
+                                if p_idx is None:
+                                    return
+                                _pace_algolia(p_idx)
+                                if self._is_stopped() or alg_stop.is_set():
+                                    return
+                                try:
+                                    p_hits, _ = _fetch_algolia_page(p_idx, session_obj=sess)
+                                except HumanInterventionRequiredError as exc:
+                                    with alg_lock:
+                                        if not alg_err:
+                                            alg_err.append(exc)
+                                        alg_stop.set()
+                                    return
+                                if p_hits:
+                                    with alg_lock:
+                                        page_hits[p_idx] = p_hits
+                        finally:
+                            if session_ctx is not None:
+                                try:
+                                    session_ctx.__exit__(None, None, None)
+                                except Exception:
+                                    pass
 
-                def _alg_worker() -> None:
+                    with ThreadPoolExecutor(max_workers=alg_workers) as ex:
+                        futs = [ex.submit(_alg_worker) for _ in range(alg_workers)]
+                        for fut in futs:
+                            fut.result()
+                    for p_idx in sorted(page_hits):
+                        _process_algolia_hits(page_hits[p_idx], p_idx, nb_pages)
+                    if alg_err:
+                        alg_blocker = alg_err[0]
+                else:
+                    page = 1
                     session_ctx = (
                         FetcherSession(
                             headers=algolia_headers,
@@ -608,27 +683,25 @@ class StationFScraper(BaseScraper):
                     )
                     sess = session_ctx.__enter__() if session_ctx is not None else None
                     try:
-                        while not (self._is_stopped() or alg_stop.is_set()):
-                            with alg_lock:
-                                if self._is_stopped() or alg_stop.is_set():
-                                    return
-                                p_idx = next(page_iter, None)
-                            if p_idx is None:
-                                return
-                            _pace_algolia(p_idx)
-                            if self._is_stopped() or alg_stop.is_set():
-                                return
+                        while not self._is_stopped():
+                            if pages_limit > 0 and page >= pages_limit:
+                                break
+                            if nb_pages is not None and page >= nb_pages:
+                                break
+                            _pace_algolia(page)
+                            if self._is_stopped():
+                                break
                             try:
-                                p_hits, _ = _fetch_algolia_page(p_idx, session_obj=sess)
+                                p_hits, p_nb = _fetch_algolia_page(page, session_obj=sess)
                             except HumanInterventionRequiredError as exc:
-                                with alg_lock:
-                                    if not alg_err:
-                                        alg_err.append(exc)
-                                    alg_stop.set()
-                                return
-                            if p_hits:
-                                with alg_lock:
-                                    page_hits[p_idx] = p_hits
+                                alg_blocker = exc
+                                break
+                            if not p_hits:
+                                break
+                            if p_nb is not None:
+                                nb_pages = p_nb
+                            _process_algolia_hits(p_hits, page, nb_pages)
+                            page += 1
                     finally:
                         if session_ctx is not None:
                             try:
@@ -636,61 +709,28 @@ class StationFScraper(BaseScraper):
                             except Exception:
                                 pass
 
-                with ThreadPoolExecutor(max_workers=alg_workers) as ex:
-                    futs = [ex.submit(_alg_worker) for _ in range(alg_workers)]
-                    for fut in futs:
-                        fut.result()
-                for p_idx in sorted(page_hits):
-                    _process_algolia_hits(page_hits[p_idx], p_idx, nb_pages)
-                if alg_err:
-                    algolia_blocker = alg_err[0]
-            else:
-                # Sequential fallback (or single remaining page or unknown nb_pages)
-                page = 1
-                session_ctx = (
-                    FetcherSession(
-                        headers=algolia_headers,
-                        stealthy_headers=False,
-                        timeout=timeout_sec,
-                        retries=1,
-                    )
-                    if use_algolia_session
-                    else None
-                )
-                sess = session_ctx.__enter__() if session_ctx is not None else None
-                try:
-                    while not self._is_stopped():
-                        if pages_limit > 0 and page >= pages_limit:
-                            break
-                        if nb_pages is not None and page >= nb_pages:
-                            break
-                        _pace_algolia(page)
-                        if self._is_stopped():
-                            break
-                        try:
-                            p_hits, p_nb = _fetch_algolia_page(page, session_obj=sess)
-                        except HumanInterventionRequiredError as exc:
-                            algolia_blocker = exc
-                            break
-                        if not p_hits:
-                            break
-                        if p_nb is not None:
-                            nb_pages = p_nb
-                        _process_algolia_hits(p_hits, page, nb_pages)
-                        page += 1
-                finally:
-                    if session_ctx is not None:
-                        try:
-                            session_ctx.__exit__(None, None, None)
-                        except Exception:
-                            pass
+            found = list(seeds_by_url.values())
+            found.sort(key=lambda s: s.get("posted_date") or "", reverse=True)
+            self._info(
+                f"[stationf] Pre-filtered {len(found)} candidate offer(s) "
+                f"(fetch_details={fetch_details})."
+            )
+            return found, alg_blocker
 
-        matched_seeds = list(seeds_by_url.values())
-        matched_seeds.sort(key=lambda s: s.get("posted_date") or "", reverse=True)
-        self._info(
-            f"[stationf] Pre-filtered {len(matched_seeds)} candidate offer(s) "
-            f"(fetch_details={fetch_details})."
+        resumed_stage_a = bool(
+            fetch_details
+            and checkpoint is not None
+            and checkpoint.is_unit_done(self.source_name, "stage_a_done")
         )
+        if resumed_stage_a and checkpoint is not None:
+            matched_seeds = checkpoint.load_pending_candidates(self.source_name)
+            algolia_blocker = None
+            self._info(
+                f"[stationf] Resuming from checkpoint — skipping Stage A Algolia "
+                f"({len(matched_seeds)} pending candidate(s))."
+            )
+        else:
+            matched_seeds, algolia_blocker = _discover_stage_a()
 
         if algolia_blocker is not None:
             algolia_blocker.partial_offers = [
@@ -720,16 +760,21 @@ class StationFScraper(BaseScraper):
 
         # Stage B: Fetch SSR detail pages in parallel with incremental skipping & auto AIMD.
         candidates = matched_seeds
-        if self._known_described_urls:
+        if self._known_described_urls or self._cached_skip_urls:
             before_count = len(candidates)
-            candidates = [
-                s for s in candidates if canonicalize_url(s["url"]) not in self._known_described_urls
-            ]
+            candidates = [s for s in candidates if not self._should_skip_url(s["url"])]
             skipped_existing = before_count - len(candidates)
             if skipped_existing > 0:
                 self._info(
-                    f"[stationf] Skipping {skipped_existing} already-saved offer(s) with full descriptions."
+                    f"[stationf] Skipping {skipped_existing} already-saved/cached offer(s)."
                 )
+
+        if not resumed_stage_a and checkpoint is not None:
+            checkpoint.save_candidates(
+                self.source_name,
+                [(canonicalize_url(s["url"]), s) for s in candidates],
+            )
+            checkpoint.mark_unit_done(self.source_name, "stage_a_done")
 
         if not candidates:
             return []
@@ -747,6 +792,7 @@ class StationFScraper(BaseScraper):
                 stop_event=self._stop_event,
                 rate_limiter=config.scraper.rate_limiter,
                 rate_limit_profile="single_host_html",
+                network_guard=config.scraper.network_guard,
             )
 
         def _process_candidate(
@@ -755,6 +801,7 @@ class StationFScraper(BaseScraper):
             total: int,
             seed: dict[str, str],
         ) -> Optional[JobOffer]:
+            canon_url = canonicalize_url(seed["url"])
             self._info(
                 f"[stationf] Fetching detail {idx}/{total}: "
                 f"{seed['company'] or 'Startup'} — {seed['title']}"
@@ -765,6 +812,9 @@ class StationFScraper(BaseScraper):
                 msg = str(exc)
                 if "HTTP 404" in msg or "HTTP 410" in msg:
                     self._info(f"[stationf]   skipped closed/removed offer ({msg})")
+                    self._record_outcome(canon_url, "NOT_FOUND", msg)
+                    if checkpoint is not None:
+                        checkpoint.mark_candidate(self.source_name, canon_url, "SKIPPED")
                     return None
                 raise
 
@@ -791,9 +841,15 @@ class StationFScraper(BaseScraper):
             if not detail_decision.keep:
                 if "experience" in detail_decision.reason or "country" in detail_decision.reason:
                     self._info(f"[stationf]   skipped ({detail_decision.reason})")
+                self._record_outcome(canon_url, "FILTERED", detail_decision.reason)
+                if checkpoint is not None:
+                    checkpoint.mark_candidate(self.source_name, canon_url, "SKIPPED")
                 return None
             if detail_decision.location:
                 parsed["location"] = detail_decision.location
+
+            if checkpoint is not None:
+                checkpoint.mark_candidate(self.source_name, canon_url, "DONE")
 
             return JobOffer(
                 job_id=parsed["job_id"],

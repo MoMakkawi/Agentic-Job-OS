@@ -28,6 +28,7 @@ from scrapers.base import (
     DEFAULT_BROWSER_HEADERS,
     DEFAULT_JSON_HEADERS,
     HumanInterventionRequiredError,
+    NetworkOfflineError,
     ScraplingHttpClient,
     ScrapingCancelledError,
     run_parallel_detail_fetch,
@@ -89,6 +90,7 @@ class BaseCompanyScraper(ABC):
             stop_event=stop_event,
             rate_limiter=config.scraper.rate_limiter,
             rate_limit_profile=self.meta.detail_profile,
+            network_guard=config.scraper.network_guard,
         )
 
     # ------------------------------------------------------------------
@@ -256,7 +258,9 @@ class BaseCompanyScraper(ABC):
         location_override: Optional[str] = None,
         listing_only: bool = False,
         known_described_urls: Optional[set[str]] = None,
+        cached_skip_urls: Optional[set[str]] = None,
         on_offer: Optional[Callable[[JobOffer], None]] = None,
+        on_url_outcome: Optional[Callable[[str, str, str], None]] = None,
         stop_event: Optional[threading.Event] = None,
         log_fn: Optional[Callable[[str], None]] = None,
     ) -> tuple[list[JobOffer], CompanyRunResult]:
@@ -276,6 +280,8 @@ class BaseCompanyScraper(ABC):
         jobs_limit = raw_jobs if (raw_jobs and raw_jobs > 0) else 0
         filters = filters_from_config(config)
         known_urls = {canonicalize_url(u) for u in (known_described_urls or set()) if u}
+        if cached_skip_urls:
+            known_urls.update(canonicalize_url(u) for u in cached_skip_urls if u)
 
         collected: list[JobOffer] = []
         candidates: list[tuple[RawListing, str]] = []
@@ -340,6 +346,13 @@ class BaseCompanyScraper(ABC):
                         break
         except ScrapingCancelledError:
             return _finalize("stopped")
+        except NetworkOfflineError as exc:
+            exc.partial_offers = collected
+            result.collected = len(collected)
+            result.elapsed_sec = round(time.perf_counter() - t0, 2)
+            result.status = "offline"
+            result.error = exc.reason
+            raise
         except HumanInterventionRequiredError as exc:
             exc.partial_offers = collected
             result.collected = len(collected)
@@ -437,6 +450,8 @@ class BaseCompanyScraper(ABC):
                 if offer is None:
                     with filter_lock:
                         result.filtered_after_detail += 1
+                    if on_url_outcome is not None:
+                        on_url_outcome(canonicalize_url(listing.url), "FILTERED", "detail filter mismatch")
                 return offer
 
             try:
@@ -455,6 +470,14 @@ class BaseCompanyScraper(ABC):
                     controller=controller,
                 )
                 collected.extend(fetched_offers)
+            except NetworkOfflineError as exc:
+                combined = collected + list(exc.partial_offers or [])
+                exc.partial_offers = combined
+                result.collected = len(combined)
+                result.elapsed_sec = round(time.perf_counter() - t0, 2)
+                result.status = "offline"
+                result.error = exc.reason
+                raise
             except HumanInterventionRequiredError as exc:
                 combined = collected + list(exc.partial_offers or [])
                 exc.partial_offers = combined

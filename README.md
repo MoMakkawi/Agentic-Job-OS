@@ -110,6 +110,13 @@ python main.py --reset-db --catch-only
 | `--generate-letters` | Draft motivation letters for all `SHORTLISTED` offers. |
 | `--workers N` / `--concurrency N` | Per-source workers: `auto` (default) or a positive integer. |
 | `--sequential` | Disable parallelism (`1` worker, sources run one by one). |
+| `--resume` | Resume the latest unfinished (`PAUSED`/`RUNNING`) session from SQLite checkpoint. |
+| `--status` | Print DB totals, URL cache counts, and latest session progress, then exit. |
+| `--fresh` | Abandon any previous paused session and start a new one. |
+| `--ignore-cache` | Ignore cached `FILTERED`/`404` URLs in `url_cache` for this run. |
+| `--offline-wait SEC` | Seconds to wait for internet reconnection before pausing cleanly (`0` = pause immediately). |
+| `--export-excel [PATH]` | Export `jobs.db` to an Excel (`.xlsx`) file only (no CSV) — standalone after scraping or once at the end of a run. |
+| `--export-tracker` / `--no-export` | Opt-in/out of Excel (`.xlsx`) and CSV exports (disabled by default in `config.yaml`). |
 | `--listing-only` / `--fetch-details` | Force sitemap/card-only mode or full detail fetching. |
 | `--config FILE` / `--filters FILE` | Override `config.yaml` or `filters.yaml` path. |
 | `--max-pages N` / `--max-jobs N` / `--keyword TEXT` | Limit pages/shards, max offers, or target keyword. |

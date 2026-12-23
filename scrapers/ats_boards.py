@@ -37,6 +37,7 @@ from scrapers.base import (
     BaseScraper,
     DEFAULT_JSON_HEADERS,
     HumanInterventionRequiredError,
+    NetworkOfflineError,
     ScrapingCancelledError,
     _interruptible_delay,
     html_to_clean_text,
@@ -456,6 +457,7 @@ class ATSBoardsScraper(BaseScraper):
         self._local = threading.local()
         self._sessions: list[Any] = []
         self._sessions_lock = threading.Lock()
+        self._network_guard: Optional[Any] = None
 
     def _get_session(self, timeout_sec: float) -> Any:
         sess = getattr(self._local, "session", None)
@@ -485,17 +487,40 @@ class ATSBoardsScraper(BaseScraper):
         self._local = threading.local()
 
     def _fetch_json(self, url: str, timeout_sec: float) -> Any:
-        if self._is_stopped():
-            raise ScrapingCancelledError("Stopped by user")
-        if Fetcher is _REAL_FETCHER:
-            r = self._get_session(timeout_sec).get(url)
-        else:
-            r = Fetcher.get(
-                url,
-                headers=DEFAULT_JSON_HEADERS,
-                stealthy_headers=False,
-                timeout=timeout_sec,
-            )
+        net_guard = self._network_guard
+        recovered = 0
+        while True:
+            if self._is_stopped():
+                raise ScrapingCancelledError("Stopped by user")
+            if net_guard is not None and not net_guard.wait_if_offline():
+                if self._is_stopped():
+                    raise ScrapingCancelledError("Stopped by user")
+                raise NetworkOfflineError(reason="Internet connection lost", url=url)
+            try:
+                if Fetcher is _REAL_FETCHER:
+                    r = self._get_session(timeout_sec).get(url)
+                else:
+                    r = Fetcher.get(
+                        url,
+                        headers=DEFAULT_JSON_HEADERS,
+                        stealthy_headers=False,
+                        timeout=timeout_sec,
+                    )
+                break
+            except (HumanInterventionRequiredError, ScrapingCancelledError, NetworkOfflineError):
+                raise
+            except Exception as exc:
+                if net_guard is not None:
+                    action = net_guard.handle_connection_error(exc, "ats_boards")
+                    if action == "offline_timeout":
+                        raise NetworkOfflineError(
+                            reason="Internet connection lost on ATS API",
+                            url=url,
+                        ) from exc
+                    if action == "recovered" and recovered < 5:
+                        recovered += 1
+                        continue
+                raise
         if r.status == 429:
             raise HumanInterventionRequiredError(
                 reason="HTTP 429 rate limit on public ATS API",
@@ -537,12 +562,8 @@ class ATSBoardsScraper(BaseScraper):
             if not content or offset >= total:
                 break
 
-        if self._known_described_urls:
-            matched_seeds = [
-                s
-                for s in matched_seeds
-                if canonicalize_url(s["url"]) not in self._known_described_urls
-            ]
+        if self._known_described_urls or self._cached_skip_urls:
+            matched_seeds = [s for s in matched_seeds if not self._should_skip_url(s["url"])]
         return matched_seeds
 
     def _fetch_sr_detail(
@@ -557,22 +578,33 @@ class ATSBoardsScraper(BaseScraper):
             return None
         slug = seed["slug"]
         company = seed["company"]
+        canon_url = canonicalize_url(seed["url"])
         detail_url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{seed['id']}"
         try:
             detail_data = self._fetch_json(detail_url, timeout_sec)
         except ScrapingCancelledError:
             return None
-        except HumanInterventionRequiredError:
+        except (HumanInterventionRequiredError, NetworkOfflineError):
             if stop_event is not None:
                 stop_event.set()
             raise
+        except RuntimeError as exc:
+            msg = str(exc)
+            if "HTTP 404" in msg or "HTTP 410" in msg:
+                self._record_outcome(canon_url, "NOT_FOUND", msg)
+                if self._checkpoint is not None:
+                    self._checkpoint.mark_candidate(self.source_name, canon_url, "SKIPPED")
+            return None
         except Exception:
             return None
         desc = extract_smartrecruiters_description(detail_data)
         if not desc:
+            self._record_outcome(canon_url, "FILTERED", "empty description")
+            if self._checkpoint is not None:
+                self._checkpoint.mark_candidate(self.source_name, canon_url, "SKIPPED")
             return None
         apply_url = str(detail_data.get("applyUrl") or seed["url"])
-        return _build_offer(
+        offer = _build_offer(
             job_id=f"sr-{seed['id']}",
             provider="smartrecruiters",
             title=seed["title"],
@@ -585,6 +617,13 @@ class ATSBoardsScraper(BaseScraper):
             config=config,
             filters=filters,
         )
+        if offer is None:
+            self._record_outcome(canon_url, "FILTERED", "detail filter mismatch")
+            if self._checkpoint is not None:
+                self._checkpoint.mark_candidate(self.source_name, canon_url, "SKIPPED")
+        elif self._checkpoint is not None:
+            self._checkpoint.mark_candidate(self.source_name, canon_url, "DONE")
+        return offer
 
     def _fetch_board(
         self,
@@ -656,6 +695,34 @@ class ATSBoardsScraper(BaseScraper):
             self._info("[ats] No ats_boards configured in config.yaml.")
             return []
 
+        checkpoint = self._checkpoint
+        self._network_guard = config.scraper.network_guard
+        completed_units = (
+            checkpoint.get_completed_units(self.source_name)
+            if checkpoint is not None
+            else set()
+        )
+        all_sr_seeds: list[dict[str, str]] = []
+        if checkpoint is not None:
+            for seed in checkpoint.load_pending_candidates(self.source_name):
+                if seed.get("url") and not self._should_skip_url(seed["url"]):
+                    all_sr_seeds.append(seed)
+            before_boards = len(boards)
+            boards = [
+                b
+                for b in boards
+                if f"board:{b.provider.lower()}:{b.slug}" not in completed_units
+            ]
+            skipped_boards = before_boards - len(boards)
+            if skipped_boards > 0:
+                self._info(
+                    f"[ats] Resuming from checkpoint — skipping {skipped_boards} completed board(s) "
+                    f"({len(boards)} remaining, {len(all_sr_seeds)} pending SR detail(s))."
+                )
+
+        if not boards and not all_sr_seeds:
+            return []
+
         raw_jobs = config.scraper.max_jobs_per_run if max_jobs is None else max_jobs
         jobs_limit = raw_jobs if (raw_jobs and raw_jobs > 0) else 0
         timeout_sec = max(12.0, config.scraper.timeout_ms / 1000.0)
@@ -665,10 +732,10 @@ class ATSBoardsScraper(BaseScraper):
             min_delay_sec=0.0,
             max_delay_sec=0.0,
             active_sources=config.scraper.active_sources_count,
-            item_count=len(boards),
+            item_count=max(1, len(boards)),
             jobs_limit=jobs_limit,
         )
-        if board_plan.mode == "auto":
+        if board_plan.mode == "auto" and boards:
             self._info(
                 f"[auto-threads] ats_boards: start={board_plan.initial_workers}, "
                 f"max={board_plan.max_workers} ({board_plan.reason})"
@@ -677,7 +744,12 @@ class ATSBoardsScraper(BaseScraper):
         filters = filters_from_config(config)
         rate_limiter = config.scraper.rate_limiter
         collected: list[JobOffer] = []
-        all_sr_seeds: list[dict[str, str]] = []
+
+        def _mark_board_done(board: ATSBoardConfig) -> None:
+            if checkpoint is not None:
+                checkpoint.mark_unit_done(
+                    self.source_name, f"board:{board.provider.lower()}:{board.slug}"
+                )
 
         try:
             if workers <= 1:
@@ -689,7 +761,13 @@ class ATSBoardsScraper(BaseScraper):
                             seeds = self._fetch_smartrecruiters_seeds(
                                 board, config, keyword_override, timeout_sec
                             )
+                            if checkpoint is not None and seeds:
+                                checkpoint.save_candidates(
+                                    self.source_name,
+                                    [(canonicalize_url(s["url"]), s) for s in seeds],
+                                )
                             all_sr_seeds.extend(seeds)
+                            _mark_board_done(board)
                             if seeds:
                                 self._info(
                                     f"[ats] ({idx}/{len(boards)}) {board.company:<16} ({board.provider:<15}) -> {len(seeds)} candidate(s) queued"
@@ -698,13 +776,14 @@ class ATSBoardsScraper(BaseScraper):
                         board_offers = self._fetch_board(board, config, keyword_override, timeout_sec)
                     except ScrapingCancelledError:
                         break
-                    except HumanInterventionRequiredError as exc:
+                    except (HumanInterventionRequiredError, NetworkOfflineError) as exc:
                         exc.partial_offers = collected
                         raise
                     except Exception as exc:
                         self._info(f"[ats] ({idx}/{len(boards)}) {board.company} ({board.provider}) skipped: {exc}")
                         continue
 
+                    _mark_board_done(board)
                     if board_offers:
                         self._info(
                             f"[ats] ({idx}/{len(boards)}) {board.company:<16} ({board.provider:<15}) -> {len(board_offers)} match(es) with full description"
@@ -726,6 +805,7 @@ class ATSBoardsScraper(BaseScraper):
                 )
                 board_iter = iter(enumerate(boards, start=1))
                 blocker_exc: list[HumanInterventionRequiredError] = []
+                offline_exc: list[NetworkOfflineError] = []
 
                 def _board_worker() -> None:
                     while True:
@@ -757,6 +837,12 @@ class ATSBoardsScraper(BaseScraper):
                                     stop_event=stop_event,
                                 )
                                 controller.release(time.perf_counter() - t0, success=True)
+                                if checkpoint is not None and seeds:
+                                    checkpoint.save_candidates(
+                                        self.source_name,
+                                        [(canonicalize_url(s["url"]), s) for s in seeds],
+                                    )
+                                _mark_board_done(board)
                                 if seeds:
                                     with lock:
                                         all_sr_seeds.extend(seeds)
@@ -774,6 +860,13 @@ class ATSBoardsScraper(BaseScraper):
                         except ScrapingCancelledError:
                             controller.release_cancelled()
                             return
+                        except NetworkOfflineError as exc:
+                            controller.release_cancelled()
+                            with lock:
+                                if not offline_exc:
+                                    offline_exc.append(exc)
+                                stop_event.set()
+                            return
                         except HumanInterventionRequiredError as exc:
                             controller.release_cancelled()
                             with lock:
@@ -789,6 +882,7 @@ class ATSBoardsScraper(BaseScraper):
                             continue
 
                         controller.release(time.perf_counter() - t0, success=True)
+                        _mark_board_done(board)
                         if board_offers:
                             self._info(
                                 f"[ats] ({idx}/{len(boards)}) {board.company:<16} ({board.provider:<15}) -> {len(board_offers)} match(es) with full description"
@@ -807,10 +901,14 @@ class ATSBoardsScraper(BaseScraper):
                             for offer in emitted:
                                 self._on_offer(offer)
 
-                with ThreadPoolExecutor(max_workers=workers) as ex:
-                    futures = [ex.submit(_board_worker) for _ in range(workers)]
-                    for fut in futures:
-                        fut.result()
+                if boards:
+                    with ThreadPoolExecutor(max_workers=workers) as ex:
+                        futures = [ex.submit(_board_worker) for _ in range(workers)]
+                        for fut in futures:
+                            fut.result()
+                if offline_exc:
+                    offline_exc[0].partial_offers = collected
+                    raise offline_exc[0]
                 if blocker_exc:
                     blocker_exc[0].partial_offers = collected
                     raise blocker_exc[0]

@@ -1,0 +1,101 @@
+# Agentic Job OS — Project State & Continuity Log
+
+> **Living handoff document.** Updated after every milestone so work can resume seamlessly after internet drops, restarts, or new chat sessions.
+
+## Current Status
+
+- **Branch:** `main`
+- **Last updated:** 2026-12-23
+- **Test baseline:** All 129 unit/integration tests passing (`python -m pytest -q`)
+- **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1` installed, SQLite WAL (`jobs.db`)
+
+## Architecture Snapshot
+
+- **Sources (7):**
+  - Part 1 (Job Boards): `hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`
+  - Shared ATS APIs: `ats_boards` (Ashby, Greenhouse, Lever, SmartRecruiters)
+  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/` + reusable `adapters/`)
+- **Concurrency & Rate Limiting (`core/concurrency.py`, `scrapers/base.py`):**
+  - Auto AIMD concurrency measuring **pure HTTP RTT** (`last_http_latency_sec`, never `polite_delay`).
+  - Rolling latency baseline (`deque(maxlen=30)`), faster ramp-up, `latency_backoff=False` for heterogeneous `multi_host_api` pools.
+  - Shared `HostRateLimiter` + `HostRateLimiterRegistry` (jittered slot reservation per `(host, profile)`, interruptible `stop_event`).
+  - Keep-alive `FetcherSession` reuse across sitemaps, ATS APIs, and Station F Algolia; flat SmartRecruiters detail pool; HelloWork Stage A→B streaming overlap; parallel Algolia & Eightfold pagination.
+- **Filtering & Dedup (`core/filters.py`, `core/geo.py`, `core/dedup.py`):**
+  - Compiled inverted keyword index + combined exclusion regexes (~126k URLs/sec vs 137 keywords).
+  - 3-layer `DedupIndex` (canonical URL, composite key, pre-normalized `rapidfuzz` SIMD fuzzy ratio with `score_cutoff`).
+- **Storage & Async Writer (`core/storage.py`, `main.py`):**
+  - `JobStorage.session()` (persistent WAL connection, `synchronous=NORMAL`, `temp_store=MEMORY`, 16 MB cache, cleanly closed on exit for Windows safety) + `batch_transaction()`.
+  - Background `db-writer` thread batching up to 64 offers per commit; CSV/XLSX export **disabled by default** in `config.yaml` (`export_tracker: false`; override with `--export-tracker`).
+- **Crash-Proof Resumability & Outage Recovery (`core/checkpoint.py`, `core/storage.py`, `main.py`):**
+  - SQLite tables: `url_cache` (caches `FILTERED` / `NOT_FOUND` URLs with `url_cache_ttl_days: 14`), `scrape_sessions`, `checkpoint_units`, `pending_candidates`.
+  - `NetworkGuard` distinguishes single-site errors from local internet outages via TCP probe (`1.1.1.1:443` / `8.8.8.8:443`), pauses all workers during outages, auto-resumes if connectivity returns within `offline_wait_sec` (default `300s`), or saves a `PAUSED` session cleanly (`NetworkOfflineError`) for `--resume`.
+  - Unit-level resume across every scraper: completed sources, Stage A bypass (`stage_a_done` + `pending_candidates`) on sitemap/Algolia sources, per-keyword resume on HelloWork, per-board resume on ATS (plus pending SmartRecruiters seeds), and per-company resume on direct companies.
+- **LLM Stage (`core/matcher.py`, `main.py`):**
+  - Cached SDK clients per `(provider, api_key)`, exponential backoff retries, parallel `llm_api` scoring/drafting (capped at 2 for `ollama`).
+
+## Completed Milestones
+
+1. **Performance & Parallelism Overhaul**
+   - Fixed AIMD bug where `polite_delay` triggered permanent backoff to 1 worker.
+   - Added `HostRateLimiterRegistry`, compiled `JobFilters`, `rapidfuzz` dedup, `JobStorage.session()`/`batch_transaction()`, async `db-writer`, keep-alive sessions, flat SmartRecruiters pool, HelloWork streaming, parallel Algolia/Eightfold pagination, and parallel LLM scoring/drafting.
+   - Disabled CSV/XLSX exports by default (`export_tracker: false` in `config.yaml`).
+2. **Crash-Proof Resumable Pipeline & Internet-Outage Guard**
+   - Added `url_cache`, `scrape_sessions`, `checkpoint_units`, and `pending_candidates` tables to `jobs.db`.
+   - Added `core/checkpoint.py` (`NetworkGuard`, `RunCheckpoint`, `is_network_exception`, `check_internet_connectivity`).
+   - Added `NetworkOfflineError` and wired checkpoint resume + URL outcome caching into all 7 scrapers.
+   - Added `--resume`, `--status`, `--fresh`, `--ignore-cache`, and `--offline-wait` CLI flags.
+3. **Persistent Engineering Session Memory**
+   - Created `PROJECT_STATE.md` and always-on workspace rule `AGENTS.md`.
+4. **On-Demand Excel Export (`--export-excel [PATH]`)**
+   - Added `--export-excel [PATH]` to `main.py` for standalone post-scrape extraction or end-of-run Excel-only export (`csv_path=None`), keeping `storage.export_tracker: false` in `config.yaml`.
+
+## Key Decisions & Gotchas
+
+- **CSV/XLSX exports:** User does not want `.csv`/`.xlsx` files generated during normal runs; `config.yaml` sets `export_tracker: false`. Code default in `StorageSettings` remains `True` so existing CLI tests stay compatible.
+- **Windows SQLite handles:** Never leave a `sqlite3.Connection` open outside `with storage.session():`, or `reset_database()` / `unlink()` raises `PermissionError`.
+- **Test monkeypatch contracts:**
+  - Keep `ATSBoardsScraper._fetch_json(self, url, timeout_sec)` exact 2-arg signature.
+  - Use `FetcherSession` in `load_sitemap_entries` / Station F / ATS only when `Fetcher is _REAL_FETCHER`.
+  - In `main.py`, inspect `scraper.configure_incremental` signature before passing optional kwargs (`cached_skip_urls`, `on_url_outcome`, `checkpoint`) so legacy/mock scrapers keep working.
+  - Only use `HostRateLimiter` in `ScraplingHttpClient` when `delay_fn is BaseScraper.polite_delay`.
+
+## Common Commands
+
+```powershell
+# Inspect DB totals, URL cache, and paused session progress
+python main.py --status
+
+# Start/run fast scraping (no CSV/XLSX, caches rejected/404 URLs)
+python main.py --catch-only
+
+# Resume a paused or interrupted session exactly where it stopped
+python main.py --resume --catch-only
+
+# Start a fresh session (abandoning any previous paused session)
+python main.py --fresh --catch-only
+
+# Pause immediately if internet drops instead of waiting 300s
+python main.py --catch-only --offline-wait 0
+
+# Force re-checking cached FILTERED/404 URLs
+python main.py --catch-only --ignore-cache
+
+# Export jobs.db to Excel (.xlsx) only — standalone after scraping (default path or custom)
+python main.py --export-excel
+python main.py --export-excel my_jobs.xlsx
+
+# Or scrape and export Excel once at the end
+python main.py --catch-only --export-excel
+
+# Opt-in Excel/CSV export
+python main.py --skip-scrape --catch-only --export-tracker
+
+# Run tests
+python -m pytest -q
+```
+
+## Next Steps / Ideas
+
+- Optional: Add more direct company scrapers under `scrapers/companies/sites/`.
+- Optional: Commit pending changes cleanly in small atomic git commits (`git status` / `git diff`).
+- Optional: Run a live `python main.py --catch-only` followed by `python main.py --status` to confirm `url_cache` savings in practice.
