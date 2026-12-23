@@ -721,6 +721,178 @@ def run_parallel_detail_fetch(
     return collected
 
 
+class _CombinedStopEvent(threading.Event):
+    """Threading event set when either a parent or local stop event is triggered."""
+
+    def __init__(self, parent: Optional[threading.Event], local: threading.Event) -> None:
+        super().__init__()
+        self._parent = parent
+        self._local = local
+
+    def is_set(self) -> bool:  # type: ignore[override]
+        return self._local.is_set() or (self._parent is not None and self._parent.is_set())
+
+    def set(self) -> None:  # type: ignore[override]
+        self._local.set()
+
+    def wait(self, timeout: Optional[float] = None) -> bool:  # type: ignore[override]
+        if self.is_set():
+            return True
+        if self._parent is None:
+            return self._local.wait(timeout)
+        deadline = None if timeout is None else (time.monotonic() + timeout)
+        while not self.is_set():
+            if deadline is None:
+                self._local.wait(0.1)
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return self.is_set()
+                self._local.wait(min(0.1, remaining))
+        return True
+
+
+def run_parallel_work(
+    items: list[T],
+    *,
+    worker_fn: Callable[[int, int, T, threading.Event], tuple[Any, list[JobOffer]]],
+    concurrency: int | str = "auto",
+    source_profile: str = "multi_host_api",
+    active_sources: int = 1,
+    jobs_limit: int = 0,
+    log_fn: Optional[Callable[[str], None]] = None,
+    source_label: str = "worker",
+    stop_event: Optional[threading.Event] = None,
+    on_result: Optional[Callable[[Any, list[JobOffer]], None]] = None,
+    is_success: Optional[Callable[[Any], bool]] = None,
+) -> tuple[list[Any], list[JobOffer]]:
+    """Run per-item work sequentially or concurrently with AIMD control and blocker propagation."""
+    if not items or (stop_event is not None and stop_event.is_set()):
+        return [], []
+
+    log = log_fn or (lambda msg: print(msg))
+    plan = compute_concurrency_plan(
+        concurrency,
+        source_profile=source_profile,
+        min_delay_sec=0.0,
+        max_delay_sec=0.0,
+        active_sources=active_sources,
+        item_count=len(items),
+        jobs_limit=jobs_limit,
+    )
+    if plan.mode == "auto":
+        log(
+            f"[auto-threads] {source_label}: start={plan.initial_workers}, "
+            f"max={plan.max_workers} ({plan.reason})"
+        )
+
+    workers = plan.max_workers
+    total = len(items)
+    results_by_idx: dict[int, Any] = {}
+    collected_offers: list[JobOffer] = []
+
+    if workers <= 1:
+        local_stop = threading.Event()
+        combined_stop = _CombinedStopEvent(stop_event, local_stop)
+        for idx, item in enumerate(items, start=1):
+            if combined_stop.is_set() or (jobs_limit > 0 and len(collected_offers) >= jobs_limit):
+                break
+            try:
+                res, item_offers = worker_fn(idx, total, item, combined_stop)
+            except ScrapingCancelledError:
+                break
+            except HumanInterventionRequiredError as exc:
+                if exc.partial_offers:
+                    collected_offers.extend(exc.partial_offers)
+                exc.partial_offers = collected_offers
+                raise
+
+            results_by_idx[idx] = res
+            emitted: list[JobOffer] = []
+            for offer in item_offers:
+                if jobs_limit > 0 and len(collected_offers) >= jobs_limit:
+                    break
+                collected_offers.append(offer)
+                emitted.append(offer)
+            if on_result is not None:
+                on_result(res, emitted)
+        ordered = [results_by_idx[i] for i in sorted(results_by_idx)]
+        return ordered, collected_offers
+
+    lock = threading.Lock()
+    local_stop = threading.Event()
+    combined_stop = _CombinedStopEvent(stop_event, local_stop)
+    controller = AdaptiveConcurrencyController(
+        plan,
+        log_fn=log,
+        source_label=source_label,
+    )
+    item_iter = iter(enumerate(items, start=1))
+    blocker_exc: list[HumanInterventionRequiredError] = []
+
+    def _worker() -> None:
+        while True:
+            if combined_stop.is_set():
+                return
+            if not controller.acquire(stop_event=stop_event):
+                return
+            with lock:
+                if combined_stop.is_set() or (jobs_limit > 0 and len(collected_offers) >= jobs_limit):
+                    controller.release_cancelled()
+                    return
+                nxt = next(item_iter, None)
+            if nxt is None:
+                controller.release_cancelled()
+                return
+            idx, item = nxt
+            t0 = time.perf_counter()
+            try:
+                res, item_offers = worker_fn(idx, total, item, combined_stop)
+            except ScrapingCancelledError:
+                controller.release_cancelled()
+                return
+            except HumanInterventionRequiredError as exc:
+                controller.release_cancelled()
+                with lock:
+                    if exc.partial_offers:
+                        collected_offers.extend(exc.partial_offers)
+                    if not blocker_exc:
+                        blocker_exc.append(exc)
+                    local_stop.set()
+                return
+            except Exception:
+                controller.release(time.perf_counter() - t0, success=False)
+                raise
+
+            ok = True if is_success is None else bool(is_success(res))
+            controller.release(time.perf_counter() - t0, success=ok)
+            emitted: list[JobOffer] = []
+            with lock:
+                results_by_idx[idx] = res
+                for offer in item_offers:
+                    if jobs_limit > 0 and len(collected_offers) >= jobs_limit:
+                        local_stop.set()
+                        break
+                    collected_offers.append(offer)
+                    emitted.append(offer)
+                if jobs_limit > 0 and len(collected_offers) >= jobs_limit:
+                    local_stop.set()
+            if on_result is not None:
+                on_result(res, emitted)
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = [ex.submit(_worker) for _ in range(workers)]
+        for fut in futures:
+            fut.result()
+
+    if blocker_exc:
+        blocker_exc[0].partial_offers = collected_offers
+        raise blocker_exc[0]
+
+    ordered = [results_by_idx[i] for i in sorted(results_by_idx)]
+    return ordered, collected_offers
+
+
 class BaseScraper(ABC):
     """Abstract base class for job board scrapers."""
 

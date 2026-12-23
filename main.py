@@ -33,15 +33,19 @@ from core.models import JobOffer, JobStatus, RunStats, SearchConfig, load_config
 from core.storage import JobStorage
 from scrapers.ats_boards import ATSBoardsScraper
 from scrapers.base import HumanInterventionRequiredError, ScrapingCancelledError
+from scrapers.companies import CompanySitesScraper, list_company_classes
 from scrapers.hellowork import HelloWorkScraper
 from scrapers.jobteaser import JobTeaserScraper
 from scrapers.welcometothejungle import WelcomeToTheJungleScraper
+
+BOARD_SOURCES = ("hellowork", "jobteaser", "welcometothejungle")
 
 SCRAPERS = {
     "hellowork": HelloWorkScraper,
     "ats_boards": ATSBoardsScraper,
     "jobteaser": JobTeaserScraper,
     "welcometothejungle": WelcomeToTheJungleScraper,
+    "companies": CompanySitesScraper,
 }
 
 # Ensure French accents and symbols print cleanly in Windows PowerShell/cmd.
@@ -66,10 +70,35 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Path to shared filters YAML file (overrides filters_path in config.yaml).",
     )
     parser.add_argument(
+        "--companies",
+        default=None,
+        help="Path to operational companies YAML file (overrides companies_path in config.yaml).",
+    )
+    parser.add_argument(
+        "--company",
+        dest="company",
+        action="append",
+        default=None,
+        help="Limit direct company scraping to specific slug(s) (repeatable or comma-separated; defaults --source to companies).",
+    )
+    parser.add_argument(
+        "--list-companies",
+        action="store_true",
+        help="List all auto-discovered direct company scrapers and exit without modifying jobs.db.",
+    )
+    parser.add_argument(
         "--source",
-        choices=["all", "hellowork", "ats_boards", "jobteaser", "welcometothejungle"],
+        choices=[
+            "all",
+            "boards",
+            "hellowork",
+            "ats_boards",
+            "jobteaser",
+            "welcometothejungle",
+            "companies",
+        ],
         default="all",
-        help="Job source to scrape (default: all configured sources in config.yaml).",
+        help="Job source to scrape: 'boards' (Part 1), 'companies' (Part 2), a single source, or 'all'.",
     )
     parser.add_argument(
         "--dry-run",
@@ -452,12 +481,49 @@ def _run_letter_generation(config: SearchConfig, storage: JobStorage, stats: Run
         print(f"  - [DRAFTED] ({job.language}) {out_path}")
 
 
+def _print_companies_table(config: SearchConfig) -> None:
+    classes = list_company_classes()
+    if not classes:
+        print("[companies] No direct company scrapers discovered in scrapers/companies/sites/.")
+        return
+    overrides = config.company_overrides or {}
+    header = f"{'Slug':<16} | {'Company':<16} | {'Adapter':<10} | {'Status':<8} | Careers URL"
+    sep = f"{'-' * 16}-+-{'-' * 16}-+-{'-' * 10}-+-{'-' * 8}-+-{'-' * 36}"
+    print(f"\n=== DIRECT COMPANY SCRAPERS ({len(classes)}) ===")
+    print(header)
+    print(sep)
+    for cls in classes:
+        meta = cls.meta
+        ov = overrides.get(meta.slug)
+        status = "disabled" if (ov is not None and not ov.enabled) else "enabled"
+        print(
+            f"{meta.slug:<16} | {meta.name:<16} | {meta.adapter:<10} | "
+            f"{status:<8} | {meta.careers_url}"
+        )
+    print()
+
+
 def main(argv: list[str] | None = None) -> int:
     load_dotenv()
     args = parse_args(argv)
-    config = load_config(args.config, filters_path_override=args.filters)
+    config = load_config(
+        args.config,
+        filters_path_override=args.filters,
+        companies_path_override=args.companies,
+    )
+    if args.list_companies:
+        _print_companies_table(config)
+        return 0
     if config.filters_path:
         print(f"[filters] Loaded shared filters from {config.filters_path}")
+    company_filter: list[str] = []
+    for raw_item in args.company or []:
+        for part in str(raw_item).split(","):
+            slug = part.strip().lower()
+            if slug and slug not in company_filter:
+                company_filter.append(slug)
+    if company_filter:
+        config.company_filter = company_filter
     stats = RunStats()
 
     storage: Optional[JobStorage] = None
@@ -505,11 +571,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[error] {exc}")
             return 2
 
-    active_sources = (
-        [s for s in config.sources if s in SCRAPERS]
-        if args.source == "all"
-        else [args.source]
-    )
+    if args.source == "boards":
+        active_sources = [s for s in config.sources if s in BOARD_SOURCES] or list(BOARD_SOURCES)
+    elif args.source == "all":
+        active_sources = (
+            ["companies"]
+            if company_filter
+            else [s for s in config.sources if s in SCRAPERS]
+        )
+    else:
+        active_sources = [args.source]
+    if "companies" in active_sources and config.companies_path:
+        print(f"[companies] Loaded company overrides from {config.companies_path}")
     config.scraper.active_sources_count = (
         len(active_sources)
         if (len(active_sources) > 1 and config.scraper.parallel_sources)

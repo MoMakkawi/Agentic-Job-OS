@@ -7,6 +7,7 @@ from scrapers.base import (
     ScrapingCancelledError,
     detect_http_blocker,
 )
+from scrapers.companies import CompanySitesScraper
 from scrapers.hellowork import HelloWorkScraper
 from scrapers.jobteaser import JobTeaserScraper
 from scrapers.welcometothejungle import WelcomeToTheJungleScraper
@@ -14,6 +15,7 @@ from scrapers.welcometothejungle import WelcomeToTheJungleScraper
 __all__ = [
     "ATSBoardsScraper",
     "BaseScraper",
+    "CompanySitesScraper",
     "HelloWorkScraper",
     "HumanInterventionRequiredError",
     "JobTeaserScraper",

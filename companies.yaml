@@ -1,0 +1,10 @@
+# Operational toggles and optional per-company overrides for direct company scrapers.
+# Every company module in `scrapers/companies/sites/` is auto-discovered automatically.
+# Run `python main.py --list-companies` to inspect all registered companies.
+companies:
+  forvia:
+    enabled: true
+    # location: "France"
+    # max_pages: 0
+    # max_jobs: 0
+    # listing_only: false

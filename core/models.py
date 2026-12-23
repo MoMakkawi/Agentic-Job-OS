@@ -101,6 +101,18 @@ class ATSBoardConfig:
 
 
 @dataclass
+class CompanyOverrideConfig:
+    """Operational per-company overrides loaded from companies.yaml (or config.yaml)."""
+
+    slug: str
+    enabled: bool = True
+    max_pages: Optional[int] = None
+    max_jobs: Optional[int] = None
+    location: Optional[str] = None
+    listing_only: Optional[bool] = None
+
+
+@dataclass
 class SearchConfig:
     sources: list[str] = field(
         default_factory=lambda: [
@@ -111,6 +123,9 @@ class SearchConfig:
         ]
     )
     ats_boards: list[ATSBoardConfig] = field(default_factory=list)
+    companies_path: str = ""
+    company_overrides: dict[str, CompanyOverrideConfig] = field(default_factory=dict)
+    company_filter: list[str] = field(default_factory=list)
     jobteaser_sitemap_url: str = "https://assets-cf.jobteaser.com/sitemaps/sitemap.xml"
     wttj_sitemap_url: str = "https://www.welcometothejungle.com/sitemaps/index.xml.gz"
     hellowork_url: str = "https://www.hellowork.com/fr-fr/emploi/recherche.html"
@@ -183,11 +198,79 @@ class RunStats:
         )
 
 
+def _build_company_override(
+    slug: str, raw_item: Any, source_label: str
+) -> CompanyOverrideConfig:
+    clean_slug = str(slug or "").strip().lower()
+    if not clean_slug:
+        raise ValueError(f"Company override entry missing slug in {source_label}")
+    if raw_item is None:
+        return CompanyOverrideConfig(slug=clean_slug)
+    if isinstance(raw_item, bool):
+        return CompanyOverrideConfig(slug=clean_slug, enabled=raw_item)
+    if not isinstance(raw_item, dict):
+        raise ValueError(
+            f"Company override for '{clean_slug}' must be a mapping or boolean in {source_label}"
+        )
+
+    def _opt_int(key: str) -> Optional[int]:
+        val = raw_item.get(key)
+        if val is None:
+            return None
+        if isinstance(val, bool):
+            raise ValueError(
+                f"Company '{clean_slug}' field '{key}' must be an integer in {source_label}"
+            )
+        return int(val)
+
+    raw_loc = raw_item.get("location")
+    location = (
+        str(raw_loc).strip() if raw_loc is not None and str(raw_loc).strip() else None
+    )
+    raw_listing_only = raw_item.get("listing_only")
+    listing_only = bool(raw_listing_only) if raw_listing_only is not None else None
+
+    return CompanyOverrideConfig(
+        slug=clean_slug,
+        enabled=bool(raw_item.get("enabled", True)),
+        max_pages=_opt_int("max_pages"),
+        max_jobs=_opt_int("max_jobs"),
+        location=location,
+        listing_only=listing_only,
+    )
+
+
+def _parse_company_overrides(
+    raw_entries: Any, source_label: str
+) -> dict[str, CompanyOverrideConfig]:
+    """Parse operational company overrides from either a {slug: cfg} mapping or list of {slug: ...}."""
+    if raw_entries is None:
+        return {}
+    parsed: dict[str, CompanyOverrideConfig] = {}
+    if isinstance(raw_entries, dict):
+        for slug, item in raw_entries.items():
+            ov = _build_company_override(str(slug), item, source_label)
+            parsed[ov.slug] = ov
+        return parsed
+    if isinstance(raw_entries, list):
+        for item in raw_entries:
+            if not isinstance(item, dict):
+                continue
+            slug = str(item.get("slug") or "").strip().lower()
+            if not slug:
+                continue
+            ov = _build_company_override(slug, item, source_label)
+            parsed[ov.slug] = ov
+        return parsed
+    raise ValueError(f"Companies configuration must be a mapping or list: {source_label}")
+
+
 def load_config(
     path: str | Path = "config.yaml",
     filters_path_override: Optional[str | Path] = None,
+    companies_path_override: Optional[str | Path] = None,
 ) -> SearchConfig:
-    """Load SearchConfig from a YAML file and merge shared filters from filters.yaml."""
+    """Load SearchConfig from a YAML file and merge shared filters and company overrides."""
     cfg_path = Path(path)
     if not cfg_path.exists():
         raise FileNotFoundError(f"Configuration file not found: {cfg_path}")
@@ -243,6 +326,44 @@ def load_config(
                 )
             )
 
+    company_overrides: dict[str, CompanyOverrideConfig] = _parse_company_overrides(
+        raw.get("companies"),
+        str(cfg_path),
+    )
+    resolved_companies_path = ""
+    ext_companies_path: Optional[Path] = None
+    if companies_path_override is not None and str(companies_path_override).strip():
+        ext_companies_path = Path(str(companies_path_override).strip())
+    elif raw.get("companies_path"):
+        candidate = Path(str(raw["companies_path"]).strip())
+        ext_companies_path = (
+            candidate if candidate.is_absolute() else (cfg_path.parent / candidate)
+        )
+
+    if ext_companies_path is not None:
+        if not ext_companies_path.exists():
+            raise FileNotFoundError(f"Companies file not found: {ext_companies_path}")
+        with ext_companies_path.open("r", encoding="utf-8") as fh:
+            ext_companies_raw = yaml.safe_load(fh)
+        if ext_companies_raw is None:
+            ext_entries: Any = {}
+        elif isinstance(ext_companies_raw, list):
+            ext_entries = ext_companies_raw
+        elif isinstance(ext_companies_raw, dict):
+            ext_entries = (
+                ext_companies_raw["companies"]
+                if "companies" in ext_companies_raw
+                else ext_companies_raw
+            )
+        else:
+            raise ValueError(
+                f"Companies file must contain a YAML mapping or list: {ext_companies_path}"
+            )
+        company_overrides.update(
+            _parse_company_overrides(ext_entries, str(ext_companies_path))
+        )
+        resolved_companies_path = str(ext_companies_path)
+
     return SearchConfig(
         sources=[
             str(s).strip().lower()
@@ -252,6 +373,8 @@ def load_config(
             )
         ],
         ats_boards=ats_boards,
+        companies_path=resolved_companies_path,
+        company_overrides=company_overrides,
         jobteaser_sitemap_url=str(
             raw.get("jobteaser_sitemap_url", SearchConfig.jobteaser_sitemap_url)
         ),

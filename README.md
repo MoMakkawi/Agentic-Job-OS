@@ -33,12 +33,27 @@ flowchart LR
 
 ## Sources
 
-| Source | Method | Details Fetched |
-| :--- | :--- | :--- |
-| **`hellowork`** | `FetcherSession` + `Selector` | Full descriptions, JSON-LD, experience pill, `easy_apply`, languages |
-| **`jobteaser`** | Sitemaps (`Fetcher`) + detail pages (`FetcherSession`) | Full descriptions, JSON-LD & contract badges, `easy_apply`, languages |
-| **`welcometothejungle`** | Sitemaps (`Fetcher`) + public JSON API (`get_json()`) | Full descriptions, contract types, experience levels, `easy_apply`, languages |
-| **`ats_boards`** | Public JSON APIs (`Fetcher`, 25 boards) | Full descriptions, direct-apply status, dates, languages |
+Scraping is organized into **two distinct parts**:
+
+- **Part 1 — Job Boards (`--source boards`)**: `hellowork`, `jobteaser`, `welcometothejungle`
+- **Part 2 — Direct Company Career Sites (`--source companies`)**: one explicit scraper per company under `scrapers/companies/sites/` (auto-discovered), sharing reusable portal adapters in `scrapers/companies/adapters/` and the `BaseCompanyScraper` pipeline template.
+
+| Source | Part | Method | Details Fetched |
+| :--- | :--- | :--- | :--- |
+| **`hellowork`** | Part 1: Boards | `FetcherSession` + `Selector` | Full descriptions, JSON-LD, experience pill, `easy_apply`, languages |
+| **`jobteaser`** | Part 1: Boards | Sitemaps (`Fetcher`) + detail pages (`FetcherSession`) | Full descriptions, JSON-LD & contract badges, `easy_apply`, languages |
+| **`welcometothejungle`** | Part 1: Boards | Sitemaps (`Fetcher`) + public JSON API (`get_json()`) | Full descriptions, contract types, experience levels, `easy_apply`, languages |
+| **`ats_boards`** | Shared ATS APIs | Public JSON APIs (`Fetcher`, 25 boards) | Full descriptions, direct-apply status, dates, languages |
+| **`companies`** | Part 2: Companies | `scrapers/companies/sites/<slug>.py` + reusable `adapters/` | Full descriptions, normalized cities, apply-redirect detection, health summary |
+
+### Adding a New Direct Company Site
+
+Every site lives in its own module under `scrapers/companies/sites/<slug>.py` and is auto-discovered automatically (zero edits to `registry.py` or `main.py`):
+
+1. **Shared platform** (e.g. Eightfold AI, used by Forvia): subclass the adapter in `scrapers/companies/adapters/` and set `meta = CompanyMeta(...)`.
+2. **Custom bespoke site** (e.g. Orange): subclass `BaseCompanyScraper` directly and implement `iter_listings(...)` (plus `fetch_detail(...)` if full descriptions live on a detail URL).
+
+Use [companies.yaml](companies.yaml) only for operational toggles (`enabled: true/false`) and optional runtime overrides (`location`, `max_pages`, `max_jobs`, `listing_only`). Run `python main.py --list-companies` to inspect all discovered companies.
 
 All sources use polite delays, transient-error retries, incremental resume-skipping, and clean pauses on HTTP `403`/`429`/`503` or CAPTCHA gates.
 
@@ -64,6 +79,14 @@ python main.py --skip-scrape
 # Stage 3 — Draft motivation letters for SHORTLISTED offers (≥ 70)
 python main.py --skip-scrape --generate-letters
 
+# Part 1 — Job boards only
+python main.py --source boards --catch-only
+
+# Part 2 — Direct company career sites
+python main.py --list-companies
+python main.py --company forvia --dry-run
+python main.py --source companies --catch-only
+
 # Overrides & maintenance
 python main.py --source welcometothejungle --catch-only --workers 4
 python main.py --catch-only --sequential
@@ -75,7 +98,10 @@ python main.py --reset-db --catch-only
 
 | Flag | Description |
 | :--- | :--- |
-| `--source {all,hellowork,ats_boards,jobteaser,welcometothejungle}` | Source to scrape (default: all in `config.yaml`). |
+| `--source {all,boards,hellowork,ats_boards,jobteaser,welcometothejungle,companies}` | Source to scrape: `boards` (Part 1), `companies` (Part 2), a single source, or `all`. |
+| `--companies FILE` | Override operational `companies.yaml` path. |
+| `--company SLUG` | Limit direct company scraping to specific slug(s) (repeatable or comma-separated; defaults `--source` to `companies`). |
+| `--list-companies` | Print a table of all auto-discovered direct company scrapers and exit. |
 | `--dry-run` | Scrape and deduplicate without writing to DB or exports. |
 | `--catch-only`, `--skip-score` | Scrape and save offers without running CV scoring. |
 | `--skip-scrape` | Run maintenance, scoring, or letter drafting on stored rows. |

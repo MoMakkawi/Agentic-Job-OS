@@ -4,6 +4,7 @@ sources:
   - "ats_boards"
   - "jobteaser"
   - "welcometothejungle"
+  - "companies"
 
 # Verified public company ATS career boards (full descriptions, zero API keys needed)
 ats_boards:
@@ -48,6 +49,7 @@ wttj_fetch_details: true
 # Single shared filter file used by ALL scrapers (hellowork, jobteaser, welcometothejungle, ats_boards)
 # and `main.py --prune-non-matching`. Edit `filters.yaml` or override per run with `--filters <file>`.
 filters_path: "filters.yaml"
+companies_path: "companies.yaml"
 
 # Point this to your actual CV file (.pdf, .md, or .txt)
 cv_path: "./cv/MAKKAWI_Mohamad_CV_.pdf"
