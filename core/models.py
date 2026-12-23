@@ -60,6 +60,9 @@ class ScraperSettings:
     max_pages: int = 0
     max_jobs_per_run: int = 0
     timeout_ms: int = 25000
+    concurrency: int | str = "auto"
+    parallel_sources: bool = True
+    active_sources_count: int = 1
 
 
 @dataclass
@@ -200,6 +203,7 @@ def load_config(
     default_models = LLMSettings().models
     merged_models = {**default_models, **(llm_raw.get("models") or {})}
 
+    from core.concurrency import parse_concurrency_setting
     from core.filters import FILTER_FIELD_NAMES, parse_filters_dict
 
     merged_filter_raw: dict[str, Any] = {k: raw[k] for k in FILTER_FIELD_NAMES if k in raw}
@@ -281,6 +285,8 @@ def load_config(
             max_pages=int(scraper_raw.get("max_pages", 0)),
             max_jobs_per_run=int(scraper_raw.get("max_jobs_per_run", 0)),
             timeout_ms=int(scraper_raw.get("timeout_ms", 25000)),
+            concurrency=parse_concurrency_setting(scraper_raw.get("concurrency", "auto")),
+            parallel_sources=bool(scraper_raw.get("parallel_sources", True)),
         ),
         dedup=DedupSettings(
             fuzzy_threshold=float(dedup_raw.get("fuzzy_threshold", 0.85)),

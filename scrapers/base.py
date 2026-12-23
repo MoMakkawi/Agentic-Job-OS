@@ -7,14 +7,22 @@ import html as html_lib
 import json
 import random
 import re
+import threading
 import time
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, TypeVar
+
+T = TypeVar("T")
 
 from scrapling.parser import Selector
 
+from core.concurrency import (
+    AdaptiveConcurrencyController,
+    compute_concurrency_plan,
+)
 from core.dedup import canonicalize_url
 from core.models import JobOffer, SearchConfig
 
@@ -42,6 +50,10 @@ _BLOCKER_MARKERS = (
     "test de sécurité",
     "test de securite",
 )
+
+
+class ScrapingCancelledError(Exception):
+    """Raised internally when the user requests a graceful stop."""
 
 
 class HumanInterventionRequiredError(Exception):
@@ -198,6 +210,20 @@ def normalize_iso_date(raw: Any) -> str:
     return m.group(1) if m else s[:20]
 
 
+def _interruptible_delay(
+    delay_fn: Callable[..., float],
+    min_sec: float,
+    max_sec: float,
+    stop_event: Optional[threading.Event] = None,
+) -> float:
+    """Sleep with instant wake-up on stop_event while preserving test monkeypatches."""
+    if stop_event is not None and stop_event.is_set():
+        return 0.0
+    if stop_event is not None and delay_fn is BaseScraper.polite_delay:
+        return BaseScraper.polite_delay(min_sec, max_sec, stop_event=stop_event)
+    return delay_fn(min_sec, max_sec)
+
+
 class ScraplingHttpClient:
     """Managed standard Scrapling FetcherSession with polite delays, retries, and blocker checks.
 
@@ -217,6 +243,7 @@ class ScraplingHttpClient:
         delay_fn: Optional[Callable[[float, float], float]] = None,
         log_fn: Optional[Callable[[str], None]] = None,
         source_label: str = "scraper",
+        stop_event: Optional[threading.Event] = None,
     ) -> None:
         self._session_factory = session_factory
         self._headers = headers
@@ -227,6 +254,7 @@ class ScraplingHttpClient:
         self._delay_fn = delay_fn or BaseScraper.polite_delay
         self._log_fn = log_fn or (lambda msg: print(msg))
         self._source_label = source_label
+        self._stop_event = stop_event
         self._cm: Any = None
         self._session: Any = None
         self._request_count = 0
@@ -264,18 +292,31 @@ class ScraplingHttpClient:
         *,
         partial_offers: Optional[list[JobOffer]] = None,
     ) -> Any:
+        if self._stop_event is not None and self._stop_event.is_set():
+            raise ScrapingCancelledError("Stopped by user")
         if self._request_count > 0:
-            self._delay_fn(self._min_delay_sec, self._max_delay_sec)
+            _interruptible_delay(
+                self._delay_fn,
+                self._min_delay_sec,
+                self._max_delay_sec,
+                self._stop_event,
+            )
+            if self._stop_event is not None and self._stop_event.is_set():
+                raise ScrapingCancelledError("Stopped by user")
         self._request_count += 1
 
         last_exc: Optional[Exception] = None
         for attempt in range(self._max_retries + 1):
+            if self._stop_event is not None and self._stop_event.is_set():
+                raise ScrapingCancelledError("Stopped by user")
             try:
                 resp = self._session.get(url)
-            except HumanInterventionRequiredError:
+            except (HumanInterventionRequiredError, ScrapingCancelledError):
                 raise
             except Exception as exc:
                 last_exc = exc
+                if self._stop_event is not None and self._stop_event.is_set():
+                    raise ScrapingCancelledError("Stopped by user") from exc
                 if attempt >= self._max_retries:
                     raise
                 backoff = 2.0 * (attempt + 1)
@@ -285,7 +326,9 @@ class ScraplingHttpClient:
                 )
                 self._close()
                 self._open()
-                self._delay_fn(backoff, backoff + 1.0)
+                _interruptible_delay(self._delay_fn, backoff, backoff + 1.0, self._stop_event)
+                if self._stop_event is not None and self._stop_event.is_set():
+                    raise ScrapingCancelledError("Stopped by user") from exc
                 continue
 
             status_code = int(getattr(resp, "status", 0) or 0)
@@ -372,10 +415,16 @@ def load_sitemap_entries(
     max_delay_sec: float = 3.0,
     headers: Optional[dict[str, str]] = None,
     reject_empty_202: bool = False,
+    concurrency: int | str = 1,
+    active_sources: int = 1,
     delay_fn: Optional[Callable[[float, float], float]] = None,
     log_fn: Optional[Callable[[str], None]] = None,
+    stop_event: Optional[threading.Event] = None,
 ) -> tuple[list[tuple[str, str]], Optional[HumanInterventionRequiredError]]:
     """Load (loc, lastmod) pairs from a sitemap index and matching shards."""
+    if stop_event is not None and stop_event.is_set():
+        return [], None
+
     active_headers = headers or DEFAULT_BROWSER_HEADERS
     delay = delay_fn or BaseScraper.polite_delay
     log = log_fn or (lambda msg: print(msg))
@@ -389,6 +438,9 @@ def load_sitemap_entries(
         source_label=source_label,
         reject_empty_202=reject_empty_202,
     )
+
+    if stop_event is not None and stop_event.is_set():
+        return [], None
 
     needle = shard_filter.lower()
     shard_urls = [
@@ -404,32 +456,269 @@ def load_sitemap_entries(
     raw_entries: list[tuple[str, str]] = []
     partial_error: Optional[HumanInterventionRequiredError] = None
 
-    for idx, shard_url in enumerate(selected_shards, start=1):
-        if idx > 1:
-            delay(min_delay_sec, max_delay_sec)
-        log(f"[{source_label}] Reading sitemap shard {idx}/{len(selected_shards)}: {shard_url}")
-        try:
-            shard_root = fetch_sitemap_xml(
-                shard_url,
-                fetcher=fetcher,
-                headers=active_headers,
-                timeout_sec=timeout_sec,
-                source_label=source_label,
-                reject_empty_202=reject_empty_202,
-            )
-        except HumanInterventionRequiredError as exc:
-            partial_error = exc
-            break
-        shard_count = 0
+    def _parse_shard(shard_root: ET.Element) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
         for url_el in shard_root.findall("s:url", SITEMAP_NS):
             loc = (url_el.findtext("s:loc", "", SITEMAP_NS) or "").strip()
             lastmod = (url_el.findtext("s:lastmod", "", SITEMAP_NS) or "").strip()
             if loc:
-                raw_entries.append((loc, lastmod))
-                shard_count += 1
-        log(f"[{source_label}] Loaded {shard_count} URLs from shard {idx}")
+                out.append((loc, lastmod))
+        return out
+
+    workers = compute_concurrency_plan(
+        concurrency,
+        source_profile="sitemap",
+        min_delay_sec=min_delay_sec,
+        max_delay_sec=max_delay_sec,
+        active_sources=active_sources,
+        item_count=len(selected_shards),
+    ).max_workers
+    if workers <= 1 or len(selected_shards) <= 1:
+        for idx, shard_url in enumerate(selected_shards, start=1):
+            if stop_event is not None and stop_event.is_set():
+                break
+            if idx > 1:
+                _interruptible_delay(delay, min_delay_sec, max_delay_sec, stop_event)
+                if stop_event is not None and stop_event.is_set():
+                    break
+            log(f"[{source_label}] Reading sitemap shard {idx}/{len(selected_shards)}: {shard_url}")
+            try:
+                shard_root = fetch_sitemap_xml(
+                    shard_url,
+                    fetcher=fetcher,
+                    headers=active_headers,
+                    timeout_sec=timeout_sec,
+                    source_label=source_label,
+                    reject_empty_202=reject_empty_202,
+                )
+            except HumanInterventionRequiredError as exc:
+                partial_error = exc
+                break
+            entries = _parse_shard(shard_root)
+            raw_entries.extend(entries)
+            log(f"[{source_label}] Loaded {len(entries)} URLs from shard {idx}")
+        return raw_entries, partial_error
+
+    lock = threading.Lock()
+    local_stop = threading.Event()
+    next_idx = 0
+    shard_results: dict[int, list[tuple[str, str]]] = {}
+
+    def _should_stop() -> bool:
+        return local_stop.is_set() or (stop_event is not None and stop_event.is_set())
+
+    def _shard_worker() -> None:
+        nonlocal next_idx, partial_error
+        worker_reqs = 0
+        while True:
+            with lock:
+                if _should_stop() or next_idx >= len(selected_shards):
+                    return
+                idx = next_idx
+                next_idx += 1
+                shard_url = selected_shards[idx]
+            if worker_reqs > 0:
+                _interruptible_delay(delay, min_delay_sec, max_delay_sec, stop_event)
+                if _should_stop():
+                    return
+            worker_reqs += 1
+            log(f"[{source_label}] Reading sitemap shard {idx + 1}/{len(selected_shards)}: {shard_url}")
+            try:
+                shard_root = fetch_sitemap_xml(
+                    shard_url,
+                    fetcher=fetcher,
+                    headers=active_headers,
+                    timeout_sec=timeout_sec,
+                    source_label=source_label,
+                    reject_empty_202=reject_empty_202,
+                )
+            except HumanInterventionRequiredError as exc:
+                with lock:
+                    if partial_error is None:
+                        partial_error = exc
+                    local_stop.set()
+                return
+            entries = _parse_shard(shard_root)
+            with lock:
+                shard_results[idx] = entries
+            log(f"[{source_label}] Loaded {len(entries)} URLs from shard {idx + 1}")
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = [ex.submit(_shard_worker) for _ in range(workers)]
+        for fut in futures:
+            fut.result()
+
+    for idx in sorted(shard_results):
+        raw_entries.extend(shard_results[idx])
 
     return raw_entries, partial_error
+
+
+def run_parallel_detail_fetch(
+    items: list[T],
+    *,
+    concurrency: int | str,
+    jobs_limit: int,
+    client_factory: Callable[[], ScraplingHttpClient],
+    process_item: Callable[[ScraplingHttpClient, int, int, T], Optional[JobOffer]],
+    on_offer: Optional[Callable[[JobOffer], None]] = None,
+    preserve_unfetched_items: bool = False,
+    max_consecutive_errors: int = 5,
+    log_fn: Optional[Callable[[str], None]] = None,
+    source_label: str = "scraper",
+    stop_event: Optional[threading.Event] = None,
+    controller: Optional[AdaptiveConcurrencyController] = None,
+) -> list[JobOffer]:
+    """Fetch detail pages concurrently using one persistent ScraplingHttpClient per worker.
+
+    Ensures bounded concurrency (fixed or AIMD-adaptive via `controller`), polite
+    per-worker delays, immediate stop propagation on user stop, anti-bot blockers/rate
+    limits, or repeated failures, and safe out-of-lock `on_offer` callbacks.
+    """
+    if not items or (stop_event is not None and stop_event.is_set()):
+        return []
+
+    log = log_fn or (lambda msg: print(msg))
+    if controller is not None:
+        workers = max(1, min(controller.max_limit, len(items)))
+    elif concurrency == "auto":
+        plan = compute_concurrency_plan(
+            "auto",
+            source_profile="single_host_html",
+            item_count=len(items),
+            jobs_limit=jobs_limit,
+        )
+        controller = AdaptiveConcurrencyController(
+            plan, log_fn=log, source_label=source_label
+        )
+        workers = max(1, min(controller.max_limit, len(items)))
+    else:
+        workers = max(1, min(int(concurrency or 1), len(items)))
+    lock = threading.Lock()
+    local_stop = threading.Event()
+    next_idx = 0
+    collected: list[JobOffer] = []
+    unfetched_failed: list[tuple[int, T]] = []
+    blocker_exc: Optional[HumanInterventionRequiredError] = None
+    consecutive_errors = 0
+    stopped_for_instability = False
+
+    def _should_stop() -> bool:
+        return local_stop.is_set() or (stop_event is not None and stop_event.is_set())
+
+    def _worker() -> None:
+        nonlocal next_idx, blocker_exc, consecutive_errors, stopped_for_instability
+        with client_factory() as client:
+            while True:
+                acquired = False
+                if controller is not None:
+                    if _should_stop():
+                        return
+                    if not controller.acquire(stop_event=stop_event):
+                        return
+                    acquired = True
+
+                with lock:
+                    if (
+                        _should_stop()
+                        or (jobs_limit > 0 and len(collected) >= jobs_limit)
+                        or next_idx >= len(items)
+                    ):
+                        if acquired and controller is not None:
+                            controller.release_cancelled()
+                        return
+                    item_idx = next_idx
+                    next_idx += 1
+                    item = items[item_idx]
+
+                t0 = time.perf_counter()
+                try:
+                    offer = process_item(client, item_idx + 1, len(items), item)
+                except ScrapingCancelledError:
+                    if acquired and controller is not None:
+                        controller.release_cancelled()
+                    return
+                except HumanInterventionRequiredError as exc:
+                    if acquired and controller is not None:
+                        controller.release_cancelled()
+                    with lock:
+                        unfetched_failed.append((item_idx, item))
+                        if blocker_exc is None:
+                            blocker_exc = exc
+                        local_stop.set()
+                    return
+                except Exception as exc:
+                    dt = time.perf_counter() - t0
+                    if stop_event is not None and stop_event.is_set():
+                        if acquired and controller is not None:
+                            controller.release_cancelled()
+                        return
+                    if acquired and controller is not None:
+                        controller.release(dt, success=False)
+                    with lock:
+                        unfetched_failed.append((item_idx, item))
+                        consecutive_errors += 1
+                        err_count = consecutive_errors
+                        if err_count >= max_consecutive_errors:
+                            stopped_for_instability = True
+                            local_stop.set()
+                    log(
+                        f"[{source_label}] Warning: failed to fetch detail ({exc}) "
+                        f"[{err_count}/{max_consecutive_errors} consecutive errors]."
+                    )
+                    if err_count >= max_consecutive_errors:
+                        return
+                    continue
+
+                dt = time.perf_counter() - t0
+                if acquired and controller is not None:
+                    controller.release(dt, success=True)
+
+                emit_offer: Optional[JobOffer] = None
+                with lock:
+                    consecutive_errors = 0
+                    if offer is not None:
+                        if jobs_limit > 0 and len(collected) >= jobs_limit:
+                            local_stop.set()
+                            return
+                        collected.append(offer)
+                        if jobs_limit > 0 and len(collected) >= jobs_limit:
+                            local_stop.set()
+                        emit_offer = offer
+
+                if emit_offer is not None and on_offer is not None:
+                    on_offer(emit_offer)
+
+    if workers == 1:
+        _worker()
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futures = [ex.submit(_worker) for _ in range(workers)]
+            for fut in futures:
+                fut.result()
+
+    if stop_event is not None and stop_event.is_set() and blocker_exc is None:
+        return collected
+
+    if preserve_unfetched_items:
+        remaining: list[Any] = [
+            item for _, item in sorted(unfetched_failed, key=lambda pair: pair[0])
+        ] + list(items[next_idx:])
+    else:
+        remaining = []
+
+    if blocker_exc is not None:
+        blocker_exc.partial_offers = collected + remaining
+        raise blocker_exc
+
+    if stopped_for_instability:
+        log(
+            f"[{source_label}] Stopping detail fetch early due to persistent connection instability "
+            "(all collected offers are preserved)."
+        )
+        return collected + remaining
+
+    return collected
 
 
 class BaseScraper(ABC):
@@ -441,6 +730,14 @@ class BaseScraper(ABC):
         self._log = logger
         self._known_described_urls: set[str] = set()
         self._on_offer: Optional[Callable[[JobOffer], None]] = None
+        self._stop_event: Optional[threading.Event] = None
+
+    def set_stop_event(self, stop_event: Optional[threading.Event]) -> None:
+        """Attach a shared threading.Event used for cooperative user cancellation."""
+        self._stop_event = stop_event
+
+    def _is_stopped(self) -> bool:
+        return bool(self._stop_event is not None and self._stop_event.is_set())
 
     def configure_incremental(
         self,
@@ -471,10 +768,20 @@ class BaseScraper(ABC):
         """Scrape matching job offers and return normalized JobOffer objects."""
 
     @staticmethod
-    def polite_delay(min_sec: float = 1.5, max_sec: float = 3.0) -> float:
-        """Sleep a random duration in [min_sec, max_sec] between requests."""
+    def polite_delay(
+        min_sec: float = 1.5,
+        max_sec: float = 3.0,
+        stop_event: Optional[threading.Event] = None,
+    ) -> float:
+        """Sleep a random duration in [min_sec, max_sec] between requests.
+
+        When `stop_event` is provided, waits interruptibly so cancellation wakes immediately.
+        """
         low = max(0.0, min(min_sec, max_sec))
         high = max(low, max(min_sec, max_sec))
         delay = random.uniform(low, high)
-        time.sleep(delay)
+        if stop_event is not None:
+            stop_event.wait(delay)
+        else:
+            time.sleep(delay)
         return delay

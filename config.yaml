@@ -66,6 +66,10 @@ scraper:
   max_pages: 0
   max_jobs_per_run: 0
   timeout_ms: 25000
+  # Parallelism: 'auto' chooses threads from CPU, host profile, delay, active sources, and live latency/errors (AIMD).
+  # Set a positive integer (e.g. 4) to fix workers, or use --sequential / concurrency: 1.
+  concurrency: auto
+  parallel_sources: true
 
 # 3-layer deduplication threshold (0.0 - 1.0)
 dedup:

@@ -9,6 +9,8 @@ anti-bot safety.
 from __future__ import annotations
 
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import urlencode, urljoin
@@ -16,6 +18,10 @@ from urllib.parse import urlencode, urljoin
 from scrapling.fetchers import FetcherSession
 from scrapling.parser import Selector
 
+from core.concurrency import (
+    AdaptiveConcurrencyController,
+    compute_concurrency_plan,
+)
 from core.dedup import canonicalize_url, compute_content_hash, detect_language
 from core.extractor import extract_offer_metadata
 from core.filters import (
@@ -30,10 +36,12 @@ from scrapers.base import (
     DEFAULT_BROWSER_HEADERS,
     HumanInterventionRequiredError,
     ScraplingHttpClient,
+    ScrapingCancelledError,
     find_job_posting_jsonld,
     format_jsonld_location,
     html_to_clean_text,
     node_text,
+    run_parallel_detail_fetch,
 )
 
 _HW_JOB_ID_RE = re.compile(r"/fr-fr/emplois/(\d+)\.html", re.IGNORECASE)
@@ -383,6 +391,7 @@ class HelloWorkScraper(BaseScraper):
             else bool(config.hellowork_fetch_details)
         )
         timeout_sec = max(15.0, config.scraper.timeout_ms / 1000.0)
+        is_sequential = config.scraper.concurrency == 1
 
         active_keywords = [keyword_override] if keyword_override else (config.keywords or [""])
         filters = filters_from_config(config)
@@ -390,201 +399,345 @@ class HelloWorkScraper(BaseScraper):
 
         matched_seeds: list[dict[str, str]] = []
         seen_ids: set[str] = set()
+        seed_lock = threading.Lock()
         collected: list[JobOffer] = []
 
-        with ScraplingHttpClient(
-            session_factory=FetcherSession,
-            headers=DEFAULT_BROWSER_HEADERS,
-            timeout_sec=timeout_sec,
-            min_delay_sec=config.scraper.min_delay_sec,
-            max_delay_sec=config.scraper.max_delay_sec,
-            delay_fn=self.polite_delay,
-            log_fn=self._info,
-            source_label=self.source_name,
-        ) as http:
-            # Stage A: Search discovery across configured keywords
-            for kw in active_keywords:
-                if jobs_limit and len(matched_seeds) >= jobs_limit * 3 and not fetch_details:
+        def _client_factory() -> ScraplingHttpClient:
+            return ScraplingHttpClient(
+                session_factory=FetcherSession,
+                headers=DEFAULT_BROWSER_HEADERS,
+                timeout_sec=timeout_sec,
+                min_delay_sec=config.scraper.min_delay_sec,
+                max_delay_sec=config.scraper.max_delay_sec,
+                delay_fn=self.polite_delay,
+                log_fn=self._info,
+                source_label=self.source_name,
+                stop_event=self._stop_event,
+            )
+
+        def _scan_keyword(
+            http: ScraplingHttpClient,
+            kw: str,
+            stop_event: Optional[threading.Event] = None,
+        ) -> None:
+            page_num = 1
+            last_page = 1
+            while True:
+                if self._is_stopped() or (stop_event is not None and stop_event.is_set()):
                     break
-                page_num = 1
-                last_page = 1
-                while True:
-                    if pages_limit and page_num > pages_limit:
-                        break
-                    search_url = build_search_url(
-                        base_url=config.hellowork_url,
-                        keyword=kw,
-                        contract_types=config.contract_types,
-                        entry_level_only=config.entry_level_only,
-                        page=page_num,
+                if pages_limit and page_num > pages_limit:
+                    break
+                if jobs_limit and not fetch_details:
+                    with seed_lock:
+                        if len(matched_seeds) >= jobs_limit * 3:
+                            break
+                search_url = build_search_url(
+                    base_url=config.hellowork_url,
+                    keyword=kw,
+                    contract_types=config.contract_types,
+                    entry_level_only=config.entry_level_only,
+                    page=page_num,
+                )
+                self._info(f"[hellowork] Search page {page_num} ({kw}): {search_url}")
+                try:
+                    html = http.get(search_url, partial_offers=collected)
+                except ScrapingCancelledError:
+                    break
+                except HumanInterventionRequiredError:
+                    raise
+                except Exception as exc:
+                    self._info(
+                        f"[hellowork] Warning: skipping remaining pages for '{kw}' after "
+                        f"repeated request failure ({exc})."
                     )
-                    self._info(f"[hellowork] Search page {page_num} ({kw}): {search_url}")
-                    try:
-                        html = http.get(search_url, partial_offers=collected)
-                    except HumanInterventionRequiredError:
-                        raise
-                    except Exception as exc:
-                        self._info(
-                            f"[hellowork] Warning: skipping remaining pages for '{kw}' after "
-                            f"repeated request failure ({exc})."
-                        )
-                        break
+                    break
 
-                    seeds, detected_last = parse_search_page(html)
-                    if page_num == 1:
-                        last_page = detected_last
-                    if not seeds:
-                        break
+                seeds, detected_last = parse_search_page(html)
+                if page_num == 1:
+                    last_page = detected_last
+                if not seeds:
+                    break
 
-                    new_on_page = 0
-                    kept_on_page = 0
-                    for seed in seeds:
+                new_on_page = 0
+                kept_on_page = 0
+                for seed in seeds:
+                    with seed_lock:
                         if seed["job_id"] in seen_ids:
                             continue
                         seen_ids.add(seed["job_id"])
-                        new_on_page += 1
+                    new_on_page += 1
 
-                        decision = filter_listing_candidate(
-                            title=seed["title"],
-                            company=seed["company"],
-                            location=seed["location"],
-                            contract_type=seed["contract_type"],
-                            posted_date=seed["posted_date"],
-                            filters=filters,
-                            keyword_override=keyword_override,
-                        )
-                        if not decision.keep:
-                            continue
-                        seed["location"] = decision.location or seed["location"]
-                        matched_seeds.append(seed)
-                        kept_on_page += 1
-
-                    self._info(
-                        f"[hellowork]   page {page_num}/{last_page}: {len(seeds)} cards, "
-                        f"{new_on_page} unseen, {kept_on_page} matched filters"
+                    decision = filter_listing_candidate(
+                        title=seed["title"],
+                        company=seed["company"],
+                        location=seed["location"],
+                        contract_type=seed["contract_type"],
+                        posted_date=seed["posted_date"],
+                        filters=filters,
+                        keyword_override=keyword_override,
                     )
-                    if new_on_page == 0 or page_num >= last_page:
+                    if not decision.keep:
+                        continue
+                    seed["location"] = decision.location or seed["location"]
+                    with seed_lock:
+                        matched_seeds.append(seed)
+                    kept_on_page += 1
+
+                self._info(
+                    f"[hellowork]   page {page_num}/{last_page}: {len(seeds)} cards, "
+                    f"{new_on_page} unseen, {kept_on_page} matched filters"
+                )
+                if new_on_page == 0 or page_num >= last_page:
+                    break
+                page_num += 1
+
+        def _filter_known_seeds(seeds: list[dict[str, str]]) -> list[dict[str, str]]:
+            if not (fetch_details and self._known_described_urls):
+                return seeds
+            before_count = len(seeds)
+            filtered = [
+                s
+                for s in seeds
+                if canonicalize_url(s["url"]) not in self._known_described_urls
+            ]
+            skipped_existing = before_count - len(filtered)
+            if skipped_existing > 0:
+                self._info(
+                    f"[hellowork] Skipping {skipped_existing} already-saved offer(s) with full descriptions."
+                )
+            return filtered
+
+        def _collect_listing_only(seeds: list[dict[str, str]]) -> list[JobOffer]:
+            out: list[JobOffer] = []
+            for seed in seeds:
+                if self._is_stopped() or (jobs_limit and len(out) >= jobs_limit):
+                    break
+                lang = detect_language(seed["title"], default="fr")
+                if accepted_langs and lang not in accepted_langs:
+                    continue
+                offer = JobOffer(
+                    job_id=seed["job_id"],
+                    source=self.source_name,
+                    title=seed["title"],
+                    company=seed["company"],
+                    location=seed["location"],
+                    contract_type=seed["contract_type"] or infer_contract_from_text(seed["title"]),
+                    posted_date=seed["posted_date"],
+                    url=seed["url"],
+                    description="",
+                    language=lang,
+                    fetched_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+                    content_hash="",
+                    status=JobStatus.NEW.value,
+                )
+                out.append(offer)
+                if self._on_offer is not None:
+                    self._on_offer(offer)
+            return out
+
+        def _process_detail_seed(
+            http: ScraplingHttpClient,
+            idx: int,
+            total: int,
+            seed: dict[str, str],
+        ) -> Optional[JobOffer]:
+            self._info(
+                f"[hellowork] Fetching detail {idx}/{total}: "
+                f"{seed['company']} — {seed['title']}"
+            )
+            det_html = http.get(seed["url"], partial_offers=collected)
+            parsed = parse_detail_page(det_html, seed["url"], seed=seed)
+            desc = parsed["description"]
+            lang = detect_language(desc or parsed["title"], default="fr")
+            detail_decision = filter_detailed_offer(
+                title=parsed["title"],
+                location=parsed["location"],
+                address_country=str(parsed.get("address_country") or ""),
+                contract_type=parsed["contract_type"],
+                company=parsed["company"],
+                posted_date=parsed["posted_date"],
+                description=desc,
+                language=lang,
+                easy_apply=parsed["easy_apply"],
+                years_required=parsed["years_required"],
+                experience_hint=parsed["experience_hint"],
+                filters=filters,
+                check_keywords=False,
+            )
+            if not detail_decision.keep:
+                if "experience" in detail_decision.reason:
+                    self._info(f"[hellowork]   skipped ({detail_decision.reason})")
+                return None
+            if detail_decision.location:
+                parsed["location"] = detail_decision.location
+
+            return JobOffer(
+                job_id=parsed["job_id"],
+                source=self.source_name,
+                title=parsed["title"],
+                company=parsed["company"],
+                location=parsed["location"],
+                contract_type=parsed["contract_type"],
+                posted_date=parsed["posted_date"],
+                url=parsed["url"],
+                description=desc,
+                language=lang,
+                fetched_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+                content_hash=compute_content_hash(desc) if desc else "",
+                status=JobStatus.NEW.value,
+                easy_apply=parsed["easy_apply"],
+                years_required=parsed["years_required"],
+                required_languages=parsed["required_languages"],
+                language_levels=parsed["language_levels"],
+            )
+
+        if is_sequential:
+            # Keep a single persistent FetcherSession across Stage A and Stage B.
+            with _client_factory() as http:
+                for kw in active_keywords:
+                    if self._is_stopped():
                         break
-                    page_num += 1
+                    if jobs_limit and len(matched_seeds) >= jobs_limit * 3 and not fetch_details:
+                        break
+                    _scan_keyword(http, kw)
+
+                if self._is_stopped():
+                    return collected
+
+                self._info(
+                    f"[hellowork] Pre-filtered {len(matched_seeds)} candidate offer(s) "
+                    f"(fetch_details={fetch_details})."
+                )
+                matched_seeds = _filter_known_seeds(matched_seeds)
+
+                if not fetch_details:
+                    collected = _collect_listing_only(matched_seeds)
+                else:
+                    consecutive_errors = 0
+                    for idx, seed in enumerate(matched_seeds, start=1):
+                        if self._is_stopped() or (jobs_limit and len(collected) >= jobs_limit):
+                            break
+                        try:
+                            offer = _process_detail_seed(http, idx, len(matched_seeds), seed)
+                            consecutive_errors = 0
+                        except ScrapingCancelledError:
+                            break
+                        except HumanInterventionRequiredError:
+                            raise
+                        except Exception as exc:
+                            consecutive_errors += 1
+                            self._info(
+                                f"[hellowork] Warning: failed to fetch detail {seed['url']} ({exc}) "
+                                f"[{consecutive_errors}/5 consecutive errors]."
+                            )
+                            if consecutive_errors >= 5:
+                                self._info(
+                                    "[hellowork] Stopping detail fetch early due to persistent connection instability "
+                                    "(all collected offers are preserved)."
+                                )
+                                break
+                            continue
+                        if offer is not None:
+                            collected.append(offer)
+                            if self._on_offer is not None:
+                                self._on_offer(offer)
+        else:
+            # Stage A: Bounded parallel keyword search discovery
+            search_plan = compute_concurrency_plan(
+                config.scraper.concurrency,
+                source_profile="search_html",
+                min_delay_sec=config.scraper.min_delay_sec,
+                max_delay_sec=config.scraper.max_delay_sec,
+                active_sources=config.scraper.active_sources_count,
+                item_count=len(active_keywords),
+            )
+            kw_workers = search_plan.max_workers
+            if search_plan.mode == "auto" and len(active_keywords) > 1:
+                self._info(
+                    f"[auto-threads] hellowork search: start={search_plan.initial_workers}, "
+                    f"max={search_plan.max_workers} ({search_plan.reason})"
+                )
+            if kw_workers <= 1:
+                with _client_factory() as http:
+                    _scan_keyword(http, active_keywords[0])
+            else:
+                kw_stop = threading.Event()
+                kw_lock = threading.Lock()
+                kw_iter = iter(active_keywords)
+                kw_blocker: list[HumanInterventionRequiredError] = []
+
+                def _kw_worker() -> None:
+                    with _client_factory() as http:
+                        while not (self._is_stopped() or kw_stop.is_set()):
+                            with kw_lock:
+                                if self._is_stopped() or kw_stop.is_set():
+                                    return
+                                kw = next(kw_iter, None)
+                            if kw is None:
+                                return
+                            try:
+                                _scan_keyword(http, kw, stop_event=kw_stop)
+                            except ScrapingCancelledError:
+                                return
+                            except HumanInterventionRequiredError as exc:
+                                with kw_lock:
+                                    if not kw_blocker:
+                                        kw_blocker.append(exc)
+                                    kw_stop.set()
+                                return
+
+                with ThreadPoolExecutor(max_workers=kw_workers) as ex:
+                    futures = [ex.submit(_kw_worker) for _ in range(kw_workers)]
+                    for fut in futures:
+                        fut.result()
+                if kw_blocker:
+                    raise kw_blocker[0]
+
+            if self._is_stopped():
+                return collected
 
             self._info(
                 f"[hellowork] Pre-filtered {len(matched_seeds)} candidate offer(s) "
                 f"(fetch_details={fetch_details})."
             )
+            matched_seeds = _filter_known_seeds(matched_seeds)
 
-            # Stage B: Optionally fetch full detail pages (or return listing-only seeds)
-            if fetch_details and self._known_described_urls:
-                before_count = len(matched_seeds)
-                matched_seeds = [
-                    s
-                    for s in matched_seeds
-                    if canonicalize_url(s["url"]) not in self._known_described_urls
-                ]
-                skipped_existing = before_count - len(matched_seeds)
-                if skipped_existing > 0:
+            # Stage B: Parallel detail fetching with one FetcherSession per worker
+            if not fetch_details:
+                collected = _collect_listing_only(matched_seeds)
+            else:
+                detail_plan = compute_concurrency_plan(
+                    config.scraper.concurrency,
+                    source_profile="single_host_html",
+                    min_delay_sec=config.scraper.min_delay_sec,
+                    max_delay_sec=config.scraper.max_delay_sec,
+                    active_sources=config.scraper.active_sources_count,
+                    item_count=len(matched_seeds),
+                    jobs_limit=jobs_limit,
+                )
+                if detail_plan.mode == "auto" and matched_seeds:
                     self._info(
-                        f"[hellowork] Skipping {skipped_existing} already-saved offer(s) with full descriptions."
+                        f"[auto-threads] hellowork: start={detail_plan.initial_workers}, "
+                        f"max={detail_plan.max_workers} ({detail_plan.reason})"
                     )
-
-            consecutive_errors = 0
-            for idx, seed in enumerate(matched_seeds, start=1):
-                if jobs_limit and len(collected) >= jobs_limit:
-                    break
-
-                if not fetch_details:
-                    lang = detect_language(seed["title"], default="fr")
-                    if accepted_langs and lang not in accepted_langs:
-                        continue
-                    offer = JobOffer(
-                        job_id=seed["job_id"],
-                        source=self.source_name,
-                        title=seed["title"],
-                        company=seed["company"],
-                        location=seed["location"],
-                        contract_type=seed["contract_type"] or infer_contract_from_text(seed["title"]),
-                        posted_date=seed["posted_date"],
-                        url=seed["url"],
-                        description="",
-                        language=lang,
-                        fetched_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
-                        content_hash="",
-                        status=JobStatus.NEW.value,
-                    )
-                    collected.append(offer)
-                    if self._on_offer is not None:
-                        self._on_offer(offer)
-                    continue
-
-                self._info(
-                    f"[hellowork] Fetching detail {idx}/{len(matched_seeds)}: "
-                    f"{seed['company']} — {seed['title']}"
+                controller = AdaptiveConcurrencyController(
+                    detail_plan,
+                    log_fn=self._info,
+                    source_label=self.source_name,
                 )
-                try:
-                    det_html = http.get(seed["url"], partial_offers=collected)
-                    consecutive_errors = 0
-                except HumanInterventionRequiredError:
-                    raise
-                except Exception as exc:
-                    consecutive_errors += 1
-                    self._info(
-                        f"[hellowork] Warning: failed to fetch detail {seed['url']} ({exc}) "
-                        f"[{consecutive_errors}/5 consecutive errors]."
-                    )
-                    if consecutive_errors >= 5:
-                        self._info(
-                            "[hellowork] Stopping detail fetch early due to persistent connection instability "
-                            "(all collected offers are preserved)."
-                        )
-                        break
-                    continue
-
-                parsed = parse_detail_page(det_html, seed["url"], seed=seed)
-                desc = parsed["description"]
-                lang = detect_language(desc or parsed["title"], default="fr")
-                detail_decision = filter_detailed_offer(
-                    title=parsed["title"],
-                    location=parsed["location"],
-                    address_country=str(parsed.get("address_country") or ""),
-                    contract_type=parsed["contract_type"],
-                    company=parsed["company"],
-                    posted_date=parsed["posted_date"],
-                    description=desc,
-                    language=lang,
-                    easy_apply=parsed["easy_apply"],
-                    years_required=parsed["years_required"],
-                    experience_hint=parsed["experience_hint"],
-                    filters=filters,
-                    check_keywords=False,
+                collected = run_parallel_detail_fetch(
+                    matched_seeds,
+                    concurrency=config.scraper.concurrency,
+                    jobs_limit=jobs_limit,
+                    client_factory=_client_factory,
+                    process_item=_process_detail_seed,
+                    on_offer=self._on_offer,
+                    preserve_unfetched_items=False,
+                    log_fn=self._info,
+                    source_label=self.source_name,
+                    stop_event=self._stop_event,
+                    controller=controller,
                 )
-                if not detail_decision.keep:
-                    if "experience" in detail_decision.reason:
-                        self._info(f"[hellowork]   skipped ({detail_decision.reason})")
-                    continue
-                if detail_decision.location:
-                    parsed["location"] = detail_decision.location
-
-                offer = JobOffer(
-                    job_id=parsed["job_id"],
-                    source=self.source_name,
-                    title=parsed["title"],
-                    company=parsed["company"],
-                    location=parsed["location"],
-                    contract_type=parsed["contract_type"],
-                    posted_date=parsed["posted_date"],
-                    url=parsed["url"],
-                    description=desc,
-                    language=lang,
-                    fetched_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
-                    content_hash=compute_content_hash(desc) if desc else "",
-                    status=JobStatus.NEW.value,
-                    easy_apply=parsed["easy_apply"],
-                    years_required=parsed["years_required"],
-                    required_languages=parsed["required_languages"],
-                    language_levels=parsed["language_levels"],
-                )
-                collected.append(offer)
-                if self._on_offer is not None:
-                    self._on_offer(offer)
 
         self._info(f"[hellowork] Total collected: {len(collected)} France entry-level offer(s).")
         return collected

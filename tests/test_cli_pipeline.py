@@ -460,3 +460,166 @@ def test_main_enriches_existing_undescribed_wttj_row(tmp_path: Path, monkeypatch
     assert stored.match_score is not None
     assert stored.status in (JobStatus.SHORTLISTED.value, JobStatus.REJECTED.value)
 
+
+def test_main_parallel_sources_and_thread_safe_streaming(tmp_path: Path, monkeypatch):
+    import threading
+    import time
+    import yaml
+    import main as main_mod
+
+    db_path = tmp_path / "jobs.db"
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "sources": ["hellowork", "jobteaser", "welcometothejungle"],
+                "keywords": ["Product Manager"],
+                "contract_types": ["CDI"],
+                "scraper": {"concurrency": 3, "parallel_sources": True},
+                "storage": {
+                    "db_path": str(db_path),
+                    "excel_path": str(tmp_path / "jobs_tracker.xlsx"),
+                    "csv_path": str(tmp_path / "jobs_tracker.csv"),
+                },
+                "llm": {"provider": "heuristic"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    active_lock = threading.Lock()
+    active = {"cur": 0, "max": 0}
+    seen_configs: list[tuple[int, bool]] = []
+
+    def _make_fake_scraper(src_name: str, count: int):
+        class _FakeScraper:
+            def __init__(self):
+                self._on_offer = None
+
+            def configure_incremental(self, known_described_urls=None, on_offer=None):
+                self._on_offer = on_offer
+
+            def scrape(self, config, **kwargs):
+                with active_lock:
+                    seen_configs.append((config.scraper.concurrency, config.scraper.parallel_sources))
+                    active["cur"] += 1
+                    active["max"] = max(active["max"], active["cur"])
+                try:
+                    out = []
+                    for i in range(count):
+                        time.sleep(0.02)
+                        offer = _make_job(
+                            url=f"https://example.com/{src_name}/jobs/{i}",
+                            job_id=f"{src_name}-{i}",
+                            title=f"Junior PM {src_name} {i}",
+                            company=f"Company {src_name} {i}",
+                        )
+                        offer.source = src_name
+                        out.append(offer)
+                        if self._on_offer is not None:
+                            self._on_offer(offer)
+                    return out
+                finally:
+                    with active_lock:
+                        active["cur"] -= 1
+
+        return _FakeScraper
+
+    monkeypatch.setitem(main_mod.SCRAPERS, "hellowork", _make_fake_scraper("hellowork", 4))
+    monkeypatch.setitem(main_mod.SCRAPERS, "jobteaser", _make_fake_scraper("jobteaser", 4))
+    monkeypatch.setitem(main_mod.SCRAPERS, "welcometothejungle", _make_fake_scraper("welcometothejungle", 4))
+
+    exit_code = main_mod.main(["--config", str(cfg_path), "--catch-only", "--workers", "2"])
+    assert exit_code == 0
+    assert active["max"] >= 2
+    assert all(c == 2 and p is True for c, p in seen_configs)
+    assert len(JobStorage(db_path).get_all_jobs()) == 12
+
+    # --sequential forces concurrency=1 and parallel_sources=False
+    seen_configs.clear()
+    active["cur"] = 0
+    active["max"] = 0
+    assert main_mod.main(["--config", str(cfg_path), "--catch-only", "--sequential"]) == 0
+    assert active["max"] == 1
+    assert all(c == 1 and p is False for c, p in seen_configs)
+
+
+def test_main_graceful_stop_saves_progress_and_skips_scoring(tmp_path: Path, monkeypatch):
+    import signal
+    import sqlite3
+    import yaml
+    import main as main_mod
+
+    db_path = tmp_path / "jobs.db"
+    xlsx_path = tmp_path / "jobs_tracker.xlsx"
+    csv_path = tmp_path / "jobs_tracker.csv"
+    cv_path = tmp_path / "cv.md"
+    cv_path.write_text("Junior Product Manager, SQL, Paris.", encoding="utf-8")
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "sources": ["hellowork"],
+                "keywords": ["Product Manager"],
+                "contract_types": ["CDI"],
+                "cv_path": str(cv_path),
+                "storage": {
+                    "db_path": str(db_path),
+                    "excel_path": str(xlsx_path),
+                    "csv_path": str(csv_path),
+                },
+                "llm": {"provider": "heuristic"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class _StoppingScraper:
+        def __init__(self):
+            self._stop_event = None
+            self._on_offer = None
+
+        def set_stop_event(self, ev):
+            self._stop_event = ev
+
+        def configure_incremental(self, known_described_urls=None, on_offer=None):
+            self._on_offer = on_offer
+
+        def scrape(self, config, **kwargs):
+            collected = []
+            for i in range(5):
+                if self._stop_event is not None and self._stop_event.is_set():
+                    break
+                offer = _make_job(
+                    url=f"https://www.hellowork.com/fr-fr/emplois/900{i}.html",
+                    job_id=f"hw-900{i}",
+                    title=f"Junior Product Manager {i}",
+                    company=f"StopCo {i}",
+                )
+                offer.source = "hellowork"
+                collected.append(offer)
+                if self._on_offer is not None:
+                    self._on_offer(offer)
+                if i == 1 and self._stop_event is not None:
+                    self._stop_event.set()
+            return collected
+
+    prev_sigint = signal.getsignal(signal.SIGINT)
+    monkeypatch.setitem(main_mod.SCRAPERS, "hellowork", _StoppingScraper)
+
+    exit_code = main_mod.main(["--config", str(cfg_path), "--source", "hellowork"])
+    assert exit_code == 0
+    assert signal.getsignal(signal.SIGINT) is prev_sigint
+
+    storage = JobStorage(db_path)
+    jobs = storage.get_all_jobs()
+    assert len(jobs) == 2
+    assert all(j.status == JobStatus.NEW.value and j.match_score is None for j in jobs)
+    assert xlsx_path.exists()
+    assert csv_path.exists()
+
+    with sqlite3.connect(str(db_path)) as conn:
+        notes = conn.execute("SELECT notes FROM runs ORDER BY id DESC LIMIT 1").fetchone()[0]
+    assert "Stopped by user" in notes
+

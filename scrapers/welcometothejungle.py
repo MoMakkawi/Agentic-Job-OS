@@ -22,6 +22,10 @@ from typing import Any, Optional
 
 from scrapling.fetchers import Fetcher, FetcherSession
 
+from core.concurrency import (
+    AdaptiveConcurrencyController,
+    compute_concurrency_plan,
+)
 from core.dedup import canonicalize_url, compute_content_hash, detect_language
 from core.extractor import extract_offer_metadata
 from core.filters import (
@@ -45,6 +49,7 @@ from scrapers.base import (
     html_to_clean_text,
     load_sitemap_entries,
     normalize_iso_date,
+    run_parallel_detail_fetch,
 )
 
 WTTJ_API_BASE_URL = "https://api.welcometothejungle.com/api/v1"
@@ -621,8 +626,11 @@ class WelcomeToTheJungleScraper(BaseScraper):
             max_delay_sec=config.scraper.max_delay_sec,
             headers=DEFAULT_BROWSER_HEADERS,
             reject_empty_202=True,
+            concurrency=config.scraper.concurrency,
+            active_sources=config.scraper.active_sources_count,
             delay_fn=self.polite_delay,
             log_fn=self._info,
+            stop_event=self._stop_event,
         )
 
         offers = filter_sitemap_entries(
@@ -638,6 +646,9 @@ class WelcomeToTheJungleScraper(BaseScraper):
         if partial_error is not None:
             partial_error.partial_offers = offers
             raise partial_error
+
+        if self._is_stopped():
+            return [] if fetch_details else offers
 
         if not fetch_details or not offers:
             return offers
@@ -658,139 +669,139 @@ class WelcomeToTheJungleScraper(BaseScraper):
         if not candidates:
             return []
 
-        collected: list[JobOffer] = []
-        consecutive_errors = 0
+        def _client_factory() -> ScraplingHttpClient:
+            return ScraplingHttpClient(
+                session_factory=FetcherSession,
+                headers=DEFAULT_JSON_HEADERS,
+                timeout_sec=timeout_sec,
+                min_delay_sec=config.scraper.min_delay_sec,
+                max_delay_sec=config.scraper.max_delay_sec,
+                delay_fn=self.polite_delay,
+                log_fn=self._info,
+                source_label="wttj",
+                stop_event=self._stop_event,
+            )
 
-        with ScraplingHttpClient(
-            session_factory=FetcherSession,
-            headers=DEFAULT_JSON_HEADERS,
-            timeout_sec=timeout_sec,
+        def _process_candidate(
+            client: ScraplingHttpClient,
+            idx: int,
+            total: int,
+            seed_offer: JobOffer,
+        ) -> Optional[JobOffer]:
+            api_url = build_wttj_api_url(seed_offer.url)
+            if not api_url:
+                return None
+            self._info(
+                f"[wttj] Fetching detail {idx}/{total}: "
+                f"{seed_offer.company} — {seed_offer.title}"
+            )
+            try:
+                payload = client.get_json(api_url)
+            except RuntimeError as exc:
+                msg = str(exc)
+                if "HTTP 404" in msg or "HTTP 410" in msg:
+                    self._info(f"[wttj]   skipped closed/removed offer ({msg})")
+                    return None
+                raise
+            if not isinstance(payload, dict):
+                raise ValueError("Unexpected non-object JSON payload")
+
+            parsed = parse_wttj_detail_payload(
+                payload,
+                seed_offer.url,
+                seed={
+                    "job_id": seed_offer.job_id,
+                    "title": seed_offer.title,
+                    "company": seed_offer.company,
+                    "location": seed_offer.location,
+                    "contract_type": seed_offer.contract_type,
+                    "posted_date": seed_offer.posted_date,
+                    "language": seed_offer.language,
+                },
+            )
+            if not parsed["is_active"]:
+                self._info(f"[wttj]   skipped inactive/archived offer: {parsed['title']}")
+                return None
+
+            desc = parsed["description"]
+            lang = detect_language(
+                desc or parsed["title"],
+                default=parsed["language"] or seed_offer.language or "fr",
+            )
+            detail_decision = filter_detailed_offer(
+                title=parsed["title"],
+                location=parsed["location"],
+                address_country=str(parsed.get("address_country") or ""),
+                contract_type=parsed["contract_type"],
+                company=parsed["company"],
+                posted_date=parsed["posted_date"],
+                description=desc,
+                language=lang,
+                easy_apply=parsed["easy_apply"],
+                years_required=parsed["years_required"],
+                experience_hint=parsed["experience_hint"],
+                filters=filters,
+                check_keywords=False,
+            )
+            if not detail_decision.keep:
+                if "experience" in detail_decision.reason or "contract" in detail_decision.reason:
+                    self._info(f"[wttj]   skipped ({detail_decision.reason})")
+                return None
+            if detail_decision.location:
+                parsed["location"] = detail_decision.location
+
+            return JobOffer(
+                job_id=parsed["job_id"],
+                source=self.source_name,
+                title=parsed["title"],
+                company=parsed["company"],
+                location=parsed["location"],
+                contract_type=parsed["contract_type"] or infer_contract_from_text(parsed["title"]),
+                posted_date=parsed["posted_date"],
+                url=parsed["url"],
+                description=desc,
+                language=lang,
+                fetched_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+                content_hash=compute_content_hash(desc) if desc else "",
+                status=JobStatus.NEW.value,
+                easy_apply=parsed["easy_apply"],
+                years_required=parsed["years_required"],
+                required_languages=parsed["required_languages"],
+                language_levels=parsed["language_levels"],
+            )
+
+        detail_plan = compute_concurrency_plan(
+            config.scraper.concurrency,
+            source_profile="single_host_api",
             min_delay_sec=config.scraper.min_delay_sec,
             max_delay_sec=config.scraper.max_delay_sec,
-            delay_fn=self.polite_delay,
+            active_sources=config.scraper.active_sources_count,
+            item_count=len(candidates),
+            jobs_limit=jobs_limit,
+        )
+        if detail_plan.mode == "auto":
+            self._info(
+                f"[auto-threads] wttj: start={detail_plan.initial_workers}, "
+                f"max={detail_plan.max_workers} ({detail_plan.reason})"
+            )
+        controller = AdaptiveConcurrencyController(
+            detail_plan,
             log_fn=self._info,
             source_label="wttj",
-        ) as http:
-            for idx, seed_offer in enumerate(candidates, start=1):
-                if jobs_limit and len(collected) >= jobs_limit:
-                    break
+        )
 
-                api_url = build_wttj_api_url(seed_offer.url)
-                if not api_url:
-                    continue
-
-                remaining_offers = candidates[idx - 1 :]
-                self._info(
-                    f"[wttj] Fetching detail {idx}/{len(candidates)}: "
-                    f"{seed_offer.company} — {seed_offer.title}"
-                )
-                try:
-                    payload = http.get_json(
-                        api_url,
-                        partial_offers=collected + remaining_offers,
-                    )
-                    if not isinstance(payload, dict):
-                        raise ValueError("Unexpected non-object JSON payload")
-                    consecutive_errors = 0
-                except HumanInterventionRequiredError:
-                    raise
-                except RuntimeError as exc:
-                    msg = str(exc)
-                    if "HTTP 404" in msg or "HTTP 410" in msg:
-                        self._info(f"[wttj]   skipped closed/removed offer ({msg})")
-                        continue
-                    consecutive_errors += 1
-                    self._info(
-                        f"[wttj] Warning: failed to fetch detail {api_url} ({exc}) "
-                        f"[{consecutive_errors}/5 consecutive errors]."
-                    )
-                    if consecutive_errors >= 5:
-                        self._info(
-                            "[wttj] Stopping detail fetch early due to persistent connection instability "
-                            "(all collected and remaining sitemap offers are preserved)."
-                        )
-                        return collected + remaining_offers
-                    continue
-                except Exception as exc:
-                    consecutive_errors += 1
-                    self._info(
-                        f"[wttj] Warning: failed to fetch detail {api_url} ({exc}) "
-                        f"[{consecutive_errors}/5 consecutive errors]."
-                    )
-                    if consecutive_errors >= 5:
-                        self._info(
-                            "[wttj] Stopping detail fetch early due to persistent connection instability "
-                            "(all collected and remaining sitemap offers are preserved)."
-                        )
-                        return collected + remaining_offers
-                    continue
-
-                parsed = parse_wttj_detail_payload(
-                    payload,
-                    seed_offer.url,
-                    seed={
-                        "job_id": seed_offer.job_id,
-                        "title": seed_offer.title,
-                        "company": seed_offer.company,
-                        "location": seed_offer.location,
-                        "contract_type": seed_offer.contract_type,
-                        "posted_date": seed_offer.posted_date,
-                        "language": seed_offer.language,
-                    },
-                )
-                if not parsed["is_active"]:
-                    self._info(f"[wttj]   skipped inactive/archived offer: {parsed['title']}")
-                    continue
-
-                desc = parsed["description"]
-                lang = detect_language(
-                    desc or parsed["title"],
-                    default=parsed["language"] or seed_offer.language or "fr",
-                )
-                detail_decision = filter_detailed_offer(
-                    title=parsed["title"],
-                    location=parsed["location"],
-                    address_country=str(parsed.get("address_country") or ""),
-                    contract_type=parsed["contract_type"],
-                    company=parsed["company"],
-                    posted_date=parsed["posted_date"],
-                    description=desc,
-                    language=lang,
-                    easy_apply=parsed["easy_apply"],
-                    years_required=parsed["years_required"],
-                    experience_hint=parsed["experience_hint"],
-                    filters=filters,
-                    check_keywords=False,
-                )
-                if not detail_decision.keep:
-                    if "experience" in detail_decision.reason or "contract" in detail_decision.reason:
-                        self._info(f"[wttj]   skipped ({detail_decision.reason})")
-                    continue
-                if detail_decision.location:
-                    parsed["location"] = detail_decision.location
-
-                offer = JobOffer(
-                    job_id=parsed["job_id"],
-                    source=self.source_name,
-                    title=parsed["title"],
-                    company=parsed["company"],
-                    location=parsed["location"],
-                    contract_type=parsed["contract_type"] or infer_contract_from_text(parsed["title"]),
-                    posted_date=parsed["posted_date"],
-                    url=parsed["url"],
-                    description=desc,
-                    language=lang,
-                    fetched_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
-                    content_hash=compute_content_hash(desc) if desc else "",
-                    status=JobStatus.NEW.value,
-                    easy_apply=parsed["easy_apply"],
-                    years_required=parsed["years_required"],
-                    required_languages=parsed["required_languages"],
-                    language_levels=parsed["language_levels"],
-                )
-                collected.append(offer)
-                if self._on_offer is not None:
-                    self._on_offer(offer)
-
+        collected = run_parallel_detail_fetch(
+            candidates,
+            concurrency=config.scraper.concurrency,
+            jobs_limit=jobs_limit,
+            client_factory=_client_factory,
+            process_item=_process_candidate,
+            on_offer=self._on_offer,
+            preserve_unfetched_items=True,
+            log_fn=self._info,
+            source_label="wttj",
+            stop_event=self._stop_event,
+            controller=controller,
+        )
         self._info(f"[wttj] Total collected: {len(collected)} full-description France offer(s).")
         return collected

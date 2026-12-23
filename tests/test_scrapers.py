@@ -567,12 +567,15 @@ def test_hellowork_retries_on_remote_disconnected_with_fresh_session(monkeypatch
     monkeypatch.setattr(hw_mod, "FetcherSession", _FakeSessionCM)
     monkeypatch.setattr(HelloWorkScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
 
+    from core.models import ScraperSettings
+
     cfg = SearchConfig(
         keywords=["PMO"],
         contract_types=["CDI"],
         france_only=True,
         entry_level_only=True,
         hellowork_fetch_details=True,
+        scraper=ScraperSettings(concurrency=1),
     )
     offers = HelloWorkScraper(logger=lambda _: None).scrape(cfg, max_pages=2, max_jobs=0)
     assert len(offers) == 2
@@ -1426,4 +1429,510 @@ def test_wttj_scraper_stops_cleanly_on_blocker(monkeypatch):
     assert len(exc_info.value.partial_offers) == 2
     assert any(o.company == "Co1" and len(o.description) >= 40 for o in exc_info.value.partial_offers)
     assert any("CO2_Def" in o.job_id for o in exc_info.value.partial_offers)
+
+
+def test_load_sitemap_entries_parallel_preserves_order_and_stops_on_blocker():
+    import threading
+    import time
+    from scrapers.base import HumanInterventionRequiredError, load_sitemap_entries
+
+    index_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <sitemap><loc>https://example.com/sitemaps/job_1.xml</loc></sitemap>
+      <sitemap><loc>https://example.com/sitemaps/job_2.xml</loc></sitemap>
+      <sitemap><loc>https://example.com/sitemaps/job_3.xml</loc></sitemap>
+    </sitemapindex>"""
+
+    def _shard_xml(n: int) -> bytes:
+        return (
+            f'<?xml version="1.0" encoding="UTF-8"?>'
+            f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            f'<url><loc>https://example.com/jobs/{n}</loc><lastmod>2026-12-2{n}</lastmod></url>'
+            f'</urlset>'
+        ).encode("utf-8")
+
+    class _Resp:
+        def __init__(self, status: int, body: bytes):
+            self.status = status
+            self.body = body
+            self.html_content = body.decode("utf-8", errors="replace")
+
+    active_lock = threading.Lock()
+    active = {"cur": 0, "max": 0}
+
+    class _FakeFetcher:
+        @staticmethod
+        def get(u, **kwargs):
+            if u.endswith("index.xml"):
+                return _Resp(200, index_xml)
+            with active_lock:
+                active["cur"] += 1
+                active["max"] = max(active["max"], active["cur"])
+            try:
+                time.sleep(0.05)
+                n = int(u.rsplit("_", 1)[1].split(".")[0])
+                return _Resp(200, _shard_xml(n))
+            finally:
+                with active_lock:
+                    active["cur"] -= 1
+
+    entries, err = load_sitemap_entries(
+        "https://example.com/index.xml",
+        fetcher=_FakeFetcher,
+        shard_filter="job_",
+        source_label="test",
+        timeout_sec=10.0,
+        concurrency=3,
+        delay_fn=lambda *a: 0.0,
+        log_fn=lambda _: None,
+    )
+    assert err is None
+    assert [loc for loc, _ in entries] == [
+        "https://example.com/jobs/1",
+        "https://example.com/jobs/2",
+        "https://example.com/jobs/3",
+    ]
+    assert active["max"] >= 2
+
+    class _BlockedFetcher:
+        @staticmethod
+        def get(u, **kwargs):
+            if u.endswith("index.xml"):
+                return _Resp(200, index_xml)
+            if "job_2.xml" in u:
+                return _Resp(429, b"Too Many Requests")
+            return _Resp(200, _shard_xml(1))
+
+    entries2, err2 = load_sitemap_entries(
+        "https://example.com/index.xml",
+        fetcher=_BlockedFetcher,
+        shard_filter="job_",
+        source_label="test",
+        timeout_sec=10.0,
+        concurrency=2,
+        delay_fn=lambda *a: 0.0,
+        log_fn=lambda _: None,
+    )
+    assert isinstance(err2, HumanInterventionRequiredError)
+    assert "429" in err2.reason
+    assert len(entries2) >= 1
+
+
+def test_run_parallel_detail_fetch_concurrency_limit_and_blocker_preservation():
+    import threading
+    import time
+    import pytest
+    from scrapers.base import HumanInterventionRequiredError, run_parallel_detail_fetch
+
+    class _DummyClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    items = [f"item-{i}" for i in range(6)]
+    active_lock = threading.Lock()
+    active = {"cur": 0, "max": 0}
+    emitted: list[str] = []
+
+    def _process(client, idx, total, item):
+        with active_lock:
+            active["cur"] += 1
+            active["max"] = max(active["max"], active["cur"])
+        try:
+            time.sleep(0.04)
+            return _make_job(
+                url=f"https://www.jobteaser.com/fr/job-offers/{item}",
+                job_id=item,
+                title=f"PM {item}",
+            )
+        finally:
+            with active_lock:
+                active["cur"] -= 1
+
+    # Respects concurrency and jobs_limit
+    offers = run_parallel_detail_fetch(
+        items,
+        concurrency=3,
+        jobs_limit=4,
+        client_factory=_DummyClient,
+        process_item=_process,
+        on_offer=lambda o: emitted.append(o.job_id),
+        log_fn=lambda _: None,
+        source_label="test",
+    )
+    assert active["max"] >= 2
+    assert len(offers) == 4
+    assert len(emitted) == 4
+
+    # Preserves collected + unfetched items on HumanInterventionRequiredError
+    def _process_with_block(client, idx, total, item):
+        if item == "item-2":
+            raise HumanInterventionRequiredError(reason="HTTP 429", url=item)
+        time.sleep(0.02)
+        return _make_job(
+            url=f"https://www.jobteaser.com/fr/job-offers/{item}",
+            job_id=item,
+            title=f"PM {item}",
+        )
+
+    with pytest.raises(HumanInterventionRequiredError) as exc_info:
+        run_parallel_detail_fetch(
+            items,
+            concurrency=2,
+            jobs_limit=0,
+            client_factory=_DummyClient,
+            process_item=_process_with_block,
+            preserve_unfetched_items=True,
+            log_fn=lambda _: None,
+            source_label="test",
+        )
+    preserved_ids = {o.job_id if hasattr(o, "job_id") else o for o in exc_info.value.partial_offers}
+    assert preserved_ids == set(items)
+
+
+def test_ats_boards_parallel_fetch_and_429_stop(monkeypatch):
+    import threading
+    import time
+    import pytest
+    import scrapers.ats_boards as ats_mod
+    from core.models import ATSBoardConfig, ScraperSettings
+    from scrapers.ats_boards import ATSBoardsScraper
+    from scrapers.base import HumanInterventionRequiredError
+
+    boards = [
+        ATSBoardConfig(provider="greenhouse", slug=f"co{i}", company=f"Co{i}")
+        for i in range(4)
+    ]
+
+    active_lock = threading.Lock()
+    active = {"cur": 0, "max": 0}
+
+    def _fake_fetch_json(self, url, timeout_sec):
+        with active_lock:
+            active["cur"] += 1
+            active["max"] = max(active["max"], active["cur"])
+        try:
+            time.sleep(0.04)
+            return {
+                "jobs": [
+                    {
+                        "id": 1,
+                        "title": "Junior Product Manager",
+                        "location": {"name": "Paris, France"},
+                        "absolute_url": f"https://boards.greenhouse.io/{url.split('/')[-2]}/jobs/1",
+                        "updated_at": "2026-12-20T10:00:00Z",
+                        "content": "<p>Great junior PM role in Paris with 1-2 years experience.</p>",
+                    }
+                ]
+            }
+        finally:
+            with active_lock:
+                active["cur"] -= 1
+
+    monkeypatch.setattr(ATSBoardsScraper, "_fetch_json", _fake_fetch_json)
+
+    cfg = SearchConfig(
+        ats_boards=boards,
+        keywords=["Product Manager"],
+        contract_types=["CDI", "CDD"],
+        france_only=True,
+        entry_level_only=True,
+        scraper=ScraperSettings(concurrency=4),
+    )
+    streamed = []
+    scraper = ATSBoardsScraper(logger=lambda _: None)
+    scraper.configure_incremental(on_offer=streamed.append)
+    offers = scraper.scrape(cfg)
+    assert len(offers) == 4
+    assert len(streamed) == 4
+    assert active["max"] >= 2
+
+    # 429 on one board raises HumanInterventionRequiredError cleanly
+    def _fake_fetch_429(self, url, timeout_sec):
+        if "/co1/" in url:
+            raise HumanInterventionRequiredError(reason="HTTP 429 rate limit", url=url)
+        return {
+            "jobs": [
+                {
+                    "id": 1,
+                    "title": "Junior Product Manager",
+                    "location": {"name": "Paris, France"},
+                    "absolute_url": f"https://boards.greenhouse.io/{url.split('/')[-2]}/jobs/1",
+                    "updated_at": "2026-12-20T10:00:00Z",
+                    "content": "<p>Great junior PM role in Paris with 1-2 years experience.</p>",
+                }
+            ]
+        }
+
+    monkeypatch.setattr(ATSBoardsScraper, "_fetch_json", _fake_fetch_429)
+    with pytest.raises(HumanInterventionRequiredError) as exc_info:
+        ATSBoardsScraper(logger=lambda _: None).scrape(cfg)
+    assert "429" in exc_info.value.reason
+
+
+def test_hellowork_parallel_stage_a_and_stage_b(monkeypatch):
+    import threading
+    import time
+    import scrapers.hellowork as hw_mod
+    from core.models import ScraperSettings
+
+    class _Resp:
+        def __init__(self, status: int, html_content: str):
+            self.status = status
+            self.html_content = html_content
+            self.body = html_content.encode("utf-8")
+
+    search_templates = {
+        "PMO": """<ul><li data-id-storage-target="item" data-id-storage-item-id="101">
+          <a data-cy="offerTitle" href="/fr-fr/emplois/101.html" title="PMO Junior - Alpha"><h3><span>PMO Junior</span><span>Alpha</span></h3></a>
+          <div data-cy="localisationCard">Paris - 75</div><div data-cy="contractCard">CDI</div>
+        </li></ul>""",
+        "Product+Manager": """<ul><li data-id-storage-target="item" data-id-storage-item-id="102">
+          <a data-cy="offerTitle" href="/fr-fr/emplois/102.html" title="Product Manager - Beta"><h3><span>Product Manager</span><span>Beta</span></h3></a>
+          <div data-cy="localisationCard">Lyon - 69</div><div data-cy="contractCard">CDI</div>
+        </li></ul>""",
+    }
+    det_html = """<html><head><script type="application/ld+json">{
+      "@type":"JobPosting","title":"Junior Role","directApply":true,
+      "hiringOrganization":{"name":"Co"},
+      "jobLocation":{"address":{"addressCountry":"FR","addressLocality":"Paris","postalCode":"75001"}},
+      "description":"<p>Mission junior à Paris en CDI.</p>"
+    }</script></head><body><ul><li>Exp. 0 à 1 an</li></ul></body></html>"""
+
+    active_lock = threading.Lock()
+    active = {"cur": 0, "max": 0}
+
+    class _FakeSessionCM:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            with active_lock:
+                active["cur"] += 1
+                active["max"] = max(active["max"], active["cur"])
+            try:
+                time.sleep(0.04)
+                for key, body in search_templates.items():
+                    if key in url:
+                        return _Resp(200, body)
+                if "102.html" in url:
+                    return _Resp(200, det_html.replace("Junior Role", "Product Manager").replace('"Co"', '"Beta"'))
+                return _Resp(200, det_html.replace("Junior Role", "PMO Junior").replace('"Co"', '"Alpha"'))
+            finally:
+                with active_lock:
+                    active["cur"] -= 1
+
+    monkeypatch.setattr(hw_mod, "FetcherSession", _FakeSessionCM)
+    monkeypatch.setattr(HelloWorkScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
+
+    streamed = []
+    scraper = HelloWorkScraper(logger=lambda _: None)
+    scraper.configure_incremental(on_offer=streamed.append)
+    cfg = SearchConfig(
+        keywords=["PMO", "Product Manager"],
+        contract_types=["CDI"],
+        france_only=True,
+        entry_level_only=True,
+        hellowork_fetch_details=True,
+        scraper=ScraperSettings(concurrency=2),
+    )
+    offers = scraper.scrape(cfg, max_pages=1, max_jobs=0)
+    assert len(offers) == 2
+    assert len(streamed) == 2
+    assert active["max"] >= 2
+
+
+def test_polite_delay_wakes_immediately_on_stop_event():
+    import threading
+    import time
+    from scrapers.base import BaseScraper
+
+    ev = threading.Event()
+    timer = threading.Timer(0.05, ev.set)
+    timer.start()
+    t0 = time.perf_counter()
+    try:
+        BaseScraper.polite_delay(5.0, 5.0, stop_event=ev)
+    finally:
+        timer.cancel()
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.25
+
+
+def test_run_parallel_detail_fetch_stops_gracefully_on_stop_event():
+    import threading
+    from scrapers.base import run_parallel_detail_fetch
+
+    class _DummyClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    items = [f"item-{i}" for i in range(20)]
+    stop_event = threading.Event()
+    fetched_count = 0
+    lock = threading.Lock()
+
+    def _process(client, idx, total, item):
+        nonlocal fetched_count
+        with lock:
+            fetched_count += 1
+            if fetched_count >= 2:
+                stop_event.set()
+        return _make_job(
+            url=f"https://www.jobteaser.com/fr/job-offers/{item}",
+            job_id=item,
+            title=f"PM {item}",
+        )
+
+    offers = run_parallel_detail_fetch(
+        items,
+        concurrency=1,
+        jobs_limit=0,
+        client_factory=_DummyClient,
+        process_item=_process,
+        stop_event=stop_event,
+        log_fn=lambda _: None,
+        source_label="test",
+    )
+    assert len(offers) == 2
+    assert fetched_count == 2
+
+
+def test_scrapers_respect_stop_event(monkeypatch):
+    import json
+    import threading
+    import scrapers.ats_boards as ats_mod
+    import scrapers.hellowork as hw_mod
+    import scrapers.welcometothejungle as wttj_mod
+    from core.models import ATSBoardConfig, ScraperSettings
+    from scrapers.ats_boards import ATSBoardsScraper
+    from scrapers.welcometothejungle import WelcomeToTheJungleScraper
+
+    # 1. HelloWork stops after first detail when stop_event is set
+    hw_search = """<ul>
+      <li data-id-storage-target="item" data-id-storage-item-id="1">
+        <a data-cy="offerTitle" href="/fr-fr/emplois/1.html" title="PMO - Co1"><h3><span>PMO</span><span>Co1</span></h3></a>
+        <div data-cy="localisationCard">Paris - 75</div><div data-cy="contractCard">CDI</div>
+      </li>
+      <li data-id-storage-target="item" data-id-storage-item-id="2">
+        <a data-cy="offerTitle" href="/fr-fr/emplois/2.html" title="PMO - Co2"><h3><span>PMO</span><span>Co2</span></h3></a>
+        <div data-cy="localisationCard">Lyon - 69</div><div data-cy="contractCard">CDI</div>
+      </li>
+    </ul>"""
+    hw_det = """<html><head><script type="application/ld+json">{
+      "@type":"JobPosting","title":"PMO","directApply":true,
+      "hiringOrganization":{"name":"Co1"},
+      "jobLocation":{"address":{"addressCountry":"FR","addressLocality":"Paris","postalCode":"75001"}},
+      "description":"<p>Mission PMO à Paris en CDI.</p>"
+    }</script></head><body><ul><li>Exp. 0 à 1 an</li></ul></body></html>"""
+
+    class _Resp:
+        def __init__(self, status: int, body: bytes, raw_html: str | None = None):
+            self.status = status
+            self.body = body
+            self.html_content = (
+                raw_html if raw_html is not None else body.decode("utf-8", errors="replace")
+            )
+
+    hw_stop = threading.Event()
+    hw_details_fetched = []
+
+    class _HwSession:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            if "recherche.html" in url:
+                return _Resp(200, hw_search.encode("utf-8"))
+            hw_details_fetched.append(url)
+            hw_stop.set()
+            return _Resp(200, hw_det.encode("utf-8"))
+
+    monkeypatch.setattr(hw_mod, "FetcherSession", _HwSession)
+    monkeypatch.setattr(HelloWorkScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
+    hw_scraper = HelloWorkScraper(logger=lambda _: None)
+    hw_scraper.set_stop_event(hw_stop)
+    hw_offers = hw_scraper.scrape(
+        SearchConfig(
+            keywords=["PMO"],
+            contract_types=["CDI"],
+            france_only=True,
+            entry_level_only=True,
+            hellowork_fetch_details=True,
+            scraper=ScraperSettings(concurrency=1),
+        ),
+        max_pages=1,
+    )
+    assert len(hw_offers) == 1
+    assert len(hw_details_fetched) == 1
+
+    # 2. WTTJ returns [] immediately without fetching sitemap when stop_event already set
+    wttj_stop = threading.Event()
+    wttj_stop.set()
+
+    class _FailIfCalledFetcher:
+        @staticmethod
+        def get(*a, **kw):
+            raise AssertionError("Should not fetch when stop_event is already set")
+
+    monkeypatch.setattr(wttj_mod, "Fetcher", _FailIfCalledFetcher)
+    wttj_scraper = WelcomeToTheJungleScraper(logger=lambda _: None)
+    wttj_scraper.set_stop_event(wttj_stop)
+    assert wttj_scraper.scrape(SearchConfig(keywords=["Product Manager"]), max_pages=1) == []
+
+    # 3. ATSBoardsScraper stops after first board when stop_event is set
+    ats_stop = threading.Event()
+    ats_calls = []
+
+    def _fake_ats_json(self, url, timeout_sec):
+        ats_calls.append(url)
+        ats_stop.set()
+        return {
+            "jobs": [
+                {
+                    "id": 1,
+                    "title": "Junior Product Manager",
+                    "location": {"name": "Paris, France"},
+                    "absolute_url": "https://boards.greenhouse.io/co0/jobs/1",
+                    "updated_at": "2026-12-20T10:00:00Z",
+                    "content": "<p>Great junior PM role in Paris with 1-2 years experience.</p>",
+                }
+            ]
+        }
+
+    monkeypatch.setattr(ATSBoardsScraper, "_fetch_json", _fake_ats_json)
+    ats_scraper = ATSBoardsScraper(logger=lambda _: None)
+    ats_scraper.set_stop_event(ats_stop)
+    ats_offers = ats_scraper.scrape(
+        SearchConfig(
+            ats_boards=[
+                ATSBoardConfig(provider="greenhouse", slug="co0", company="Co0"),
+                ATSBoardConfig(provider="greenhouse", slug="co1", company="Co1"),
+            ],
+            keywords=["Product Manager"],
+            contract_types=["CDI"],
+            france_only=True,
+            entry_level_only=True,
+            scraper=ScraperSettings(concurrency=1),
+        )
+    )
+    assert len(ats_offers) == 1
+    assert len(ats_calls) == 1
 

@@ -7,11 +7,18 @@ API keys and zero anti-bot bypassing.
 
 from __future__ import annotations
 
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 from scrapling.fetchers import Fetcher
 
+from core.concurrency import (
+    AdaptiveConcurrencyController,
+    compute_concurrency_plan,
+)
 from core.dedup import canonicalize_url, compute_content_hash, detect_language
 from core.extractor import extract_offer_metadata
 from core.filters import (
@@ -25,6 +32,8 @@ from scrapers.base import (
     BaseScraper,
     DEFAULT_JSON_HEADERS,
     HumanInterventionRequiredError,
+    ScrapingCancelledError,
+    _interruptible_delay,
     html_to_clean_text,
     normalize_iso_date,
 )
@@ -423,6 +432,8 @@ class ATSBoardsScraper(BaseScraper):
     source_name = "ats_boards"
 
     def _fetch_json(self, url: str, timeout_sec: float) -> Any:
+        if self._is_stopped():
+            raise ScrapingCancelledError("Stopped by user")
         r = Fetcher.get(
             url,
             headers=DEFAULT_JSON_HEADERS,
@@ -444,6 +455,7 @@ class ATSBoardsScraper(BaseScraper):
         config: SearchConfig,
         keyword_override: Optional[str],
         timeout_sec: float,
+        stop_event: Optional[threading.Event] = None,
     ) -> list[JobOffer]:
         provider = board.provider.lower()
         slug = board.slug
@@ -467,6 +479,8 @@ class ATSBoardsScraper(BaseScraper):
             offset = 0
             limit = 100
             for _ in range(10):
+                if self._is_stopped() or (stop_event is not None and stop_event.is_set()):
+                    return []
                 list_url = (
                     f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
                     f"?country=fr&limit={limit}&offset={offset}"
@@ -481,22 +495,35 @@ class ATSBoardsScraper(BaseScraper):
                 if not content or offset >= total:
                     break
 
-            offers: list[JobOffer] = []
-            for idx, seed in enumerate(matched_seeds):
-                if idx > 0:
-                    self.polite_delay(0.3, 0.7)
+            if self._known_described_urls:
+                matched_seeds = [
+                    s
+                    for s in matched_seeds
+                    if canonicalize_url(s["url"]) not in self._known_described_urls
+                ]
+
+            if not matched_seeds:
+                return []
+
+            def _fetch_sr_detail(seed: dict[str, str]) -> Optional[JobOffer]:
+                if self._is_stopped() or (stop_event is not None and stop_event.is_set()):
+                    return None
                 detail_url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{seed['id']}"
                 try:
                     detail_data = self._fetch_json(detail_url, timeout_sec)
+                except ScrapingCancelledError:
+                    return None
                 except HumanInterventionRequiredError:
+                    if stop_event is not None:
+                        stop_event.set()
                     raise
                 except Exception:
-                    continue
+                    return None
                 desc = extract_smartrecruiters_description(detail_data)
                 if not desc:
-                    continue
+                    return None
                 apply_url = str(detail_data.get("applyUrl") or seed["url"])
-                offer = _build_offer(
+                return _build_offer(
                     job_id=f"sr-{seed['id']}",
                     provider="smartrecruiters",
                     title=seed["title"],
@@ -508,8 +535,68 @@ class ATSBoardsScraper(BaseScraper):
                     description=desc,
                     config=config,
                 )
-                if offer is not None:
-                    offers.append(offer)
+
+            sr_workers = compute_concurrency_plan(
+                config.scraper.concurrency,
+                source_profile="single_host_api",
+                min_delay_sec=0.3,
+                max_delay_sec=0.7,
+                active_sources=config.scraper.active_sources_count,
+                item_count=len(matched_seeds),
+            ).max_workers
+            offers: list[JobOffer] = []
+            if sr_workers <= 1:
+                for idx, seed in enumerate(matched_seeds):
+                    if self._is_stopped() or (stop_event is not None and stop_event.is_set()):
+                        break
+                    if idx > 0:
+                        _interruptible_delay(self.polite_delay, 0.3, 0.7, self._stop_event)
+                        if self._is_stopped() or (stop_event is not None and stop_event.is_set()):
+                            break
+                    offer = _fetch_sr_detail(seed)
+                    if offer is not None:
+                        offers.append(offer)
+            else:
+                sr_lock = threading.Lock()
+                sr_iter = iter(matched_seeds)
+                sr_blocker: list[HumanInterventionRequiredError] = []
+
+                def _sr_worker() -> None:
+                    reqs = 0
+                    while True:
+                        if self._is_stopped() or (stop_event is not None and stop_event.is_set()):
+                            return
+                        with sr_lock:
+                            if self._is_stopped() or (stop_event is not None and stop_event.is_set()):
+                                return
+                            seed = next(sr_iter, None)
+                        if seed is None:
+                            return
+                        if reqs > 0:
+                            _interruptible_delay(self.polite_delay, 0.3, 0.7, self._stop_event)
+                            if self._is_stopped() or (stop_event is not None and stop_event.is_set()):
+                                return
+                        reqs += 1
+                        try:
+                            offer = _fetch_sr_detail(seed)
+                        except HumanInterventionRequiredError as exc:
+                            with sr_lock:
+                                if not sr_blocker:
+                                    sr_blocker.append(exc)
+                                if stop_event is not None:
+                                    stop_event.set()
+                            return
+                        if offer is not None:
+                            with sr_lock:
+                                offers.append(offer)
+
+                with ThreadPoolExecutor(max_workers=sr_workers) as ex:
+                    futures = [ex.submit(_sr_worker) for _ in range(sr_workers)]
+                    for fut in futures:
+                        fut.result()
+                if sr_blocker:
+                    sr_blocker[0].partial_offers = offers
+                    raise sr_blocker[0]
             return offers
 
         self._info(f"[ats] Unknown provider '{provider}' for {company}, skipping.")
@@ -531,25 +618,130 @@ class ATSBoardsScraper(BaseScraper):
         raw_jobs = config.scraper.max_jobs_per_run if max_jobs is None else max_jobs
         jobs_limit = raw_jobs if (raw_jobs and raw_jobs > 0) else 0
         timeout_sec = max(12.0, config.scraper.timeout_ms / 1000.0)
+        board_plan = compute_concurrency_plan(
+            config.scraper.concurrency,
+            source_profile="multi_host_api",
+            min_delay_sec=0.0,
+            max_delay_sec=0.0,
+            active_sources=config.scraper.active_sources_count,
+            item_count=len(boards),
+            jobs_limit=jobs_limit,
+        )
+        if board_plan.mode == "auto":
+            self._info(
+                f"[auto-threads] ats_boards: start={board_plan.initial_workers}, "
+                f"max={board_plan.max_workers} ({board_plan.reason})"
+            )
+        workers = board_plan.max_workers
 
         collected: list[JobOffer] = []
-        for idx, board in enumerate(boards, start=1):
-            if jobs_limit and len(collected) >= jobs_limit:
-                break
-            try:
-                board_offers = self._fetch_board(board, config, keyword_override, timeout_sec)
-            except HumanInterventionRequiredError as exc:
-                exc.partial_offers = collected
-                raise
-            except Exception as exc:
-                self._info(f"[ats] ({idx}/{len(boards)}) {board.company} ({board.provider}) skipped: {exc}")
-                continue
+        if workers <= 1:
+            for idx, board in enumerate(boards, start=1):
+                if self._is_stopped() or (jobs_limit and len(collected) >= jobs_limit):
+                    break
+                try:
+                    board_offers = self._fetch_board(board, config, keyword_override, timeout_sec)
+                except ScrapingCancelledError:
+                    break
+                except HumanInterventionRequiredError as exc:
+                    exc.partial_offers = collected
+                    raise
+                except Exception as exc:
+                    self._info(f"[ats] ({idx}/{len(boards)}) {board.company} ({board.provider}) skipped: {exc}")
+                    continue
 
-            if board_offers:
-                self._info(
-                    f"[ats] ({idx}/{len(boards)}) {board.company:<16} ({board.provider:<15}) -> {len(board_offers)} match(es) with full description"
-                )
-            collected.extend(board_offers)
+                if board_offers:
+                    self._info(
+                        f"[ats] ({idx}/{len(boards)}) {board.company:<16} ({board.provider:<15}) -> {len(board_offers)} match(es) with full description"
+                    )
+                for offer in board_offers:
+                    if jobs_limit and len(collected) >= jobs_limit:
+                        break
+                    collected.append(offer)
+                    if self._on_offer is not None:
+                        self._on_offer(offer)
+        else:
+            lock = threading.Lock()
+            stop_event = threading.Event()
+            controller = AdaptiveConcurrencyController(
+                board_plan,
+                log_fn=self._info,
+                source_label="ats",
+            )
+            board_iter = iter(enumerate(boards, start=1))
+            blocker_exc: list[HumanInterventionRequiredError] = []
+
+            def _board_worker() -> None:
+                while True:
+                    if self._is_stopped() or stop_event.is_set():
+                        return
+                    if not controller.acquire(stop_event=self._stop_event):
+                        return
+                    with lock:
+                        if (
+                            self._is_stopped()
+                            or stop_event.is_set()
+                            or (jobs_limit and len(collected) >= jobs_limit)
+                        ):
+                            controller.release_cancelled()
+                            return
+                        nxt = next(board_iter, None)
+                    if nxt is None:
+                        controller.release_cancelled()
+                        return
+                    idx, board = nxt
+                    t0 = time.perf_counter()
+                    try:
+                        board_offers = self._fetch_board(
+                            board,
+                            config,
+                            keyword_override,
+                            timeout_sec,
+                            stop_event=stop_event,
+                        )
+                    except ScrapingCancelledError:
+                        controller.release_cancelled()
+                        return
+                    except HumanInterventionRequiredError as exc:
+                        controller.release_cancelled()
+                        with lock:
+                            if not blocker_exc:
+                                blocker_exc.append(exc)
+                            stop_event.set()
+                        return
+                    except Exception as exc:
+                        controller.release(time.perf_counter() - t0, success=False)
+                        self._info(
+                            f"[ats] ({idx}/{len(boards)}) {board.company} ({board.provider}) skipped: {exc}"
+                        )
+                        continue
+
+                    controller.release(time.perf_counter() - t0, success=True)
+                    if board_offers:
+                        self._info(
+                            f"[ats] ({idx}/{len(boards)}) {board.company:<16} ({board.provider:<15}) -> {len(board_offers)} match(es) with full description"
+                        )
+                    emitted: list[JobOffer] = []
+                    with lock:
+                        for offer in board_offers:
+                            if jobs_limit and len(collected) >= jobs_limit:
+                                stop_event.set()
+                                break
+                            collected.append(offer)
+                            emitted.append(offer)
+                        if jobs_limit and len(collected) >= jobs_limit:
+                            stop_event.set()
+                    if self._on_offer is not None:
+                        for offer in emitted:
+                            self._on_offer(offer)
+
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futures = [ex.submit(_board_worker) for _ in range(workers)]
+                for fut in futures:
+                    fut.result()
+            if blocker_exc:
+                blocker_exc[0].partial_offers = collected
+                raise blocker_exc[0]
 
         if jobs_limit and len(collected) > jobs_limit:
             collected = collected[:jobs_limit]

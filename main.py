@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import os
+import signal
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
 
+from core.concurrency import parse_concurrency_setting
 from core.dedup import (
     DedupIndex,
     canonicalize_url,
@@ -27,7 +32,7 @@ from core.matcher import (
 from core.models import JobOffer, JobStatus, RunStats, SearchConfig, load_config
 from core.storage import JobStorage
 from scrapers.ats_boards import ATSBoardsScraper
-from scrapers.base import HumanInterventionRequiredError
+from scrapers.base import HumanInterventionRequiredError, ScrapingCancelledError
 from scrapers.hellowork import HelloWorkScraper
 from scrapers.jobteaser import JobTeaserScraper
 from scrapers.welcometothejungle import WelcomeToTheJungleScraper
@@ -141,6 +146,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Generate tailored motivation letters for all SHORTLISTED jobs in jobs.db.",
     )
+    parser.add_argument(
+        "--workers",
+        "--concurrency",
+        dest="workers",
+        type=str,
+        default=None,
+        help="Per-source worker threads: 'auto' (adaptive) or a positive integer (overrides scraper.concurrency in config.yaml).",
+    )
+    parser.add_argument(
+        "--sequential",
+        action="store_true",
+        help="Disable parallelism and run sources and requests strictly sequentially (1 worker).",
+    )
     return parser.parse_args(argv)
 
 
@@ -199,6 +217,26 @@ def _print_dry_run_preview(deduped: list) -> None:
             f"    content_hash:       {job.content_hash[:16]}{'...' if job.content_hash else ''}\n"
             f"    description:        {desc_len} chars | {desc_preview}{'...' if desc_len > 140 else ''}"
         )
+
+
+def _is_windows_tty() -> bool:
+    return os.name == "nt" and sys.stdin is not None and sys.stdin.isatty()
+
+
+def _poll_stop_keypress() -> bool:
+    """Non-blocking check for 'q'/'Q' on interactive Windows terminals."""
+    if not _is_windows_tty():
+        return False
+    try:
+        import msvcrt
+
+        while msvcrt.kbhit():
+            ch = msvcrt.getwch()
+            if ch in ("q", "Q"):
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def _record_dedup_stat(stats: RunStats, layer: Optional[str]) -> None:
@@ -457,16 +495,34 @@ def main(argv: list[str] | None = None) -> int:
     elif args.listing_only:
         listing_only = True
 
+    if args.sequential:
+        config.scraper.parallel_sources = False
+        config.scraper.concurrency = 1
+    elif args.workers is not None:
+        try:
+            config.scraper.concurrency = parse_concurrency_setting(args.workers)
+        except ValueError as exc:
+            print(f"[error] {exc}")
+            return 2
+
     active_sources = (
         [s for s in config.sources if s in SCRAPERS]
         if args.source == "all"
         else [args.source]
+    )
+    config.scraper.active_sources_count = (
+        len(active_sources)
+        if (len(active_sources) > 1 and config.scraper.parallel_sources)
+        else 1
     )
     source_label = ",".join(active_sources) if active_sources else "none"
 
     scraped_offers: list[JobOffer] = []
     stopped_reasons: list[str] = []
     streamed_urls: set[str] = set()
+    persist_lock = threading.Lock()
+    stop_event = threading.Event()
+    stop_msg_lock = threading.Lock()
     dedup_index = DedupIndex(existing_jobs)
     known_described_urls = {
         canonicalize_url(j.url)
@@ -479,68 +535,159 @@ def main(argv: list[str] | None = None) -> int:
         if len((j.description or "").strip()) < 40
     }
 
+    def _request_stop(trigger: str) -> None:
+        with stop_msg_lock:
+            if stop_event.is_set():
+                return
+            stop_event.set()
+        print(
+            f"\n[!] Stop requested ({trigger}) — finishing in-flight request(s) and saving progress... "
+            "(Press Ctrl+C again to force quit.)"
+        )
+
     def _on_streamed_offer(job: JobOffer) -> None:
         if args.dry_run or storage is None:
             return
-        _persist_or_enrich_offer(
-            job,
-            storage=storage,
-            dedup_index=dedup_index,
-            existing_undescribed_by_url=existing_undescribed_by_url,
-            known_described_urls=known_described_urls,
-            fuzzy_threshold=config.dedup.fuzzy_threshold,
-            stats=stats,
-        )
-        streamed_urls.add(job.url)
-        if len(streamed_urls) % 25 == 0:
-            storage.export_tracker(
-                excel_path=config.storage.excel_path,
-                csv_path=config.storage.csv_path,
+        with persist_lock:
+            _persist_or_enrich_offer(
+                job,
+                storage=storage,
+                dedup_index=dedup_index,
+                existing_undescribed_by_url=existing_undescribed_by_url,
+                known_described_urls=known_described_urls,
+                fuzzy_threshold=config.dedup.fuzzy_threshold,
+                stats=stats,
             )
+            streamed_urls.add(job.url)
+            if len(streamed_urls) % 25 == 0:
+                storage.export_tracker(
+                    excel_path=config.storage.excel_path,
+                    csv_path=config.storage.csv_path,
+                )
+                print(
+                    f"[checkpoint] Saved {len(streamed_urls)} streamed offer(s) "
+                    f"(new={stats.new}, dups={stats.total_duplicates}) to DB & Excel/CSV."
+                )
+
+    def _run_one_source(src: str) -> tuple[list[JobOffer], Optional[str]]:
+        if stop_event.is_set():
+            return [], None
+        scraper = SCRAPERS[src]()
+        if hasattr(scraper, "set_stop_event"):
+            scraper.set_stop_event(stop_event)
+        if not args.dry_run and storage is not None and hasattr(scraper, "configure_incremental"):
+            with persist_lock:
+                known_snapshot = set(known_described_urls)
+            scraper.configure_incremental(
+                known_described_urls=known_snapshot,
+                on_offer=_on_streamed_offer,
+            )
+        try:
+            offers = scraper.scrape(
+                config=config,
+                max_pages=args.max_pages,
+                max_jobs=args.max_jobs,
+                keyword_override=args.keyword,
+                listing_only=listing_only,
+            )
+            return list(offers), None
+        except ScrapingCancelledError:
+            return [], None
+        except HumanInterventionRequiredError as exc:
+            partial = list(exc.partial_offers)
+            kept = len(partial)
+            stop_msg = f"[{src}] Human intervention required: {exc.reason} ({exc.url})"
             print(
-                f"[checkpoint] Saved {len(streamed_urls)} streamed offer(s) "
-                f"(new={stats.new}, dups={stats.total_duplicates}) to DB & Excel/CSV."
+                f"\n[!] SCRAPING PAUSED ({src}) — HUMAN INTERVENTION REQUIRED\n"
+                f"    Reason: {exc.reason}\n"
+                f"    URL:    {exc.url}\n"
+                f"    Kept {kept} offer(s) collected before the pause.\n"
             )
+            return partial, stop_msg
 
     # Stage 1: Scraping (powered by Scrapling)
     if not args.skip_scrape:
-        try:
-            for src in active_sources:
-                scraper = SCRAPERS[src]()
-                if not args.dry_run and storage is not None and hasattr(scraper, "configure_incremental"):
-                    scraper.configure_incremental(
-                        known_described_urls=known_described_urls,
-                        on_offer=_on_streamed_offer,
-                    )
-                try:
-                    scraped_offers.extend(
-                        scraper.scrape(
-                            config=config,
-                            max_pages=args.max_pages,
-                            max_jobs=args.max_jobs,
-                            keyword_override=args.keyword,
-                            listing_only=listing_only,
-                        )
-                    )
-                except HumanInterventionRequiredError as exc:
-                    kept = len(exc.partial_offers)
-                    if kept:
-                        scraped_offers.extend(exc.partial_offers)
-                    stopped_reasons.append(f"[{src}] Human intervention required: {exc.reason} ({exc.url})")
-                    print(
-                        f"\n[!] SCRAPING PAUSED ({src}) — HUMAN INTERVENTION REQUIRED\n"
-                        f"    Reason: {exc.reason}\n"
-                        f"    URL:    {exc.url}\n"
-                        f"    Kept {kept} offer(s) collected before the pause.\n"
-                    )
+        prev_handlers: dict[int, object] = {}
+        on_main_thread = threading.current_thread() is threading.main_thread()
+        if on_main_thread:
+            def _handle_stop_signal(signum: int, frame: object) -> None:
+                if not stop_event.is_set():
+                    _request_stop("Ctrl+C")
+                else:
+                    print("\n[!] Force quit requested.")
+                    raise KeyboardInterrupt()
+
+            for sig_name in ("SIGINT", "SIGTERM"):
+                sig = getattr(signal, sig_name, None)
+                if sig is None:
                     continue
+                try:
+                    prev_handlers[sig] = signal.getsignal(sig)
+                    signal.signal(sig, _handle_stop_signal)
+                except (ValueError, OSError):
+                    pass
+
+        if _is_windows_tty():
+            print("[info] Press 'q' or Ctrl+C anytime to stop scraping gracefully and save progress.")
+        else:
+            print("[info] Press Ctrl+C anytime to stop scraping gracefully and save progress.")
+
+        if len(active_sources) > 1 and config.scraper.parallel_sources:
+            pool_workers = len(active_sources)
+            worker_label = (
+                "auto-adaptive workers/source"
+                if config.scraper.concurrency == "auto"
+                else f"up to {config.scraper.concurrency} worker(s)/source"
+            )
+            print(
+                f"[parallel] Running {len(active_sources)} source(s) concurrently "
+                f"({source_label}) with {worker_label}..."
+            )
+        else:
+            pool_workers = 1
+
+        ex = ThreadPoolExecutor(max_workers=pool_workers)
+        futures = {src: ex.submit(_run_one_source, src) for src in active_sources}
+        forced_quit = False
+        try:
+            pending = set(futures.values())
+            while pending:
+                _, pending = wait(pending, timeout=0.2)
+                if pending and not stop_event.is_set() and _poll_stop_keypress():
+                    _request_stop("key 'q'")
+            ex.shutdown(wait=True)
         except KeyboardInterrupt:
+            forced_quit = True
+            stop_event.set()
+            for fut in futures.values():
+                fut.cancel()
+            ex.shutdown(wait=False, cancel_futures=True)
             stopped_reasons.append("Interrupted by user (partial progress saved)")
             print("\n[!] Interrupted by user — saving collected progress and exporting spreadsheets...")
+        finally:
+            if on_main_thread:
+                for sig, prev in prev_handlers.items():
+                    try:
+                        signal.signal(sig, prev)  # type: ignore[arg-type]
+                    except (ValueError, OSError):
+                        pass
+
+        for src in active_sources:
+            fut = futures[src]
+            if not fut.done() or fut.cancelled():
+                continue
+            offers, stop_msg = fut.result()
+            if offers:
+                scraped_offers.extend(offers)
+            if stop_msg:
+                stopped_reasons.append(stop_msg)
+
+        if stop_event.is_set() and not forced_quit:
+            stopped_reasons.append("Stopped by user (partial progress saved)")
 
         if stopped_reasons:
             stats.stopped_reason = " | ".join(stopped_reasons)
-        if not scraped_offers and not streamed_urls and stopped_reasons and not (
+        if not stop_event.is_set() and not scraped_offers and not streamed_urls and stopped_reasons and not (
             args.generate_letters or args.remove_duplicates or args.prune_non_matching
         ):
             if not args.dry_run and storage is not None:
@@ -581,13 +728,16 @@ def main(argv: list[str] | None = None) -> int:
             stats=stats,
         )
 
-    _run_maintenance(args, config, storage)
-    if not args.skip_score:
-        _run_scoring(config, storage, stats)
+    if stop_event.is_set():
+        print("[stop] Stopped by user — saved collected offers to DB & Excel/CSV (skipped scoring/letters).")
     else:
-        print("[score] Skipped Stage 2 CV scoring (--catch-only / --skip-score).")
-    if args.generate_letters:
-        _run_letter_generation(config, storage, stats)
+        _run_maintenance(args, config, storage)
+        if not args.skip_score:
+            _run_scoring(config, storage, stats)
+        else:
+            print("[score] Skipped Stage 2 CV scoring (--catch-only / --skip-score).")
+        if args.generate_letters:
+            _run_letter_generation(config, storage, stats)
 
     storage.log_run(stats, source=source_label)
     xlsx_path, csv_path = storage.export_tracker(

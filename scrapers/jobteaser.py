@@ -16,6 +16,10 @@ from typing import Any, Optional
 from scrapling.fetchers import Fetcher, FetcherSession
 from scrapling.parser import Selector
 
+from core.concurrency import (
+    AdaptiveConcurrencyController,
+    compute_concurrency_plan,
+)
 from core.dedup import canonicalize_url, compute_content_hash, detect_language
 from core.extractor import extract_offer_metadata
 from core.filters import (
@@ -40,6 +44,7 @@ from scrapers.base import (
     load_sitemap_entries,
     node_text,
     normalize_iso_date,
+    run_parallel_detail_fetch,
 )
 
 _JT_SITEMAP_URL_RE = re.compile(
@@ -422,8 +427,11 @@ class JobTeaserScraper(BaseScraper):
             min_delay_sec=config.scraper.min_delay_sec,
             max_delay_sec=config.scraper.max_delay_sec,
             headers=DEFAULT_BROWSER_HEADERS,
+            concurrency=config.scraper.concurrency,
+            active_sources=config.scraper.active_sources_count,
             delay_fn=self.polite_delay,
             log_fn=self._info,
+            stop_event=self._stop_event,
         )
         offers = filter_jobteaser_sitemap_entries(
             raw_entries,
@@ -438,6 +446,9 @@ class JobTeaserScraper(BaseScraper):
         if partial_error is not None:
             partial_error.partial_offers = offers
             raise partial_error
+
+        if self._is_stopped():
+            return [] if fetch_details else offers
 
         if not fetch_details or not offers:
             return offers
@@ -458,105 +469,112 @@ class JobTeaserScraper(BaseScraper):
         if not candidates:
             return []
 
-        collected: list[JobOffer] = []
-        consecutive_errors = 0
+        def _client_factory() -> ScraplingHttpClient:
+            return ScraplingHttpClient(
+                session_factory=FetcherSession,
+                headers=DEFAULT_BROWSER_HEADERS,
+                timeout_sec=timeout_sec,
+                min_delay_sec=config.scraper.min_delay_sec,
+                max_delay_sec=config.scraper.max_delay_sec,
+                delay_fn=self.polite_delay,
+                log_fn=self._info,
+                source_label=self.source_name,
+                stop_event=self._stop_event,
+            )
 
-        with ScraplingHttpClient(
-            session_factory=FetcherSession,
-            headers=DEFAULT_BROWSER_HEADERS,
-            timeout_sec=timeout_sec,
+        def _process_candidate(
+            client: ScraplingHttpClient,
+            idx: int,
+            total: int,
+            seed_offer: JobOffer,
+        ) -> Optional[JobOffer]:
+            self._info(f"[jobteaser] Fetching detail {idx}/{total}: {seed_offer.title}")
+            det_html = client.get(seed_offer.url)
+            parsed = parse_jobteaser_detail_page(
+                det_html,
+                seed_offer.url,
+                seed={
+                    "job_id": seed_offer.job_id,
+                    "title": seed_offer.title,
+                    "company": seed_offer.company,
+                    "location": seed_offer.location,
+                    "contract_type": seed_offer.contract_type,
+                    "posted_date": seed_offer.posted_date,
+                },
+            )
+            desc = parsed["description"]
+            lang = detect_language(desc or parsed["title"], default=seed_offer.language or "fr")
+            detail_decision = filter_detailed_offer(
+                title=parsed["title"],
+                location=parsed["location"],
+                address_country=str(parsed.get("address_country") or ""),
+                contract_type=parsed["contract_type"],
+                company=parsed["company"],
+                posted_date=parsed["posted_date"],
+                description=desc,
+                language=lang,
+                easy_apply=parsed["easy_apply"],
+                years_required=parsed["years_required"],
+                filters=filters,
+                check_keywords=False,
+            )
+            if not detail_decision.keep:
+                if "experience" in detail_decision.reason:
+                    self._info(f"[jobteaser]   skipped ({detail_decision.reason})")
+                return None
+            if detail_decision.location:
+                parsed["location"] = detail_decision.location
+
+            return JobOffer(
+                job_id=parsed["job_id"],
+                source=self.source_name,
+                title=parsed["title"],
+                company=parsed["company"],
+                location=parsed["location"],
+                contract_type=parsed["contract_type"] or infer_contract_from_text(parsed["title"]),
+                posted_date=parsed["posted_date"],
+                url=parsed["url"],
+                description=desc,
+                language=lang,
+                fetched_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+                content_hash=compute_content_hash(desc) if desc else "",
+                status=JobStatus.NEW.value,
+                easy_apply=parsed["easy_apply"],
+                years_required=parsed["years_required"],
+                required_languages=parsed["required_languages"],
+                language_levels=parsed["language_levels"],
+            )
+
+        detail_plan = compute_concurrency_plan(
+            config.scraper.concurrency,
+            source_profile="single_host_html",
             min_delay_sec=config.scraper.min_delay_sec,
             max_delay_sec=config.scraper.max_delay_sec,
-            delay_fn=self.polite_delay,
+            active_sources=config.scraper.active_sources_count,
+            item_count=len(candidates),
+            jobs_limit=jobs_limit,
+        )
+        if detail_plan.mode == "auto":
+            self._info(
+                f"[auto-threads] jobteaser: start={detail_plan.initial_workers}, "
+                f"max={detail_plan.max_workers} ({detail_plan.reason})"
+            )
+        controller = AdaptiveConcurrencyController(
+            detail_plan,
             log_fn=self._info,
             source_label=self.source_name,
-        ) as http:
-            for idx, seed_offer in enumerate(candidates, start=1):
-                if jobs_limit and len(collected) >= jobs_limit:
-                    break
+        )
 
-                remaining_offers = candidates[idx - 1 :]
-                self._info(
-                    f"[jobteaser] Fetching detail {idx}/{len(candidates)}: {seed_offer.title}"
-                )
-                try:
-                    det_html = http.get(
-                        seed_offer.url,
-                        partial_offers=collected + remaining_offers,
-                    )
-                    consecutive_errors = 0
-                except HumanInterventionRequiredError:
-                    raise
-                except Exception as exc:
-                    consecutive_errors += 1
-                    self._info(
-                        f"[jobteaser] Warning: failed to fetch detail {seed_offer.url} ({exc}) "
-                        f"[{consecutive_errors}/5 consecutive errors]."
-                    )
-                    if consecutive_errors >= 5:
-                        self._info(
-                            "[jobteaser] Stopping detail fetch early due to persistent connection instability "
-                            "(all collected and remaining sitemap offers are preserved)."
-                        )
-                        return collected + remaining_offers
-                    continue
-
-                parsed = parse_jobteaser_detail_page(
-                    det_html,
-                    seed_offer.url,
-                    seed={
-                        "job_id": seed_offer.job_id,
-                        "title": seed_offer.title,
-                        "company": seed_offer.company,
-                        "location": seed_offer.location,
-                        "contract_type": seed_offer.contract_type,
-                        "posted_date": seed_offer.posted_date,
-                    },
-                )
-                desc = parsed["description"]
-                lang = detect_language(desc or parsed["title"], default=seed_offer.language or "fr")
-                detail_decision = filter_detailed_offer(
-                    title=parsed["title"],
-                    location=parsed["location"],
-                    address_country=str(parsed.get("address_country") or ""),
-                    contract_type=parsed["contract_type"],
-                    company=parsed["company"],
-                    posted_date=parsed["posted_date"],
-                    description=desc,
-                    language=lang,
-                    easy_apply=parsed["easy_apply"],
-                    years_required=parsed["years_required"],
-                    filters=filters,
-                    check_keywords=False,
-                )
-                if not detail_decision.keep:
-                    if "experience" in detail_decision.reason:
-                        self._info(f"[jobteaser]   skipped ({detail_decision.reason})")
-                    continue
-                if detail_decision.location:
-                    parsed["location"] = detail_decision.location
-
-                offer = JobOffer(
-                    job_id=parsed["job_id"],
-                    source=self.source_name,
-                    title=parsed["title"],
-                    company=parsed["company"],
-                    location=parsed["location"],
-                    contract_type=parsed["contract_type"] or infer_contract_from_text(parsed["title"]),
-                    posted_date=parsed["posted_date"],
-                    url=parsed["url"],
-                    description=desc,
-                    language=lang,
-                    fetched_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
-                    content_hash=compute_content_hash(desc) if desc else "",
-                    status=JobStatus.NEW.value,
-                    easy_apply=parsed["easy_apply"],
-                    years_required=parsed["years_required"],
-                    required_languages=parsed["required_languages"],
-                    language_levels=parsed["language_levels"],
-                )
-                collected.append(offer)
-                if self._on_offer is not None:
-                    self._on_offer(offer)
-
-        return collected
+        return run_parallel_detail_fetch(
+            candidates,
+            concurrency=config.scraper.concurrency,
+            jobs_limit=jobs_limit,
+            client_factory=_client_factory,
+            process_item=_process_candidate,
+            on_offer=self._on_offer,
+            preserve_unfetched_items=True,
+            log_fn=self._info,
+            source_label=self.source_name,
+            stop_event=self._stop_event,
+            controller=controller,
+        )

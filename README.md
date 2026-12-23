@@ -12,7 +12,7 @@ A local, **human-in-the-loop** job search pipeline for **entry-level CDI/CDD rol
 
 ## Key Features
 
-- **Multi-source ingestion** — Un-gated job boards (HelloWork, JobTeaser, Welcome to the Jungle sitemaps) plus 25 public company ATS JSON APIs (Ashby, Greenhouse, Lever, SmartRecruiters).
+- **Multi-source ingestion with bounded parallelism** — Un-gated job boards (HelloWork, JobTeaser, Welcome to the Jungle sitemaps + JSON API) plus 25 public company ATS JSON APIs (Ashby, Greenhouse, Lever, SmartRecruiters), running across threads with per-worker `FetcherSession` reuse and polite delays.
 - **Single shared filter file (`filters.yaml`)** — Edit keywords, contract types, France-only rules, required locations, experience caps, company lists, languages, recency, and easy-apply filters in one place for every scraper and DB pruning command.
 - **O(1)-indexed 3-layer deduplication (`DedupIndex`)** — Canonical URL match, composite key (`company + title + city`), and ≥85% same-company fuzzy description similarity, with full `duplicate_of` audit lineage.
 - **Deterministic metadata extraction** — Extracts `easy_apply`, `years_required`, `required_languages`, `language_levels`, `language` (`fr`/`en`), and `content_hash` without needing an LLM.
@@ -174,6 +174,10 @@ python main.py --reset-db --catch-only
 | `--prune-non-matching` | Remove existing `NEW` rows in `jobs.db` that violate the shared filters in `filters.yaml`. |
 | `--backfill-extract` | Extract `easy_apply`, `years_required`, `required_languages`, and `language_levels` for described DB rows missing them. |
 | `--generate-letters` | Generate tailored motivation letters for all `SHORTLISTED` jobs in `jobs.db`. |
+| `--workers N`, `--concurrency N` | Per-source worker threads: `auto` (default, multi-factor + AIMD adaptive) or a positive integer (overrides `scraper.concurrency` in `config.yaml`). |
+| `--sequential` | Disable parallelism and run sources and requests strictly sequentially (`1` worker). |
+
+> **Stopping a run anytime:** While scraping, press **`Ctrl+C`** (or **`q`** in an interactive Windows terminal) once to stop gracefully — all worker threads wake up immediately, finish only any in-flight request, save every offer collected so far to `jobs.db`, `jobs_tracker.xlsx`, and `jobs_tracker.csv`, and skip scoring/letter drafting. Press **`Ctrl+C`** a second time to force quit immediately.
 
 ---
 
