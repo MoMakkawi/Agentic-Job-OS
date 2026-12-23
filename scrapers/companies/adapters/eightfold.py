@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Iterator, Optional
 from urllib.parse import quote, urlencode
 
+from core.concurrency import compute_concurrency_plan
 from core.dedup import canonicalize_url
 from core.models import SearchConfig
-from scrapers.base import ScraplingHttpClient, html_to_clean_text, normalize_iso_date
+from scrapers.base import (
+    HumanInterventionRequiredError,
+    ScraplingHttpClient,
+    ScrapingCancelledError,
+    html_to_clean_text,
+    normalize_iso_date,
+)
 from scrapers.companies.base import BaseCompanyScraper
 from scrapers.companies.models import CompanyMeta, RawJobDetail, RawListing
 
@@ -127,6 +135,129 @@ class EightfoldCompanyScraper(BaseCompanyScraper):
 
         start = 0
         page = 0
+        list_url = build_eightfold_list_url(
+            self.meta.base_url,
+            self.meta.domain,
+            start=start,
+            num=self.page_size,
+            location=loc_query,
+        )
+        payload = client.get_json(list_url)
+        if not isinstance(payload, dict):
+            return
+        positions = payload.get("positions")
+        if not isinstance(positions, list) or not positions:
+            return
+
+        try:
+            total_count = int(payload.get("count") or 0)
+        except (TypeError, ValueError):
+            total_count = 0
+
+        page += 1
+        actual_step = len(positions)
+        start += actual_step
+        log(
+            f"[{label}] Page {page}: fetched {actual_step} listing(s) "
+            f"({start}/{total_count or '?'})."
+        )
+
+        for pos in positions:
+            if stop_event is not None and stop_event.is_set():
+                return
+            listing = parse_eightfold_listing(pos, self.meta)
+            if listing is not None:
+                yield listing
+
+        if total_count > 0 and start >= total_count:
+            return
+        if max_pages > 0 and page >= max_pages:
+            return
+
+        # Parallel fan-out for remaining pages when total_count is known and >= 2 pages remain.
+        if total_count > start and config.scraper.concurrency != 1:
+            offsets: list[int] = []
+            off = start
+            while off < total_count:
+                if max_pages > 0 and (page + len(offsets)) >= max_pages:
+                    break
+                offsets.append(off)
+                off += actual_step
+
+            if len(offsets) >= 2:
+                page_workers = compute_concurrency_plan(
+                    config.scraper.concurrency,
+                    source_profile="single_host_api",
+                    min_delay_sec=config.scraper.min_delay_sec,
+                    max_delay_sec=config.scraper.max_delay_sec,
+                    active_sources=config.scraper.active_sources_count,
+                    item_count=len(offsets),
+                ).max_workers
+                if page_workers > 1:
+                    lock = threading.Lock()
+                    local_stop = threading.Event()
+                    idx_iter = iter(enumerate(offsets, start=page + 1))
+                    page_results: dict[int, list[dict[str, Any]]] = {}
+                    blocker: list[HumanInterventionRequiredError] = []
+
+                    def _page_worker() -> None:
+                        with self._create_http_client(
+                            config, log_fn=log, stop_event=stop_event
+                        ) as worker_client:
+                            while True:
+                                if local_stop.is_set() or (stop_event is not None and stop_event.is_set()):
+                                    return
+                                with lock:
+                                    nxt = next(idx_iter, None)
+                                if nxt is None:
+                                    return
+                                p_num, p_start = nxt
+                                p_url = build_eightfold_list_url(
+                                    self.meta.base_url,
+                                    self.meta.domain,
+                                    start=p_start,
+                                    num=self.page_size,
+                                    location=loc_query,
+                                )
+                                try:
+                                    p_payload = worker_client.get_json(p_url)
+                                except ScrapingCancelledError:
+                                    return
+                                except HumanInterventionRequiredError as exc:
+                                    with lock:
+                                        if not blocker:
+                                            blocker.append(exc)
+                                        local_stop.set()
+                                    return
+                                p_positions = (
+                                    p_payload.get("positions")
+                                    if isinstance(p_payload, dict)
+                                    else None
+                                )
+                                if isinstance(p_positions, list) and p_positions:
+                                    with lock:
+                                        page_results[p_num] = p_positions
+                                    log(
+                                        f"[{label}] Page {p_num}: fetched {len(p_positions)} listing(s) "
+                                        f"({min(p_start + len(p_positions), total_count)}/{total_count})."
+                                    )
+
+                    with ThreadPoolExecutor(max_workers=page_workers) as ex:
+                        futs = [ex.submit(_page_worker) for _ in range(page_workers)]
+                        for fut in futs:
+                            fut.result()
+
+                    for p_num in sorted(page_results):
+                        for pos in page_results[p_num]:
+                            if stop_event is not None and stop_event.is_set():
+                                return
+                            listing = parse_eightfold_listing(pos, self.meta)
+                            if listing is not None:
+                                yield listing
+                    if blocker:
+                        raise blocker[0]
+                    return
+
         while True:
             if stop_event is not None and stop_event.is_set():
                 return

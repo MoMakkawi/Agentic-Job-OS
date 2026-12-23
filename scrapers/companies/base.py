@@ -6,7 +6,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Callable, ClassVar, Iterator, Optional
+from typing import Any, Callable, ClassVar, Iterator, Optional
 from urllib.parse import urlparse
 
 from scrapling.fetchers import FetcherSession
@@ -87,6 +87,8 @@ class BaseCompanyScraper(ABC):
             log_fn=log_fn,
             source_label=f"company:{self.meta.slug}",
             stop_event=stop_event,
+            rate_limiter=config.scraper.rate_limiter,
+            rate_limit_profile=self.meta.detail_profile,
         )
 
     # ------------------------------------------------------------------
@@ -171,6 +173,7 @@ class BaseCompanyScraper(ABC):
         config: SearchConfig,
         *,
         enforce_detail_filters: bool = True,
+        filters: Optional[Any] = None,
     ) -> Optional[JobOffer]:
         clean_url = canonicalize_url(listing.url)
         if not clean_url:
@@ -204,6 +207,7 @@ class BaseCompanyScraper(ABC):
         easy_apply = self.detect_easy_apply(listing, detail, extracted["easy_apply"])
 
         if enforce_detail_filters:
+            active_filters = filters if filters is not None else filters_from_config(config)
             decision = filter_detailed_offer(
                 title=listing.title,
                 location=location,
@@ -214,7 +218,7 @@ class BaseCompanyScraper(ABC):
                 language=language,
                 easy_apply=easy_apply,
                 years_required=extracted["years_required"],
-                filters=filters_from_config(config),
+                filters=active_filters,
                 check_keywords=False,
                 check_location=False,
             )
@@ -361,6 +365,7 @@ class BaseCompanyScraper(ABC):
                     None,
                     config,
                     enforce_detail_filters=False,
+                    filters=filters,
                 )
                 if offer is not None:
                     collected.append(offer)
@@ -386,6 +391,7 @@ class BaseCompanyScraper(ABC):
                 None,
                 config,
                 enforce_detail_filters=True,
+                filters=filters,
             )
             if offer is not None:
                 collected.append(offer)
@@ -426,6 +432,7 @@ class BaseCompanyScraper(ABC):
                     detail,
                     config,
                     enforce_detail_filters=True,
+                    filters=filters,
                 )
                 if offer is None:
                     with filter_lock:

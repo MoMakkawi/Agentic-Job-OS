@@ -479,39 +479,29 @@ class StartupMapScraper(BaseScraper):
         timeout_sec = max(15.0, config.scraper.timeout_ms / 1000.0)
         filters = filters_from_config(config)
 
-        # Stage A.1: Discover SSR hub pages via official sitemap.xml
-        self._info(f"[startupmap] Fetching sitemap index: {config.startupmap_sitemap_url}")
-        sitemap_root = fetch_sitemap_xml(
-            config.startupmap_sitemap_url,
-            fetcher=Fetcher,
-            headers=DEFAULT_BROWSER_HEADERS,
-            timeout_sec=timeout_sec,
-            source_label=self.source_name,
-        )
-        sitemap_locs = [
-            el.text.strip()
-            for el in sitemap_root.findall(".//s:loc", SITEMAP_NS)
-            if el.text
-        ]
-        hub_urls = select_startupmap_hub_urls(
-            sitemap_locs,
-            filters=filters,
-            keyword_override=keyword_override,
-        )
-        if pages_limit > 0:
-            hub_urls = hub_urls[:pages_limit]
-        self._info(
-            f"[startupmap] Selected {len(hub_urls)} hub page(s) from sitemap.xml "
-            f"(fetch_details={fetch_details})."
-        )
-
-        if self._is_stopped():
-            return []
-
-        # Stage A.2: Fetch sitemap-jobs.xml once for lastmod dates (best-effort)
+        # Stage A.1 & A.2: Fetch sitemap.xml (and sitemap-jobs.xml concurrently when parallel)
+        sitemap_locs: list[str] = []
         lastmod_by_url: dict[str, str] = {}
         extra_sitemap_entries: list[tuple[str, str]] = []
-        if config.startupmap_jobs_sitemap_url:
+
+        def _load_main_sitemap() -> list[str]:
+            self._info(f"[startupmap] Fetching sitemap index: {config.startupmap_sitemap_url}")
+            sm_root = fetch_sitemap_xml(
+                config.startupmap_sitemap_url,
+                fetcher=Fetcher,
+                headers=DEFAULT_BROWSER_HEADERS,
+                timeout_sec=timeout_sec,
+                source_label=self.source_name,
+            )
+            return [
+                el.text.strip()
+                for el in sm_root.findall(".//s:loc", SITEMAP_NS)
+                if el.text
+            ]
+
+        def _load_jobs_sitemap() -> tuple[dict[str, str], list[tuple[str, str]]]:
+            lm_map: dict[str, str] = {}
+            extra: list[tuple[str, str]] = []
             try:
                 jobs_sm_root = fetch_sitemap_xml(
                     config.startupmap_jobs_sitemap_url,
@@ -528,10 +518,10 @@ class StartupMapScraper(BaseScraper):
                     canon = canonicalize_url(loc)
                     norm_lm = normalize_iso_date(lm)
                     if norm_lm:
-                        lastmod_by_url[canon] = norm_lm
-                    extra_sitemap_entries.append((canon, norm_lm))
+                        lm_map[canon] = norm_lm
+                    extra.append((canon, norm_lm))
                 self._info(
-                    f"[startupmap] Loaded {len(lastmod_by_url)} lastmod timestamp(s) from sitemap-jobs.xml."
+                    f"[startupmap] Loaded {len(lm_map)} lastmod timestamp(s) from sitemap-jobs.xml."
                 )
             except HumanInterventionRequiredError:
                 raise
@@ -539,6 +529,30 @@ class StartupMapScraper(BaseScraper):
                 self._info(
                     f"[startupmap] Warning: could not load sitemap-jobs.xml ({exc}); continuing with hub pages."
                 )
+            return lm_map, extra
+
+        if config.startupmap_jobs_sitemap_url and config.scraper.concurrency != 1:
+            with ThreadPoolExecutor(max_workers=2) as sm_ex:
+                f_main = sm_ex.submit(_load_main_sitemap)
+                f_jobs = sm_ex.submit(_load_jobs_sitemap)
+                sitemap_locs = f_main.result()
+                lastmod_by_url, extra_sitemap_entries = f_jobs.result()
+        else:
+            sitemap_locs = _load_main_sitemap()
+            if config.startupmap_jobs_sitemap_url and not self._is_stopped():
+                lastmod_by_url, extra_sitemap_entries = _load_jobs_sitemap()
+
+        hub_urls = select_startupmap_hub_urls(
+            sitemap_locs,
+            filters=filters,
+            keyword_override=keyword_override,
+        )
+        if pages_limit > 0:
+            hub_urls = hub_urls[:pages_limit]
+        self._info(
+            f"[startupmap] Selected {len(hub_urls)} hub page(s) from sitemap.xml "
+            f"(fetch_details={fetch_details})."
+        )
 
         if self._is_stopped():
             return []
@@ -548,7 +562,7 @@ class StartupMapScraper(BaseScraper):
         seeds_lock = threading.Lock()
         hub_blocker: list[HumanInterventionRequiredError] = []
 
-        def _client_factory() -> ScraplingHttpClient:
+        def _client_factory(profile: str = "single_host_html") -> ScraplingHttpClient:
             return ScraplingHttpClient(
                 session_factory=FetcherSession,
                 headers=DEFAULT_BROWSER_HEADERS,
@@ -559,6 +573,8 @@ class StartupMapScraper(BaseScraper):
                 log_fn=self._info,
                 source_label=self.source_name,
                 stop_event=self._stop_event,
+                rate_limiter=config.scraper.rate_limiter,
+                rate_limit_profile=profile,
             )
 
         def _process_hub_html(hub_url: str, html: str) -> None:
@@ -598,7 +614,7 @@ class StartupMapScraper(BaseScraper):
         )
         hub_workers = hub_plan.max_workers
         if hub_workers <= 1 or len(hub_urls) <= 1:
-            with _client_factory() as http:
+            with _client_factory("search_html") as http:
                 for hub_url in hub_urls:
                     if self._is_stopped():
                         break
@@ -619,7 +635,7 @@ class StartupMapScraper(BaseScraper):
             hub_lock = threading.Lock()
 
             def _hub_worker() -> None:
-                with _client_factory() as http:
+                with _client_factory("search_html") as http:
                     while not (self._is_stopped() or hub_stop.is_set()):
                         with hub_lock:
                             if self._is_stopped() or hub_stop.is_set():

@@ -517,10 +517,15 @@ _DISPLAY_MAP = {
 }
 
 
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+
 def fold_accents(text: str) -> str:
     """Strip combining diacritical marks while preserving original case."""
     if not text:
         return ""
+    if text.isascii():
+        return text
     decomposed = unicodedata.normalize("NFKD", text)
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
 
@@ -529,7 +534,7 @@ def fold_and_slugify(text: str) -> str:
     """Lowercase, strip accents, and turn separators into single hyphens."""
     if not text:
         return ""
-    return re.sub(r"[^a-z0-9]+", "-", fold_accents(text.lower())).strip("-")
+    return _NON_ALNUM_RE.sub("-", fold_accents(text.lower())).strip("-")
 
 
 def humanize_french_location(slug: str) -> str:

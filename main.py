@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import argparse
 import os
+import queue
 import signal
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
 
-from core.concurrency import parse_concurrency_setting
+from core.concurrency import (
+    HostRateLimiterRegistry,
+    compute_concurrency_plan,
+    parse_concurrency_setting,
+)
 from core.dedup import (
     DedupIndex,
     canonicalize_url,
@@ -193,6 +198,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--sequential",
         action="store_true",
         help="Disable parallelism and run sources and requests strictly sequentially (1 worker).",
+    )
+    parser.add_argument(
+        "--export-tracker",
+        action="store_true",
+        help="Export Excel (.xlsx) and CSV tracker files at the end of the run (overrides storage.export_tracker).",
+    )
+    parser.add_argument(
+        "--no-export",
+        action="store_true",
+        help="Skip Excel (.xlsx) and CSV tracker exports for this run.",
     )
     return parser.parse_args(argv)
 
@@ -444,19 +459,72 @@ def _run_scoring(config: SearchConfig, storage: JobStorage, stats: RunStats) -> 
         print(f"[warn] Skipping Stage 3 scoring: {exc}")
         return
 
-    for job in scoreable_jobs:
-        score, reason = score_job(job, cv_text, config)
-        new_status = (
-            JobStatus.SHORTLISTED.value
-            if score >= config.min_match_score
-            else JobStatus.REJECTED.value
-        )
-        storage.update_score(job.url, score, reason, new_status)
-        if new_status == JobStatus.SHORTLISTED.value:
-            stats.shortlisted += 1
-        else:
-            stats.rejected += 1
-        print(f"  - [{score:>3}/100] {new_status:<11} | {job.company} — {job.title}")
+    if provider == "heuristic":
+        with storage.batch_transaction():
+            for job in scoreable_jobs:
+                score, reason = score_job(job, cv_text, config)
+                new_status = (
+                    JobStatus.SHORTLISTED.value
+                    if score >= config.min_match_score
+                    else JobStatus.REJECTED.value
+                )
+                storage.update_score(job.url, score, reason, new_status)
+                if new_status == JobStatus.SHORTLISTED.value:
+                    stats.shortlisted += 1
+                else:
+                    stats.rejected += 1
+                print(f"  - [{score:>3}/100] {new_status:<11} | {job.company} — {job.title}")
+        return
+
+    workers = 1
+    if config.scraper.concurrency != 1 and len(scoreable_jobs) > 1:
+        workers = compute_concurrency_plan(
+            config.scraper.concurrency,
+            source_profile="llm_api",
+            min_delay_sec=0.0,
+            max_delay_sec=0.0,
+            item_count=len(scoreable_jobs),
+        ).max_workers
+        if provider == "ollama":
+            workers = min(workers, 2)
+
+    if workers <= 1:
+        for job in scoreable_jobs:
+            score, reason = score_job(job, cv_text, config)
+            new_status = (
+                JobStatus.SHORTLISTED.value
+                if score >= config.min_match_score
+                else JobStatus.REJECTED.value
+            )
+            storage.update_score(job.url, score, reason, new_status)
+            if new_status == JobStatus.SHORTLISTED.value:
+                stats.shortlisted += 1
+            else:
+                stats.rejected += 1
+            print(f"  - [{score:>3}/100] {new_status:<11} | {job.company} — {job.title}")
+        return
+
+    print(f"[score] Running {len(scoreable_jobs)} scoring call(s) across {workers} worker(s)...")
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        fut_to_job = {ex.submit(score_job, job, cv_text, config): job for job in scoreable_jobs}
+        for fut in as_completed(fut_to_job):
+            job = fut_to_job[fut]
+            try:
+                score, reason = fut.result()
+            except Exception as exc:
+                print(f"  - [error] {job.company} — {job.title}: {exc}")
+                continue
+            new_status = (
+                JobStatus.SHORTLISTED.value
+                if score >= config.min_match_score
+                else JobStatus.REJECTED.value
+            )
+            storage.update_score(job.url, score, reason, new_status)
+            if new_status == JobStatus.SHORTLISTED.value:
+                stats.shortlisted += 1
+            else:
+                stats.rejected += 1
+            print(f"  - [{score:>3}/100] {new_status:<11} | {job.company} — {job.title}")
 
 
 def _run_letter_generation(config: SearchConfig, storage: JobStorage, stats: RunStats) -> None:
@@ -476,15 +544,47 @@ def _run_letter_generation(config: SearchConfig, storage: JobStorage, stats: Run
 
     cv_text = load_cv(config.cv_path)
     print(f"[letters] Drafting {len(shortlisted_jobs)} letter(s) using provider='{provider}'...")
-    for job in shortlisted_jobs:
-        try:
-            _, out_path = generate_motivation_letter(job, cv_text, config)
-        except Exception as exc:
-            print(f"  - [error] {job.company} — {job.title}: {exc}")
-            continue
-        storage.update_letter(job.url, str(out_path), status=JobStatus.DRAFTED.value)
-        stats.drafted += 1
-        print(f"  - [DRAFTED] ({job.language}) {out_path}")
+
+    workers = 1
+    if config.scraper.concurrency != 1 and len(shortlisted_jobs) > 1:
+        workers = compute_concurrency_plan(
+            config.scraper.concurrency,
+            source_profile="llm_api",
+            min_delay_sec=0.0,
+            max_delay_sec=0.0,
+            item_count=len(shortlisted_jobs),
+        ).max_workers
+        if provider == "ollama":
+            workers = min(workers, 2)
+
+    if workers <= 1:
+        for job in shortlisted_jobs:
+            try:
+                _, out_path = generate_motivation_letter(job, cv_text, config)
+            except Exception as exc:
+                print(f"  - [error] {job.company} — {job.title}: {exc}")
+                continue
+            storage.update_letter(job.url, str(out_path), status=JobStatus.DRAFTED.value)
+            stats.drafted += 1
+            print(f"  - [DRAFTED] ({job.language}) {out_path}")
+        return
+
+    print(f"[letters] Running {len(shortlisted_jobs)} draft(s) across {workers} worker(s)...")
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        fut_to_job = {
+            ex.submit(generate_motivation_letter, job, cv_text, config): job
+            for job in shortlisted_jobs
+        }
+        for fut in as_completed(fut_to_job):
+            job = fut_to_job[fut]
+            try:
+                _, out_path = fut.result()
+            except Exception as exc:
+                print(f"  - [error] {job.company} — {job.title}: {exc}")
+                continue
+            storage.update_letter(job.url, str(out_path), status=JobStatus.DRAFTED.value)
+            stats.drafted += 1
+            print(f"  - [DRAFTED] ({job.language}) {out_path}")
 
 
 def _print_companies_table(config: SearchConfig) -> None:
@@ -570,12 +670,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.sequential:
         config.scraper.parallel_sources = False
         config.scraper.concurrency = 1
+        config.scraper.rate_limiter = None
     elif args.workers is not None:
         try:
             config.scraper.concurrency = parse_concurrency_setting(args.workers)
         except ValueError as exc:
             print(f"[error] {exc}")
             return 2
+        config.scraper.rate_limiter = (
+            HostRateLimiterRegistry() if config.scraper.concurrency != 1 else None
+        )
+    else:
+        config.scraper.rate_limiter = (
+            HostRateLimiterRegistry() if config.scraper.concurrency != 1 else None
+        )
 
     if args.source == "boards":
         active_sources = [s for s in config.sources if s in BOARD_SOURCES] or list(BOARD_SOURCES)
@@ -602,6 +710,9 @@ def main(argv: list[str] | None = None) -> int:
     persist_lock = threading.Lock()
     stop_event = threading.Event()
     stop_msg_lock = threading.Lock()
+    offer_queue: queue.Queue[Optional[JobOffer]] = queue.Queue()
+    writer_exc: list[BaseException] = []
+    last_checkpoint = {"count": 0}
     dedup_index = DedupIndex(existing_jobs)
     known_described_urls = {
         canonicalize_url(j.url)
@@ -624,29 +735,55 @@ def main(argv: list[str] | None = None) -> int:
             "(Press Ctrl+C again to force quit.)"
         )
 
+    def _db_writer_loop() -> None:
+        if storage is None:
+            return
+        try:
+            while True:
+                first = offer_queue.get()
+                if first is None:
+                    return
+                batch: list[JobOffer] = [first]
+                saw_sentinel = False
+                while len(batch) < 64:
+                    try:
+                        nxt = offer_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    if nxt is None:
+                        saw_sentinel = True
+                        break
+                    batch.append(nxt)
+
+                with persist_lock:
+                    with storage.batch_transaction():
+                        for job in batch:
+                            _persist_or_enrich_offer(
+                                job,
+                                storage=storage,
+                                dedup_index=dedup_index,
+                                existing_undescribed_by_url=existing_undescribed_by_url,
+                                known_described_urls=known_described_urls,
+                                fuzzy_threshold=config.dedup.fuzzy_threshold,
+                                stats=stats,
+                            )
+                            streamed_urls.add(job.url)
+                    if len(streamed_urls) - last_checkpoint["count"] >= 50:
+                        last_checkpoint["count"] = len(streamed_urls)
+                        print(
+                            f"[checkpoint] Committed {len(streamed_urls)} streamed offer(s) "
+                            f"(new={stats.new}, dups={stats.total_duplicates}) to SQLite."
+                        )
+
+                if saw_sentinel:
+                    return
+        except BaseException as exc:
+            writer_exc.append(exc)
+
     def _on_streamed_offer(job: JobOffer) -> None:
         if args.dry_run or storage is None:
             return
-        with persist_lock:
-            _persist_or_enrich_offer(
-                job,
-                storage=storage,
-                dedup_index=dedup_index,
-                existing_undescribed_by_url=existing_undescribed_by_url,
-                known_described_urls=known_described_urls,
-                fuzzy_threshold=config.dedup.fuzzy_threshold,
-                stats=stats,
-            )
-            streamed_urls.add(job.url)
-            if len(streamed_urls) % 25 == 0:
-                storage.export_tracker(
-                    excel_path=config.storage.excel_path,
-                    csv_path=config.storage.csv_path,
-                )
-                print(
-                    f"[checkpoint] Saved {len(streamed_urls)} streamed offer(s) "
-                    f"(new={stats.new}, dups={stats.total_duplicates}) to DB & Excel/CSV."
-                )
+        offer_queue.put(job)
 
     def _run_one_source(src: str) -> tuple[list[JobOffer], Optional[str]]:
         if stop_event.is_set():
@@ -684,153 +821,184 @@ def main(argv: list[str] | None = None) -> int:
             )
             return partial, stop_msg
 
-    # Stage 1: Scraping (powered by Scrapling)
-    if not args.skip_scrape:
-        prev_handlers: dict[int, object] = {}
-        on_main_thread = threading.current_thread() is threading.main_thread()
-        if on_main_thread:
-            def _handle_stop_signal(signum: int, frame: object) -> None:
-                if not stop_event.is_set():
-                    _request_stop("Ctrl+C")
-                else:
-                    print("\n[!] Force quit requested.")
-                    raise KeyboardInterrupt()
-
-            for sig_name in ("SIGINT", "SIGTERM"):
-                sig = getattr(signal, sig_name, None)
-                if sig is None:
-                    continue
-                try:
-                    prev_handlers[sig] = signal.getsignal(sig)
-                    signal.signal(sig, _handle_stop_signal)
-                except (ValueError, OSError):
-                    pass
-
-        if _is_windows_tty():
-            print("[info] Press 'q' or Ctrl+C anytime to stop scraping gracefully and save progress.")
-        else:
-            print("[info] Press Ctrl+C anytime to stop scraping gracefully and save progress.")
-
-        if len(active_sources) > 1 and config.scraper.parallel_sources:
-            pool_workers = len(active_sources)
-            worker_label = (
-                "auto-adaptive workers/source"
-                if config.scraper.concurrency == "auto"
-                else f"up to {config.scraper.concurrency} worker(s)/source"
-            )
-            print(
-                f"[parallel] Running {len(active_sources)} source(s) concurrently "
-                f"({source_label}) with {worker_label}..."
-            )
-        else:
-            pool_workers = 1
-
-        ex = ThreadPoolExecutor(max_workers=pool_workers)
-        futures = {src: ex.submit(_run_one_source, src) for src in active_sources}
-        forced_quit = False
-        try:
-            pending = set(futures.values())
-            while pending:
-                _, pending = wait(pending, timeout=0.2)
-                if pending and not stop_event.is_set() and _poll_stop_keypress():
-                    _request_stop("key 'q'")
-            ex.shutdown(wait=True)
-        except KeyboardInterrupt:
-            forced_quit = True
-            stop_event.set()
-            for fut in futures.values():
-                fut.cancel()
-            ex.shutdown(wait=False, cancel_futures=True)
-            stopped_reasons.append("Interrupted by user (partial progress saved)")
-            print("\n[!] Interrupted by user — saving collected progress and exporting spreadsheets...")
-        finally:
+    def _run_stage1_and_stage2() -> int:
+        nonlocal scraped_offers, stopped_reasons
+        writer_thread: Optional[threading.Thread] = None
+        if not args.skip_scrape:
+            prev_handlers: dict[int, object] = {}
+            on_main_thread = threading.current_thread() is threading.main_thread()
             if on_main_thread:
-                for sig, prev in prev_handlers.items():
+                def _handle_stop_signal(signum: int, frame: object) -> None:
+                    if not stop_event.is_set():
+                        _request_stop("Ctrl+C")
+                    else:
+                        print("\n[!] Force quit requested.")
+                        raise KeyboardInterrupt()
+
+                for sig_name in ("SIGINT", "SIGTERM"):
+                    sig = getattr(signal, sig_name, None)
+                    if sig is None:
+                        continue
                     try:
-                        signal.signal(sig, prev)  # type: ignore[arg-type]
+                        prev_handlers[sig] = signal.getsignal(sig)
+                        signal.signal(sig, _handle_stop_signal)
                     except (ValueError, OSError):
                         pass
 
-        for src in active_sources:
-            fut = futures[src]
-            if not fut.done() or fut.cancelled():
-                continue
-            offers, stop_msg = fut.result()
-            if offers:
-                scraped_offers.extend(offers)
-            if stop_msg:
-                stopped_reasons.append(stop_msg)
-
-        if stop_event.is_set() and not forced_quit:
-            stopped_reasons.append("Stopped by user (partial progress saved)")
-
-        if stopped_reasons:
-            stats.stopped_reason = " | ".join(stopped_reasons)
-        if not stop_event.is_set() and not scraped_offers and not streamed_urls and stopped_reasons and not (
-            args.generate_letters or args.remove_duplicates or args.prune_non_matching
-        ):
-            if not args.dry_run and storage is not None:
-                storage.log_run(stats, source=source_label)
-            return 2
-
-    if streamed_urls:
-        scraped_offers = [
-            o for o in scraped_offers if canonicalize_url(o.url) not in streamed_urls
-        ]
-
-    # Stage 2: 3-Layer Deduplication & Persistence
-    if args.dry_run:
-        stats.fetched += len(scraped_offers)
-        deduped = deduplicate_batch(
-            scraped_offers,
-            existing_jobs,
-            fuzzy_threshold=config.dedup.fuzzy_threshold,
-        )
-        for _, res in deduped:
-            if res.is_duplicate:
-                _record_dedup_stat(stats, res.layer)
+            if _is_windows_tty():
+                print("[info] Press 'q' or Ctrl+C anytime to stop scraping gracefully and save progress.")
             else:
-                stats.new += 1
-        _print_dry_run_preview(deduped)
-        _print_summary(stats, dry_run=True, min_score=config.min_match_score)
+                print("[info] Press Ctrl+C anytime to stop scraping gracefully and save progress.")
+
+            if not args.dry_run and storage is not None:
+                writer_thread = threading.Thread(
+                    target=_db_writer_loop,
+                    name="db-writer",
+                    daemon=True,
+                )
+                writer_thread.start()
+
+            if len(active_sources) > 1 and config.scraper.parallel_sources:
+                pool_workers = len(active_sources)
+                worker_label = (
+                    "auto-adaptive workers/source"
+                    if config.scraper.concurrency == "auto"
+                    else f"up to {config.scraper.concurrency} worker(s)/source"
+                )
+                print(
+                    f"[parallel] Running {len(active_sources)} source(s) concurrently "
+                    f"({source_label}) with {worker_label}..."
+                )
+            else:
+                pool_workers = 1
+
+            ex = ThreadPoolExecutor(max_workers=pool_workers)
+            futures = {src: ex.submit(_run_one_source, src) for src in active_sources}
+            forced_quit = False
+            try:
+                pending = set(futures.values())
+                while pending:
+                    _, pending = wait(pending, timeout=0.2)
+                    if pending and not stop_event.is_set() and _poll_stop_keypress():
+                        _request_stop("key 'q'")
+                ex.shutdown(wait=True)
+            except KeyboardInterrupt:
+                forced_quit = True
+                stop_event.set()
+                for fut in futures.values():
+                    fut.cancel()
+                ex.shutdown(wait=False, cancel_futures=True)
+                stopped_reasons.append("Interrupted by user (partial progress saved)")
+                print("\n[!] Interrupted by user — saving collected progress...")
+            finally:
+                if writer_thread is not None:
+                    offer_queue.put(None)
+                    writer_thread.join()
+                if on_main_thread:
+                    for sig, prev in prev_handlers.items():
+                        try:
+                            signal.signal(sig, prev)  # type: ignore[arg-type]
+                        except (ValueError, OSError):
+                            pass
+
+            if writer_exc:
+                raise writer_exc[0]
+
+            for src in active_sources:
+                fut = futures[src]
+                if not fut.done() or fut.cancelled():
+                    continue
+                offers, stop_msg = fut.result()
+                if offers:
+                    scraped_offers.extend(offers)
+                if stop_msg:
+                    stopped_reasons.append(stop_msg)
+
+            if stop_event.is_set() and not forced_quit:
+                stopped_reasons.append("Stopped by user (partial progress saved)")
+
+            if stopped_reasons:
+                stats.stopped_reason = " | ".join(stopped_reasons)
+            if not stop_event.is_set() and not scraped_offers and not streamed_urls and stopped_reasons and not (
+                args.generate_letters or args.remove_duplicates or args.prune_non_matching
+            ):
+                if not args.dry_run and storage is not None:
+                    storage.log_run(stats, source=source_label)
+                return 2
+
+        if streamed_urls:
+            scraped_offers = [
+                o for o in scraped_offers if canonicalize_url(o.url) not in streamed_urls
+            ]
+
+        # Stage 2: 3-Layer Deduplication & Persistence
+        if args.dry_run:
+            stats.fetched += len(scraped_offers)
+            deduped = deduplicate_batch(
+                scraped_offers,
+                existing_jobs,
+                fuzzy_threshold=config.dedup.fuzzy_threshold,
+            )
+            for _, res in deduped:
+                if res.is_duplicate:
+                    _record_dedup_stat(stats, res.layer)
+                else:
+                    stats.new += 1
+            _print_dry_run_preview(deduped)
+            _print_summary(stats, dry_run=True, min_score=config.min_match_score)
+            return 0
+
+        assert storage is not None
+        if scraped_offers:
+            with storage.batch_transaction():
+                for job in scraped_offers:
+                    _persist_or_enrich_offer(
+                        job,
+                        storage=storage,
+                        dedup_index=dedup_index,
+                        existing_undescribed_by_url=existing_undescribed_by_url,
+                        known_described_urls=known_described_urls,
+                        fuzzy_threshold=config.dedup.fuzzy_threshold,
+                        stats=stats,
+                    )
+
+        if stop_event.is_set():
+            print("[stop] Stopped by user — saved collected offers to DB (skipped scoring/letters).")
+        else:
+            _run_maintenance(args, config, storage)
+            if not args.skip_score:
+                _run_scoring(config, storage, stats)
+            else:
+                print("[score] Skipped Stage 2 CV scoring (--catch-only / --skip-score).")
+            if args.generate_letters:
+                _run_letter_generation(config, storage, stats)
+
+        storage.log_run(stats, source=source_label)
+        should_export = (
+            True
+            if args.export_tracker
+            else (False if args.no_export else bool(config.storage.export_tracker))
+        )
+        if should_export:
+            xlsx_path, csv_path = storage.export_tracker(
+                excel_path=config.storage.excel_path,
+                csv_path=config.storage.csv_path,
+            )
+            print(f"[export] Updated {xlsx_path} and {csv_path}")
+        else:
+            print("[export] Skipped Excel/CSV export (disabled; pass --export-tracker to generate).")
+        _print_summary(
+            stats,
+            dry_run=False,
+            min_score=config.min_match_score,
+            status_counts=storage.get_status_counts(),
+        )
         return 0
 
-    assert storage is not None
-    for job in scraped_offers:
-        _persist_or_enrich_offer(
-            job,
-            storage=storage,
-            dedup_index=dedup_index,
-            existing_undescribed_by_url=existing_undescribed_by_url,
-            known_described_urls=known_described_urls,
-            fuzzy_threshold=config.dedup.fuzzy_threshold,
-            stats=stats,
-        )
-
-    if stop_event.is_set():
-        print("[stop] Stopped by user — saved collected offers to DB & Excel/CSV (skipped scoring/letters).")
-    else:
-        _run_maintenance(args, config, storage)
-        if not args.skip_score:
-            _run_scoring(config, storage, stats)
-        else:
-            print("[score] Skipped Stage 2 CV scoring (--catch-only / --skip-score).")
-        if args.generate_letters:
-            _run_letter_generation(config, storage, stats)
-
-    storage.log_run(stats, source=source_label)
-    xlsx_path, csv_path = storage.export_tracker(
-        excel_path=config.storage.excel_path,
-        csv_path=config.storage.csv_path,
-    )
-    print(f"[export] Updated {xlsx_path} and {csv_path}")
-    _print_summary(
-        stats,
-        dry_run=False,
-        min_score=config.min_match_score,
-        status_counts=storage.get_status_counts(),
-    )
-    return 0
+    if not args.dry_run and storage is not None:
+        with storage.session():
+            return _run_stage1_and_stage2()
+    return _run_stage1_and_stage2()
 
 
 if __name__ == "__main__":

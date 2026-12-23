@@ -49,6 +49,87 @@ FILTER_FIELD_NAMES: tuple[str, ...] = (
 
 
 @dataclass
+class _CompiledFilters:
+    """Pre-normalized/compiled filter structures for high-throughput matching."""
+
+    key: tuple[Any, ...]
+    single_kw_tokens: frozenset[str]
+    multi_kw_by_anchor: dict[str, tuple[frozenset[str], ...]]
+    exclude_title_re: Optional[re.Pattern[str]]
+    exclude_desc_re: Optional[re.Pattern[str]]
+    exclude_companies: tuple[str, ...]
+    include_companies: tuple[str, ...]
+    accepted_langs: frozenset[str]
+    accepted_contracts: frozenset[str]
+    required_location_slugs: tuple[str, ...]
+    required_allows_remote: bool
+
+
+def _compile_keywords_index(keywords: tuple[str, ...]) -> tuple[frozenset[str], dict[str, tuple[frozenset[str], ...]]]:
+    singles: set[str] = set()
+    multi_buckets: dict[str, list[frozenset[str]]] = {}
+    for raw_kw in keywords:
+        kw_slug = fold_and_slugify(raw_kw)
+        if not kw_slug:
+            continue
+        parts = kw_slug.split("-")
+        if len(parts) == 1:
+            singles.add(parts[0])
+        else:
+            anchor = parts[0]
+            multi_buckets.setdefault(anchor, []).append(frozenset(parts))
+    frozen_multi = {k: tuple(v) for k, v in multi_buckets.items()}
+    return frozenset(singles), frozen_multi
+
+
+def _compile_phrase_regex(terms: tuple[str, ...], *, word_bounded: bool) -> Optional[re.Pattern[str]]:
+    norm_terms: list[str] = []
+    seen: set[str] = set()
+    for raw in terms:
+        norm = fold_and_slugify(raw).replace("-", " ")
+        if norm and norm not in seen:
+            seen.add(norm)
+            norm_terms.append(norm)
+    if not norm_terms:
+        return None
+    norm_terms.sort(key=len, reverse=True)
+    body = "|".join(re.escape(t) for t in norm_terms)
+    if word_bounded:
+        return re.compile(rf"(?:^| )(?:{body})(?: |$)")
+    return re.compile(body)
+
+
+def _match_keywords_compiled(
+    text: str,
+    single_tokens: frozenset[str],
+    multi_by_anchor: dict[str, tuple[frozenset[str], ...]],
+) -> bool:
+    if not text:
+        return False
+    text_slug = fold_and_slugify(text)
+    if not text_slug:
+        return False
+    text_tokens = set(text_slug.split("-"))
+    if single_tokens and (text_tokens & single_tokens):
+        return True
+    if multi_by_anchor:
+        for tok in text_tokens:
+            groups = multi_by_anchor.get(tok)
+            if not groups:
+                continue
+            for req in groups:
+                if req.issubset(text_tokens):
+                    return True
+    return False
+
+
+_SENIOR_YEARS_FAST_RE = re.compile(
+    r"\b(?:[5-9]|1\d)\s*\+?\s*(?:ans|years|yrs)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass
 class JobFilters:
     """Normalized filter rules shared by every scraper and maintenance command."""
 
@@ -90,6 +171,95 @@ class JobFilters:
     languages_accepted: list[str] = field(default_factory=lambda: ["en", "fr"])
     max_age_days: Optional[int] = None
     easy_apply_only: bool = False
+    _compiled: Optional[_CompiledFilters] = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    def _get_compiled(self) -> _CompiledFilters:
+        kw_t = tuple(self.keywords or ())
+        ext_t = tuple(self.exclude_title_terms or ())
+        exd_t = tuple(self.exclude_description_terms or ())
+        incc_t = tuple(self.include_companies or ())
+        excc_t = tuple(self.exclude_companies or ())
+        reql_t = tuple(self.required_locations or ())
+        lang_t = tuple(self.languages_accepted or ())
+        ct_t = tuple(self.contract_types or ())
+        key = (kw_t, ext_t, exd_t, incc_t, excc_t, reql_t, lang_t, ct_t)
+
+        cached = self._compiled
+        if cached is not None and cached.key == key:
+            return cached
+
+        single_kw, multi_kw = _compile_keywords_index(kw_t)
+        excl_title_re = _compile_phrase_regex(ext_t, word_bounded=True)
+        excl_desc_re = _compile_phrase_regex(exd_t, word_bounded=False)
+        excl_companies = tuple(
+            norm
+            for b in excc_t
+            if (norm := fold_and_slugify(b).replace("-", " "))
+        )
+        incl_companies = tuple(
+            norm
+            for a in incc_t
+            if (norm := fold_and_slugify(a).replace("-", " "))
+        )
+        accepted_langs = frozenset(
+            s for l in lang_t if (s := str(l).strip().lower())
+        )
+        accepted_contracts = frozenset(
+            s for c in ct_t if (s := str(c).strip().upper())
+        )
+        req_slugs: list[str] = []
+        allows_remote = False
+        for req in reql_t:
+            slug = fold_and_slugify(req)
+            if not slug:
+                continue
+            if slug in _REMOTE_SYNONYMS:
+                allows_remote = True
+            else:
+                req_slugs.append(slug)
+
+        compiled = _CompiledFilters(
+            key=key,
+            single_kw_tokens=single_kw,
+            multi_kw_by_anchor=multi_kw,
+            exclude_title_re=excl_title_re,
+            exclude_desc_re=excl_desc_re,
+            exclude_companies=excl_companies,
+            include_companies=incl_companies,
+            accepted_langs=accepted_langs,
+            accepted_contracts=accepted_contracts,
+            required_location_slugs=tuple(req_slugs),
+            required_allows_remote=allows_remote,
+        )
+        self._compiled = compiled
+        return compiled
+
+    def matches_keywords(
+        self, text: str, keyword_override: Optional[str] = None
+    ) -> bool:
+        """Fast accent-insensitive whole-word keyword matcher using compiled token index."""
+        if keyword_override is not None and keyword_override.strip():
+            return keyword_matches_text(keyword_override, text)
+        comp = self._get_compiled()
+        if not comp.single_kw_tokens and not comp.multi_kw_by_anchor:
+            return True
+        return _match_keywords_compiled(
+            text, comp.single_kw_tokens, comp.multi_kw_by_anchor
+        )
+
+    def is_entry_level_title(self, title: str) -> bool:
+        """Fast compiled check matching `core.geo.is_entry_level_title` semantics."""
+        if not title:
+            return True
+        comp = self._get_compiled()
+        norm = fold_and_slugify(title).replace("-", " ")
+        if _SENIOR_YEARS_FAST_RE.search(norm):
+            return False
+        if comp.exclude_title_re is not None and comp.exclude_title_re.search(norm):
+            return False
+        return True
 
 
 @dataclass
@@ -273,19 +443,20 @@ def _matches_company(company: str, filters: JobFilters) -> tuple[bool, str]:
     raw_company = (company or "").strip()
     if not raw_company:
         return True, ""
+    comp = filters._get_compiled()
+    if not comp.exclude_companies and not comp.include_companies:
+        return True, ""
     comp_norm = fold_and_slugify(raw_company).replace("-", " ")
     if not comp_norm:
         return True, ""
 
-    for blocked in filters.exclude_companies:
-        b_norm = fold_and_slugify(blocked).replace("-", " ")
-        if b_norm and b_norm in comp_norm:
-            return False, f"excluded company ({blocked})"
+    for b_norm in comp.exclude_companies:
+        if b_norm in comp_norm:
+            return False, f"excluded company ({b_norm})"
 
-    if filters.include_companies:
-        for allowed in filters.include_companies:
-            a_norm = fold_and_slugify(allowed).replace("-", " ")
-            if a_norm and a_norm in comp_norm:
+    if comp.include_companies:
+        for a_norm in comp.include_companies:
+            if a_norm in comp_norm:
                 return True, ""
         return False, f"company not in include_companies ({raw_company})"
 
@@ -297,7 +468,8 @@ def _matches_required_locations(
     extra_text: str,
     filters: JobFilters,
 ) -> bool:
-    if not filters.required_locations:
+    comp = filters._get_compiled()
+    if not comp.required_location_slugs and not comp.required_allows_remote:
         return True
     haystack_slugs = [
         slug
@@ -306,20 +478,17 @@ def _matches_required_locations(
     ]
     if not haystack_slugs:
         return False
-    haystack_tokens: set[str] = set()
-    for slug in haystack_slugs:
-        haystack_tokens.update(slug.split("-"))
-
-    for req in filters.required_locations:
-        req_slug = fold_and_slugify(req)
-        if not req_slug:
-            continue
-        if req_slug in _REMOTE_SYNONYMS:
-            if haystack_tokens.intersection(_REMOTE_SYNONYMS):
-                return True
-            continue
+    if comp.required_allows_remote:
+        haystack_tokens: set[str] = set()
         for slug in haystack_slugs:
-            if f"-{req_slug}-" in f"-{slug}-":
+            haystack_tokens.update(slug.split("-"))
+        if haystack_tokens.intersection(_REMOTE_SYNONYMS):
+            return True
+
+    for req_slug in comp.required_location_slugs:
+        needle = f"-{req_slug}-"
+        for slug in haystack_slugs:
+            if needle in f"-{slug}-":
                 return True
     return False
 
@@ -347,13 +516,13 @@ def _matches_posted_date(
 
 
 def _matches_description(description: str, filters: JobFilters) -> tuple[bool, str]:
-    if not filters.exclude_description_terms or not (description or "").strip():
+    comp = filters._get_compiled()
+    if comp.exclude_desc_re is None or not (description or "").strip():
         return True, ""
     desc_norm = fold_and_slugify(description).replace("-", " ")
-    for term in filters.exclude_description_terms:
-        t_norm = fold_and_slugify(term).replace("-", " ")
-        if t_norm and t_norm in desc_norm:
-            return False, f"excluded description term ({term})"
+    m = comp.exclude_desc_re.search(desc_norm)
+    if m is not None:
+        return False, f"excluded description term ({m.group(0)})"
     return True, ""
 
 
@@ -372,25 +541,19 @@ def filter_listing_candidate(
     now: Optional[datetime] = None,
 ) -> FilterDecision:
     """Evaluate a listing card / sitemap entry / ATS summary against shared JobFilters."""
-    accepted_langs = {l.strip().lower() for l in (filters.languages_accepted or []) if l.strip()}
-    if language and accepted_langs and language.strip().lower() not in accepted_langs:
+    comp = filters._get_compiled()
+    if language and comp.accepted_langs and language.strip().lower() not in comp.accepted_langs:
         return FilterDecision(keep=False, reason=f"language not accepted ({language})")
 
-    active_keywords = (
-        [keyword_override]
-        if keyword_override is not None and keyword_override.strip()
-        else [k for k in (filters.keywords or []) if k.strip()]
-    )
     kw_target = keyword_text or title
-    if active_keywords and not any(keyword_matches_text(kw, kw_target) for kw in active_keywords):
+    if not filters.matches_keywords(kw_target, keyword_override=keyword_override):
         return FilterDecision(keep=False, reason="keyword mismatch")
 
-    accepted_contracts = {c.strip().upper() for c in (filters.contract_types or []) if c.strip()}
     ct = (contract_type or infer_contract_from_text(kw_target or title)).upper()
-    if accepted_contracts and ct and ct not in accepted_contracts:
+    if comp.accepted_contracts and ct and ct not in comp.accepted_contracts:
         return FilterDecision(keep=False, reason=f"contract not accepted ({ct})")
 
-    if filters.entry_level_only and not is_entry_level_title(title, filters.exclude_title_terms):
+    if filters.entry_level_only and not filters.is_entry_level_title(title):
         return FilterDecision(keep=False, reason="senior/excluded title term")
 
     comp_ok, comp_reason = _matches_company(company, filters)
@@ -433,18 +596,12 @@ def filter_detailed_offer(
     now: Optional[datetime] = None,
 ) -> FilterDecision:
     """Evaluate a fully parsed job offer against all shared JobFilters."""
-    if check_keywords:
-        active_keywords = (
-            [keyword_override]
-            if keyword_override is not None and keyword_override.strip()
-            else [k for k in (filters.keywords or []) if k.strip()]
-        )
-        if active_keywords and not any(keyword_matches_text(kw, title) for kw in active_keywords):
-            return FilterDecision(keep=False, reason="keyword mismatch")
+    comp = filters._get_compiled()
+    if check_keywords and not filters.matches_keywords(title, keyword_override=keyword_override):
+        return FilterDecision(keep=False, reason="keyword mismatch")
 
-    accepted_contracts = {c.strip().upper() for c in (filters.contract_types or []) if c.strip()}
     ct = (contract_type or infer_contract_from_text(title)).upper()
-    if accepted_contracts and ct and ct not in accepted_contracts:
+    if comp.accepted_contracts and ct and ct not in comp.accepted_contracts:
         return FilterDecision(keep=False, reason=f"contract not accepted ({ct})")
 
     final_loc = (location or "").strip()
@@ -461,7 +618,7 @@ def filter_detailed_offer(
         if not _matches_required_locations(final_loc, "", filters):
             return FilterDecision(keep=False, reason=f"location not in required_locations ({final_loc})")
 
-    if filters.entry_level_only and not is_entry_level_title(title, filters.exclude_title_terms):
+    if filters.entry_level_only and not filters.is_entry_level_title(title):
         return FilterDecision(keep=False, reason="senior/excluded title term")
 
     if exceeds_max_years(years_required, filters.max_years_required, experience_hint=experience_hint):
@@ -476,8 +633,7 @@ def filter_detailed_offer(
     if not desc_ok:
         return FilterDecision(keep=False, reason=desc_reason)
 
-    accepted_langs = {l.strip().lower() for l in (filters.languages_accepted or []) if l.strip()}
-    if language and accepted_langs and language.strip().lower() not in accepted_langs:
+    if language and comp.accepted_langs and language.strip().lower() not in comp.accepted_langs:
         return FilterDecision(keep=False, reason=f"language not accepted ({language})")
 
     if not _matches_posted_date(posted_date, filters.max_age_days, now=now):
@@ -496,7 +652,8 @@ def matches_stored_job(
     now: Optional[datetime] = None,
 ) -> FilterDecision:
     """Evaluate a stored DB JobOffer for `--prune-non-matching`."""
-    if filters.entry_level_only and not is_entry_level_title(job.title, filters.exclude_title_terms):
+    comp = filters._get_compiled()
+    if filters.entry_level_only and not filters.is_entry_level_title(job.title):
         return FilterDecision(keep=False, reason="senior/excluded title term")
 
     if exceeds_max_years(job.years_required, filters.max_years_required):
@@ -505,9 +662,8 @@ def matches_stored_job(
             reason=f"experience exceeds max_years_required ({job.years_required})",
         )
 
-    accepted_contracts = {c.strip().upper() for c in (filters.contract_types or []) if c.strip()}
     ct = (job.contract_type or infer_contract_from_text(job.title)).upper()
-    if accepted_contracts and ct and ct not in accepted_contracts:
+    if comp.accepted_contracts and ct and ct not in comp.accepted_contracts:
         return FilterDecision(keep=False, reason=f"contract not accepted ({ct})")
 
     final_loc = (job.location or "").strip()
@@ -528,8 +684,7 @@ def matches_stored_job(
     if not desc_ok:
         return FilterDecision(keep=False, reason=desc_reason)
 
-    accepted_langs = {l.strip().lower() for l in (filters.languages_accepted or []) if l.strip()}
-    if job.language and accepted_langs and job.language.strip().lower() not in accepted_langs:
+    if job.language and comp.accepted_langs and job.language.strip().lower() not in comp.accepted_langs:
         return FilterDecision(keep=False, reason=f"language not accepted ({job.language})")
 
     if not _matches_posted_date(job.posted_date, filters.max_age_days, now=now):

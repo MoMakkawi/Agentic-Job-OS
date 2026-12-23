@@ -63,6 +63,7 @@ class ScraperSettings:
     concurrency: int | str = "auto"
     parallel_sources: bool = True
     active_sources_count: int = 1
+    rate_limiter: Optional[Any] = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -77,6 +78,7 @@ class StorageSettings:
     csv_path: str = "jobs_tracker.csv"
     letters_dir: str = "output/letters"
     expire_stale_days: Optional[int] = None
+    export_tracker: bool = True
 
 
 @dataclass
@@ -450,6 +452,7 @@ def load_config(
                 and not isinstance(storage_raw.get("expire_stale_days"), bool)
                 else None
             ),
+            export_tracker=bool(storage_raw.get("export_tracker", True)),
         ),
         llm=LLMSettings(
             provider=str(llm_raw.get("provider", "auto")).strip().lower(),

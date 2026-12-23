@@ -432,6 +432,7 @@ class JobTeaserScraper(BaseScraper):
             delay_fn=self.polite_delay,
             log_fn=self._info,
             stop_event=self._stop_event,
+            rate_limiter=config.scraper.rate_limiter,
         )
         offers = filter_jobteaser_sitemap_entries(
             raw_entries,
@@ -480,6 +481,8 @@ class JobTeaserScraper(BaseScraper):
                 log_fn=self._info,
                 source_label=self.source_name,
                 stop_event=self._stop_event,
+                rate_limiter=config.scraper.rate_limiter,
+                rate_limit_profile="single_host_html",
             )
 
         def _process_candidate(

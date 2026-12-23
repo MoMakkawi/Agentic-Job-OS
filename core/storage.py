@@ -6,6 +6,7 @@ import csv
 import os
 import re
 import sqlite3
+import threading
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -130,11 +131,74 @@ class JobStorage:
     def __init__(self, db_path: str | Path = "jobs.db") -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._db_lock = threading.RLock()
+        self._session_conn: Optional[sqlite3.Connection] = None
+        self._in_batch = False
         self._init_db()
 
     @contextmanager
+    def session(self) -> Iterator[JobStorage]:
+        """Keep one WAL SQLite connection open for fast repeated/batched operations."""
+        with self._db_lock:
+            if self._session_conn is not None:
+                yield self
+                return
+            conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout = 5000")
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA synchronous = NORMAL")
+            conn.execute("PRAGMA temp_store = MEMORY")
+            conn.execute("PRAGMA cache_size = -16000")
+            self._session_conn = conn
+            self._in_batch = False
+        try:
+            yield self
+        finally:
+            with self._db_lock:
+                self._in_batch = False
+                to_close = self._session_conn
+                self._session_conn = None
+                if to_close is not None:
+                    try:
+                        to_close.commit()
+                    except Exception:
+                        pass
+                    to_close.close()
+
+    @contextmanager
+    def batch_transaction(self) -> Iterator[None]:
+        """Coalesce multiple writes into a single SQLite commit inside an active session."""
+        with self._db_lock:
+            if self._session_conn is None or self._in_batch:
+                yield
+                return
+            self._in_batch = True
+            try:
+                yield
+                self._session_conn.commit()
+            except Exception:
+                self._session_conn.rollback()
+                raise
+            finally:
+                self._in_batch = False
+
+    @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        """Yield a SQLite connection that commits/rolls back and closes deterministically."""
+        """Yield a SQLite connection (reusing session conn when active, else deterministic close)."""
+        with self._db_lock:
+            if self._session_conn is not None:
+                conn = self._session_conn
+                if self._in_batch:
+                    yield conn
+                else:
+                    try:
+                        yield conn
+                        conn.commit()
+                    except Exception:
+                        conn.rollback()
+                        raise
+                return
         with closing(sqlite3.connect(str(self.db_path))) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA busy_timeout = 5000")

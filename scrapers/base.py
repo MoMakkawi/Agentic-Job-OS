@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import html as html_lib
 import json
+import queue
 import random
 import re
 import threading
@@ -17,10 +18,15 @@ from typing import Any, Callable, Optional, TypeVar
 
 T = TypeVar("T")
 
+from scrapling.fetchers import (
+    Fetcher as _REAL_FETCHER,
+    FetcherSession as _REAL_FETCHER_SESSION,
+)
 from scrapling.parser import Selector
 
 from core.concurrency import (
     AdaptiveConcurrencyController,
+    HostRateLimiterRegistry,
     compute_concurrency_plan,
 )
 from core.dedup import canonicalize_url
@@ -244,6 +250,8 @@ class ScraplingHttpClient:
         log_fn: Optional[Callable[[str], None]] = None,
         source_label: str = "scraper",
         stop_event: Optional[threading.Event] = None,
+        rate_limiter: Optional[HostRateLimiterRegistry] = None,
+        rate_limit_profile: str = "single_host_html",
     ) -> None:
         self._session_factory = session_factory
         self._headers = headers
@@ -255,9 +263,12 @@ class ScraplingHttpClient:
         self._log_fn = log_fn or (lambda msg: print(msg))
         self._source_label = source_label
         self._stop_event = stop_event
+        self._rate_limiter = rate_limiter
+        self._rate_limit_profile = rate_limit_profile
         self._cm: Any = None
         self._session: Any = None
         self._request_count = 0
+        self.last_http_latency_sec: float = 0.0
 
     def __enter__(self) -> ScraplingHttpClient:
         self._open()
@@ -292,9 +303,26 @@ class ScraplingHttpClient:
         *,
         partial_offers: Optional[list[JobOffer]] = None,
     ) -> Any:
+        self.last_http_latency_sec = 0.0
         if self._stop_event is not None and self._stop_event.is_set():
             raise ScrapingCancelledError("Stopped by user")
-        if self._request_count > 0:
+
+        use_host_pacer = (
+            self._rate_limiter is not None
+            and self._delay_fn is BaseScraper.polite_delay
+            and (self._min_delay_sec > 0.0 or self._max_delay_sec > 0.0)
+        )
+        if use_host_pacer and self._rate_limiter is not None:
+            self._rate_limiter.wait_for(
+                url,
+                profile=self._rate_limit_profile,
+                min_delay_sec=self._min_delay_sec,
+                max_delay_sec=self._max_delay_sec,
+                stop_event=self._stop_event,
+            )
+            if self._stop_event is not None and self._stop_event.is_set():
+                raise ScrapingCancelledError("Stopped by user")
+        elif self._request_count > 0:
             _interruptible_delay(
                 self._delay_fn,
                 self._min_delay_sec,
@@ -310,11 +338,15 @@ class ScraplingHttpClient:
             if self._stop_event is not None and self._stop_event.is_set():
                 raise ScrapingCancelledError("Stopped by user")
             try:
+                t_net = time.perf_counter()
                 resp = self._session.get(url)
+                self.last_http_latency_sec = time.perf_counter() - t_net
             except (HumanInterventionRequiredError, ScrapingCancelledError):
                 raise
             except Exception as exc:
                 last_exc = exc
+                if use_host_pacer and self._rate_limiter is not None:
+                    self._rate_limiter.backoff(url, profile=self._rate_limit_profile)
                 if self._stop_event is not None and self._stop_event.is_set():
                     raise ScrapingCancelledError("Stopped by user") from exc
                 if attempt >= self._max_retries:
@@ -335,6 +367,8 @@ class ScraplingHttpClient:
             html = response_html(resp)
             reason = detect_http_blocker(status_code, html, url)
             if reason:
+                if use_host_pacer and self._rate_limiter is not None and status_code in (429, 503):
+                    self._rate_limiter.backoff(url, profile=self._rate_limit_profile, factor=2.0)
                 raise HumanInterventionRequiredError(
                     reason=reason,
                     url=url,
@@ -342,6 +376,8 @@ class ScraplingHttpClient:
                 )
             if status_code >= 400:
                 raise RuntimeError(f"HTTP {status_code} for {url}")
+            if use_host_pacer and self._rate_limiter is not None:
+                self._rate_limiter.on_success(url, profile=self._rate_limit_profile)
             return resp
 
         assert last_exc is not None
@@ -420,6 +456,7 @@ def load_sitemap_entries(
     delay_fn: Optional[Callable[[float, float], float]] = None,
     log_fn: Optional[Callable[[str], None]] = None,
     stop_event: Optional[threading.Event] = None,
+    rate_limiter: Optional[HostRateLimiterRegistry] = None,
 ) -> tuple[list[tuple[str, str]], Optional[HumanInterventionRequiredError]]:
     """Load (loc, lastmod) pairs from a sitemap index and matching shards."""
     if stop_event is not None and stop_event.is_set():
@@ -428,16 +465,66 @@ def load_sitemap_entries(
     active_headers = headers or DEFAULT_BROWSER_HEADERS
     delay = delay_fn or BaseScraper.polite_delay
     log = log_fn or (lambda msg: print(msg))
+    use_session = fetcher is _REAL_FETCHER
+    use_host_pacer = (
+        rate_limiter is not None
+        and delay is BaseScraper.polite_delay
+        and (min_delay_sec > 0.0 or max_delay_sec > 0.0)
+    )
+
+    def _fetch_xml_with(client: Any, target_url: str) -> ET.Element:
+        if use_session:
+            resp = client.get(target_url)
+            status_code = int(getattr(resp, "status", 0) or 0)
+            reason = detect_http_blocker(status_code, response_html(resp), target_url)
+            if reason:
+                raise HumanInterventionRequiredError(
+                    reason=f"{reason} while fetching {source_label} sitemap",
+                    url=target_url,
+                )
+            payload = getattr(resp, "body", b"") or b""
+            if reject_empty_202 and status_code == 202 and not payload:
+                raise HumanInterventionRequiredError(
+                    reason=f"HTTP 202 empty WAF challenge response while fetching {source_label} sitemap",
+                    url=target_url,
+                )
+            if status_code >= 400:
+                raise RuntimeError(f"HTTP {status_code} while fetching {target_url}")
+            if payload[:2] == b"\x1f\x8b":
+                payload = gzip.decompress(payload)
+            return ET.fromstring(payload)
+        return fetch_sitemap_xml(
+            target_url,
+            fetcher=fetcher,
+            headers=active_headers,
+            timeout_sec=timeout_sec,
+            source_label=source_label,
+            reject_empty_202=reject_empty_202,
+        )
+
+    def _pace(target_url: str, worker_reqs: int) -> None:
+        if use_host_pacer and rate_limiter is not None:
+            rate_limiter.wait_for(
+                target_url,
+                profile="sitemap",
+                min_delay_sec=min_delay_sec,
+                max_delay_sec=max_delay_sec,
+                stop_event=stop_event,
+            )
+        elif worker_reqs > 0:
+            _interruptible_delay(delay, min_delay_sec, max_delay_sec, stop_event)
 
     log(f"[{source_label}] Fetching sitemap index: {index_url}")
-    index_root = fetch_sitemap_xml(
-        index_url,
-        fetcher=fetcher,
-        headers=active_headers,
-        timeout_sec=timeout_sec,
-        source_label=source_label,
-        reject_empty_202=reject_empty_202,
-    )
+    if use_session:
+        with _REAL_FETCHER_SESSION(
+            headers=active_headers,
+            stealthy_headers=False,
+            timeout=timeout_sec,
+            retries=1,
+        ) as idx_session:
+            index_root = _fetch_xml_with(idx_session, index_url)
+    else:
+        index_root = _fetch_xml_with(fetcher, index_url)
 
     if stop_event is not None and stop_event.is_set():
         return [], None
@@ -474,29 +561,44 @@ def load_sitemap_entries(
         item_count=len(selected_shards),
     ).max_workers
     if workers <= 1 or len(selected_shards) <= 1:
-        for idx, shard_url in enumerate(selected_shards, start=1):
-            if stop_event is not None and stop_event.is_set():
-                break
-            if idx > 1:
-                _interruptible_delay(delay, min_delay_sec, max_delay_sec, stop_event)
+        if use_session:
+            with _REAL_FETCHER_SESSION(
+                headers=active_headers,
+                stealthy_headers=False,
+                timeout=timeout_sec,
+                retries=1,
+            ) as seq_session:
+                for idx, shard_url in enumerate(selected_shards, start=1):
+                    if stop_event is not None and stop_event.is_set():
+                        break
+                    _pace(shard_url, idx - 1)
+                    if stop_event is not None and stop_event.is_set():
+                        break
+                    log(f"[{source_label}] Reading sitemap shard {idx}/{len(selected_shards)}: {shard_url}")
+                    try:
+                        shard_root = _fetch_xml_with(seq_session, shard_url)
+                    except HumanInterventionRequiredError as exc:
+                        partial_error = exc
+                        break
+                    entries = _parse_shard(shard_root)
+                    raw_entries.extend(entries)
+                    log(f"[{source_label}] Loaded {len(entries)} URLs from shard {idx}")
+        else:
+            for idx, shard_url in enumerate(selected_shards, start=1):
                 if stop_event is not None and stop_event.is_set():
                     break
-            log(f"[{source_label}] Reading sitemap shard {idx}/{len(selected_shards)}: {shard_url}")
-            try:
-                shard_root = fetch_sitemap_xml(
-                    shard_url,
-                    fetcher=fetcher,
-                    headers=active_headers,
-                    timeout_sec=timeout_sec,
-                    source_label=source_label,
-                    reject_empty_202=reject_empty_202,
-                )
-            except HumanInterventionRequiredError as exc:
-                partial_error = exc
-                break
-            entries = _parse_shard(shard_root)
-            raw_entries.extend(entries)
-            log(f"[{source_label}] Loaded {len(entries)} URLs from shard {idx}")
+                _pace(shard_url, idx - 1)
+                if stop_event is not None and stop_event.is_set():
+                    break
+                log(f"[{source_label}] Reading sitemap shard {idx}/{len(selected_shards)}: {shard_url}")
+                try:
+                    shard_root = _fetch_xml_with(fetcher, shard_url)
+                except HumanInterventionRequiredError as exc:
+                    partial_error = exc
+                    break
+                entries = _parse_shard(shard_root)
+                raw_entries.extend(entries)
+                log(f"[{source_label}] Loaded {len(entries)} URLs from shard {idx}")
         return raw_entries, partial_error
 
     lock = threading.Lock()
@@ -510,38 +612,62 @@ def load_sitemap_entries(
     def _shard_worker() -> None:
         nonlocal next_idx, partial_error
         worker_reqs = 0
-        while True:
-            with lock:
-                if _should_stop() or next_idx >= len(selected_shards):
-                    return
-                idx = next_idx
-                next_idx += 1
-                shard_url = selected_shards[idx]
-            if worker_reqs > 0:
-                _interruptible_delay(delay, min_delay_sec, max_delay_sec, stop_event)
+        if use_session:
+            with _REAL_FETCHER_SESSION(
+                headers=active_headers,
+                stealthy_headers=False,
+                timeout=timeout_sec,
+                retries=1,
+            ) as worker_session:
+                while True:
+                    with lock:
+                        if _should_stop() or next_idx >= len(selected_shards):
+                            return
+                        idx = next_idx
+                        next_idx += 1
+                        shard_url = selected_shards[idx]
+                    _pace(shard_url, worker_reqs)
+                    if _should_stop():
+                        return
+                    worker_reqs += 1
+                    log(f"[{source_label}] Reading sitemap shard {idx + 1}/{len(selected_shards)}: {shard_url}")
+                    try:
+                        shard_root = _fetch_xml_with(worker_session, shard_url)
+                    except HumanInterventionRequiredError as exc:
+                        with lock:
+                            if partial_error is None:
+                                partial_error = exc
+                            local_stop.set()
+                        return
+                    entries = _parse_shard(shard_root)
+                    with lock:
+                        shard_results[idx] = entries
+                    log(f"[{source_label}] Loaded {len(entries)} URLs from shard {idx + 1}")
+        else:
+            while True:
+                with lock:
+                    if _should_stop() or next_idx >= len(selected_shards):
+                        return
+                    idx = next_idx
+                    next_idx += 1
+                    shard_url = selected_shards[idx]
+                _pace(shard_url, worker_reqs)
                 if _should_stop():
                     return
-            worker_reqs += 1
-            log(f"[{source_label}] Reading sitemap shard {idx + 1}/{len(selected_shards)}: {shard_url}")
-            try:
-                shard_root = fetch_sitemap_xml(
-                    shard_url,
-                    fetcher=fetcher,
-                    headers=active_headers,
-                    timeout_sec=timeout_sec,
-                    source_label=source_label,
-                    reject_empty_202=reject_empty_202,
-                )
-            except HumanInterventionRequiredError as exc:
+                worker_reqs += 1
+                log(f"[{source_label}] Reading sitemap shard {idx + 1}/{len(selected_shards)}: {shard_url}")
+                try:
+                    shard_root = _fetch_xml_with(fetcher, shard_url)
+                except HumanInterventionRequiredError as exc:
+                    with lock:
+                        if partial_error is None:
+                            partial_error = exc
+                        local_stop.set()
+                    return
+                entries = _parse_shard(shard_root)
                 with lock:
-                    if partial_error is None:
-                        partial_error = exc
-                    local_stop.set()
-                return
-            entries = _parse_shard(shard_root)
-            with lock:
-                shard_results[idx] = entries
-            log(f"[{source_label}] Loaded {len(entries)} URLs from shard {idx + 1}")
+                    shard_results[idx] = entries
+                log(f"[{source_label}] Loaded {len(entries)} URLs from shard {idx + 1}")
 
     with ThreadPoolExecutor(max_workers=workers) as ex:
         futures = [ex.submit(_shard_worker) for _ in range(workers)]
@@ -648,7 +774,8 @@ def run_parallel_detail_fetch(
                         local_stop.set()
                     return
                 except Exception as exc:
-                    dt = time.perf_counter() - t0
+                    http_dt = float(getattr(client, "last_http_latency_sec", 0.0) or 0.0)
+                    dt = http_dt if http_dt > 0.0 else (time.perf_counter() - t0)
                     if stop_event is not None and stop_event.is_set():
                         if acquired and controller is not None:
                             controller.release_cancelled()
@@ -670,7 +797,8 @@ def run_parallel_detail_fetch(
                         return
                     continue
 
-                dt = time.perf_counter() - t0
+                http_dt = float(getattr(client, "last_http_latency_sec", 0.0) or 0.0)
+                dt = http_dt if http_dt > 0.0 else (time.perf_counter() - t0)
                 if acquired and controller is not None:
                     controller.release(dt, success=True)
 
@@ -717,6 +845,155 @@ def run_parallel_detail_fetch(
             "(all collected offers are preserved)."
         )
         return collected + remaining
+
+    return collected
+
+
+def run_streaming_detail_fetch(
+    item_queue: queue.Queue[Optional[T]],
+    *,
+    jobs_limit: int,
+    client_factory: Callable[[], ScraplingHttpClient],
+    process_item: Callable[[ScraplingHttpClient, int, int, T], Optional[JobOffer]],
+    on_offer: Optional[Callable[[JobOffer], None]] = None,
+    max_consecutive_errors: int = 5,
+    log_fn: Optional[Callable[[str], None]] = None,
+    source_label: str = "scraper",
+    stop_event: Optional[threading.Event] = None,
+    controller: AdaptiveConcurrencyController,
+    on_limit_reached: Optional[Callable[[], None]] = None,
+    total_hint_fn: Optional[Callable[[], int]] = None,
+) -> list[JobOffer]:
+    """Consume items from a queue concurrently while Stage A is still discovering them."""
+    log = log_fn or (lambda msg: print(msg))
+    workers = max(1, int(controller.max_limit))
+    lock = threading.Lock()
+    local_stop = threading.Event()
+    collected: list[JobOffer] = []
+    blocker_exc: Optional[HumanInterventionRequiredError] = None
+    consecutive_errors = 0
+    stopped_for_instability = False
+    processed_count = 0
+
+    def _should_stop() -> bool:
+        return local_stop.is_set() or (stop_event is not None and stop_event.is_set())
+
+    def _trigger_limit_reached() -> None:
+        if on_limit_reached is not None:
+            on_limit_reached()
+
+    def _worker() -> None:
+        nonlocal blocker_exc, consecutive_errors, stopped_for_instability, processed_count
+        with client_factory() as client:
+            while True:
+                if _should_stop():
+                    return
+                try:
+                    item = item_queue.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    item_queue.put(None)
+                    return
+
+                if _should_stop():
+                    return
+                if not controller.acquire(stop_event=stop_event):
+                    return
+
+                with lock:
+                    if _should_stop() or (jobs_limit > 0 and len(collected) >= jobs_limit):
+                        controller.release_cancelled()
+                        local_stop.set()
+                        _trigger_limit_reached()
+                        return
+                    processed_count += 1
+                    idx = processed_count
+
+                total_hint = total_hint_fn() if total_hint_fn is not None else idx
+                total_display = max(idx, total_hint)
+
+                t0 = time.perf_counter()
+                try:
+                    offer = process_item(client, idx, total_display, item)
+                except ScrapingCancelledError:
+                    controller.release_cancelled()
+                    return
+                except HumanInterventionRequiredError as exc:
+                    controller.release_cancelled()
+                    with lock:
+                        if blocker_exc is None:
+                            blocker_exc = exc
+                        local_stop.set()
+                    _trigger_limit_reached()
+                    return
+                except Exception as exc:
+                    http_dt = float(getattr(client, "last_http_latency_sec", 0.0) or 0.0)
+                    dt = http_dt if http_dt > 0.0 else (time.perf_counter() - t0)
+                    if stop_event is not None and stop_event.is_set():
+                        controller.release_cancelled()
+                        return
+                    controller.release(dt, success=False)
+                    with lock:
+                        consecutive_errors += 1
+                        err_count = consecutive_errors
+                        if err_count >= max_consecutive_errors:
+                            stopped_for_instability = True
+                            local_stop.set()
+                    log(
+                        f"[{source_label}] Warning: failed to fetch detail ({exc}) "
+                        f"[{err_count}/{max_consecutive_errors} consecutive errors]."
+                    )
+                    if err_count >= max_consecutive_errors:
+                        _trigger_limit_reached()
+                        return
+                    continue
+
+                http_dt = float(getattr(client, "last_http_latency_sec", 0.0) or 0.0)
+                dt = http_dt if http_dt > 0.0 else (time.perf_counter() - t0)
+                controller.release(dt, success=True)
+
+                emit_offer: Optional[JobOffer] = None
+                hit_limit = False
+                with lock:
+                    consecutive_errors = 0
+                    if offer is not None:
+                        if jobs_limit > 0 and len(collected) >= jobs_limit:
+                            local_stop.set()
+                            hit_limit = True
+                        else:
+                            collected.append(offer)
+                            emit_offer = offer
+                            if jobs_limit > 0 and len(collected) >= jobs_limit:
+                                local_stop.set()
+                                hit_limit = True
+
+                if emit_offer is not None and on_offer is not None:
+                    on_offer(emit_offer)
+                if hit_limit:
+                    _trigger_limit_reached()
+                    return
+
+    if workers == 1:
+        _worker()
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futures = [ex.submit(_worker) for _ in range(workers)]
+            for fut in futures:
+                fut.result()
+
+    if stop_event is not None and stop_event.is_set() and blocker_exc is None:
+        return collected
+
+    if blocker_exc is not None:
+        blocker_exc.partial_offers = list(collected)
+        raise blocker_exc
+
+    if stopped_for_instability:
+        log(
+            f"[{source_label}] Stopping detail fetch early due to persistent connection instability "
+            "(all collected offers are preserved)."
+        )
 
     return collected
 
@@ -826,6 +1103,7 @@ def run_parallel_work(
         plan,
         log_fn=log,
         source_label=source_label,
+        latency_backoff=(source_profile != "multi_host_api"),
     )
     item_iter = iter(enumerate(items, start=1))
     blocker_exc: list[HumanInterventionRequiredError] = []

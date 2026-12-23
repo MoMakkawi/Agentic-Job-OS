@@ -172,24 +172,35 @@ def build_composite_key(company: str, title: str, location: str) -> tuple[str, s
     )
 
 
-def description_similarity(desc_a: str, desc_b: str) -> float:
-    """Return normalized description similarity in [0.0, 1.0]."""
-    a = normalize_for_similarity(desc_a)
-    b = normalize_for_similarity(desc_b)
+def _normalized_similarity(a: str, b: str, *, cutoff: float = 0.0) -> float:
+    """Return similarity in [0.0, 1.0] for already-normalized description strings."""
     if not a or not b:
         return 0.0
     if a == b:
         return 1.0
 
-    # Length bound short-circuit before running SequenceMatcher.
+    # Length bound short-circuit before running fuzzy ratio.
     min_len, max_len = (len(a), len(b)) if len(a) <= len(b) else (len(b), len(a))
-    if max_len > 0 and (2.0 * min_len) / (min_len + max_len) < 0.70:
-        return (2.0 * min_len) / (min_len + max_len)
+    if max_len > 0:
+        upper_bound = (2.0 * min_len) / (min_len + max_len)
+        if upper_bound < max(0.70, cutoff):
+            return upper_bound
 
     if _rapidfuzz_fuzz is not None:
+        if cutoff > 0.0:
+            score = _rapidfuzz_fuzz.ratio(a, b, score_cutoff=cutoff * 100.0)
+            return float(score) / 100.0 if score else 0.0
         return float(_rapidfuzz_fuzz.ratio(a, b)) / 100.0
 
     return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+
+def description_similarity(desc_a: str, desc_b: str) -> float:
+    """Return normalized description similarity in [0.0, 1.0]."""
+    return _normalized_similarity(
+        normalize_for_similarity(desc_a),
+        normalize_for_similarity(desc_b),
+    )
 
 
 def detect_language(text: str, default: str = "fr") -> str:
@@ -249,7 +260,9 @@ class DedupIndex:
             self._composite_keys[comp_key] = canon_url
 
         if comp_norm and job.description:
-            self._by_company.setdefault(comp_norm, []).append((canon_url, job.description))
+            desc_norm = normalize_for_similarity(job.description)
+            if desc_norm:
+                self._by_company.setdefault(comp_norm, []).append((canon_url, desc_norm))
 
     def remove_url(self, url: str) -> None:
         canon_url = canonicalize_url(url)
@@ -301,8 +314,12 @@ class DedupIndex:
 
         # Layer 3: Fuzzy description match within the same company
         if cand_company_norm and cand_desc_norm:
-            for exist_url, exist_desc in self._by_company.get(cand_company_norm, ()):
-                sim = description_similarity(candidate.description, exist_desc)
+            for exist_url, exist_desc_norm in self._by_company.get(cand_company_norm, ()):
+                sim = _normalized_similarity(
+                    cand_desc_norm,
+                    exist_desc_norm,
+                    cutoff=fuzzy_threshold,
+                )
                 if sim >= fuzzy_threshold:
                     return DedupResult(
                         is_duplicate=True,

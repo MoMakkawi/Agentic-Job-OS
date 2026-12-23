@@ -70,8 +70,8 @@ scraper:
   # jobteaser_fetch_details, and wttj_fetch_details above (override with --listing-only / --fetch-details).
   # 0 = scan ALL sitemap shards (9 JobTeaser + 12 WTTJ) with NO cap on matching jobs.
   listing_only: true
-  min_delay_sec: 1.5
-  max_delay_sec: 3.0
+  min_delay_sec: 0.8
+  max_delay_sec: 1.6
   max_pages: 0
   max_jobs_per_run: 0
   timeout_ms: 25000
@@ -93,6 +93,8 @@ storage:
   # Soft-archive untouched NEW/SHORTLISTED offers not re-seen for 21 days (~7 missed 3-day runs).
   # Keeps dedup history intact so expired offers are not re-inserted as new. Set null to disable.
   expire_stale_days: 21
+  # Disable Excel/CSV exports by default for faster runs (override with --export-tracker).
+  export_tracker: false
 
 # LLM provider for Stage 3 scoring and Stage 4 motivation letter drafting
 llm:
