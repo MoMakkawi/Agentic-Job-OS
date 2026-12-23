@@ -36,15 +36,17 @@ from scrapers.base import HumanInterventionRequiredError, ScrapingCancelledError
 from scrapers.companies import CompanySitesScraper, list_company_classes
 from scrapers.hellowork import HelloWorkScraper
 from scrapers.jobteaser import JobTeaserScraper
+from scrapers.startupmap import StartupMapScraper
 from scrapers.welcometothejungle import WelcomeToTheJungleScraper
 
-BOARD_SOURCES = ("hellowork", "jobteaser", "welcometothejungle")
+BOARD_SOURCES = ("hellowork", "jobteaser", "welcometothejungle", "startupmap")
 
 SCRAPERS = {
     "hellowork": HelloWorkScraper,
     "ats_boards": ATSBoardsScraper,
     "jobteaser": JobTeaserScraper,
     "welcometothejungle": WelcomeToTheJungleScraper,
+    "startupmap": StartupMapScraper,
     "companies": CompanySitesScraper,
 }
 
@@ -95,6 +97,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "ats_boards",
             "jobteaser",
             "welcometothejungle",
+            "startupmap",
             "companies",
         ],
         default="all",

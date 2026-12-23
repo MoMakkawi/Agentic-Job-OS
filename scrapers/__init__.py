@@ -10,6 +10,7 @@ from scrapers.base import (
 from scrapers.companies import CompanySitesScraper
 from scrapers.hellowork import HelloWorkScraper
 from scrapers.jobteaser import JobTeaserScraper
+from scrapers.startupmap import StartupMapScraper
 from scrapers.welcometothejungle import WelcomeToTheJungleScraper
 
 __all__ = [
@@ -20,6 +21,7 @@ __all__ = [
     "HumanInterventionRequiredError",
     "JobTeaserScraper",
     "ScrapingCancelledError",
+    "StartupMapScraper",
     "WelcomeToTheJungleScraper",
     "detect_http_blocker",
 ]

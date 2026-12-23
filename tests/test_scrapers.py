@@ -1936,3 +1936,276 @@ def test_scrapers_respect_stop_event(monkeypatch):
     assert len(ats_offers) == 1
     assert len(ats_calls) == 1
 
+
+def test_canonicalize_url_startupmap():
+    from scrapers.startupmap import extract_startupmap_job_id
+
+    dirty = "http://www.startupmap.one/job/product-manager-mistral-ai-t3edtmsfbd?utm_source=digest#apply"
+    clean = canonicalize_url(dirty)
+    assert clean == "https://www.startupmap.one/job/product-manager-mistral-ai-t3edtmsfbd"
+    assert extract_startupmap_job_id(clean) == "sm-t3edtmsfbd"
+    assert extract_startupmap_job_id("https://startupmap.one/job/custom-slug") == "sm-custom-slug"
+    assert extract_startupmap_job_id("https://example.com/not-startupmap") == ""
+
+
+def test_startupmap_select_hub_urls():
+    from core.filters import JobFilters
+    from scrapers.startupmap import select_startupmap_hub_urls
+
+    locs = [
+        "https://startupmap.one/",
+        "https://startupmap.one/jobs",
+        "https://startupmap.one/jobs/germany",
+        "https://startupmap.one/jobs/germany/product-manager",
+        "https://startupmap.one/jobs/france",
+        "https://startupmap.one/jobs/france/visa-sponsorship",
+        "https://startupmap.one/jobs/france/product-manager",
+        "https://startupmap.one/jobs/france/operations-manager",
+        "https://startupmap.one/jobs/france/project-manager",
+        "https://startupmap.one/jobs/france/backend-engineer",
+        "https://startupmap.one/jobs/paris",
+        "https://startupmap.one/jobs/paris/product",
+        "https://startupmap.one/jobs/paris/internship",
+        "https://startupmap.one/jobs/lyon",
+        "https://startupmap.one/jobs/london/product",
+    ]
+    filters = JobFilters(
+        keywords=["Product Manager", "Operations", "Project Manager"],
+        contract_types=["CDI", "CDD"],
+        france_only=True,
+    )
+    selected = select_startupmap_hub_urls(locs, filters)
+    assert selected[:4] == [
+        "https://startupmap.one/jobs/france/operations-manager",
+        "https://startupmap.one/jobs/france/product-manager",
+        "https://startupmap.one/jobs/france/project-manager",
+        "https://startupmap.one/jobs/paris/product",
+    ]
+    assert "https://startupmap.one/jobs/france" in selected
+    assert "https://startupmap.one/jobs/paris" in selected
+    assert "https://startupmap.one/jobs/lyon" in selected
+    # Excluded: foreign hubs, unrelated engineering hub, visa-sponsorship, internship
+    assert all("germany" not in u and "london" not in u for u in selected)
+    assert all("backend-engineer" not in u and "visa-sponsorship" not in u and "internship" not in u for u in selected)
+
+    # Required city filter narrows city hubs while keeping /jobs/france
+    filters_paris = JobFilters(
+        keywords=["Product Manager"],
+        contract_types=["CDI"],
+        france_only=True,
+        required_locations=["Paris"],
+    )
+    selected_paris = select_startupmap_hub_urls(locs, filters_paris)
+    assert "https://startupmap.one/jobs/lyon" not in selected_paris
+    assert "https://startupmap.one/jobs/paris/product" in selected_paris
+
+
+def test_startupmap_parse_hub_page():
+    from scrapers.startupmap import parse_startupmap_hub_page
+
+    html = """
+    <html>
+      <head>
+        <script type="application/ld+json">{
+          "@context": "https://schema.org",
+          "@graph": [{
+            "@type": "ItemList",
+            "itemListElement": [
+              {"@type": "ListItem", "position": 1, "url": "https://startupmap.one/job/junior-pm-qonto-abc1234567", "name": "Junior PM at Qonto"},
+              {"@type": "ListItem", "position": 2, "url": "https://startupmap.one/job/ops-analyst-dust-def7654321", "name": "Operations Analyst at Dust"}
+            ]
+          }]
+        }</script>
+      </head>
+      <body>
+        <ul>
+          <li><a href="/job/junior-pm-qonto-abc1234567">Junior PM</a> at <a href="/startup/qonto_fr">Qonto</a></li>
+        </ul>
+      </body>
+    </html>
+    """
+    seeds = parse_startupmap_hub_page(html, "https://startupmap.one/jobs/paris/product")
+    assert len(seeds) == 2
+    by_id = {s["job_id"]: s for s in seeds}
+    assert by_id["sm-abc1234567"]["title"] == "Junior PM"
+    assert by_id["sm-abc1234567"]["company"] == "Qonto"
+    assert by_id["sm-abc1234567"]["location"] == "Paris"
+    assert by_id["sm-def7654321"]["title"] == "Operations Analyst"
+    assert by_id["sm-def7654321"]["company"] == "Dust"
+
+
+def test_startupmap_parse_detail_page_jsonld():
+    from scrapers.startupmap import parse_startupmap_detail_page
+
+    url = "https://startupmap.one/job/junior-product-manager-mistral-ai-t3edtmsfbd"
+    html = """
+    <html>
+      <head>
+        <script type="application/ld+json">{
+          "@context": "https://schema.org",
+          "@type": "JobPosting",
+          "title": "Junior Product Manager",
+          "hiringOrganization": {"@type": "Organization", "name": "Mistral AI"},
+          "jobLocation": {"@type": "Place", "address": {"@type": "PostalAddress", "addressLocality": "Paris", "addressCountry": "FR"}},
+          "employmentType": "FULL_TIME",
+          "datePosted": "2026-12-18",
+          "directApply": false,
+          "description": "<p>Join Mistral AI&#39;s product team in Paris. 1-2 years experience required. Fluent English and French (C1).</p>"
+        }</script>
+      </head>
+      <body><h1>Junior Product Manager</h1></body>
+    </html>
+    """
+    parsed = parse_startupmap_detail_page(html, url)
+    assert parsed["job_id"] == "sm-t3edtmsfbd"
+    assert parsed["title"] == "Junior Product Manager"
+    assert parsed["company"] == "Mistral AI"
+    assert parsed["location"] == "Paris"
+    assert parsed["address_country"] == "FR"
+    assert parsed["contract_type"] == "CDI"
+    assert parsed["posted_date"] == "2026-12-18"
+    assert parsed["easy_apply"] == "No"
+    assert parsed["years_required"] == "1-2 years"
+    assert "English" in parsed["required_languages"]
+    assert "French" in parsed["required_languages"]
+    assert "Mistral AI's product team" in parsed["description"]
+
+    # Explicit title hint ("Alternance - ...") beats generic PART_TIME employmentType
+    alt_html = html.replace('"Junior Product Manager"', '"Alternance - Product Manager"').replace(
+        '"FULL_TIME"', '"PART_TIME"'
+    )
+    alt = parse_startupmap_detail_page(alt_html, url)
+    assert alt["contract_type"] == "Alternance"
+
+
+def test_startupmap_scraper_end_to_end_incremental_filtering_and_blocker(monkeypatch):
+    import threading
+    import pytest
+    import scrapers.startupmap as sm_mod
+    from core.models import ScraperSettings
+    from scrapers.base import HumanInterventionRequiredError
+    from scrapers.startupmap import StartupMapScraper
+
+    sitemap_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url><loc>https://startupmap.one/jobs/france/product-manager</loc></url>
+    </urlset>"""
+    jobs_sitemap_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url><loc>https://startupmap.one/job/product-manager-goodco-11111111aa</loc><lastmod>2026-12-22</lastmod></url>
+      <url><loc>https://startupmap.one/job/product-manager-savedco-22222222bb</loc><lastmod>2026-12-21</lastmod></url>
+      <url><loc>https://startupmap.one/job/product-manager-ukco-33333333cc</loc><lastmod>2026-12-20</lastmod></url>
+      <url><loc>https://startupmap.one/job/product-manager-expco-44444444dd</loc><lastmod>2026-12-19</lastmod></url>
+    </urlset>"""
+    hub_html = """<html><body><ul>
+      <li><a href="/job/product-manager-goodco-11111111aa">Junior Product Manager</a> at <a href="/startup/goodco_fr">GoodCo</a></li>
+      <li><a href="/job/product-manager-savedco-22222222bb">Product Manager</a> at <a href="/startup/savedco_fr">SavedCo</a></li>
+      <li><a href="/job/product-manager-ukco-33333333cc">Product Manager</a> at <a href="/startup/ukco_gb">UKCo</a></li>
+      <li><a href="/job/product-manager-expco-44444444dd">Product Manager</a> at <a href="/startup/expco_fr">ExpCo</a></li>
+    </ul></body></html>"""
+
+    def _det(title, org, city, country, ct, desc):
+        return f"""<html><head><script type="application/ld+json">{{
+          "@type":"JobPosting","title":"{title}","hiringOrganization":{{"name":"{org}"}},
+          "jobLocation":{{"address":{{"addressLocality":"{city}","addressCountry":"{country}"}}}},
+          "employmentType":"{ct}","datePosted":"2026-12-22","directApply":false,
+          "description":"<p>{desc}</p>"
+        }}</script></head><body></body></html>""".encode("utf-8")
+
+    class _Resp:
+        def __init__(self, status: int, body: bytes):
+            self.status = status
+            self.body = body
+            self.html_content = body.decode("utf-8", errors="replace")
+
+    class _FakeFetcher:
+        @staticmethod
+        def get(u, **kwargs):
+            if u.endswith("sitemap-jobs.xml"):
+                return _Resp(200, jobs_sitemap_xml)
+            return _Resp(200, sitemap_xml)
+
+    fetched_details = []
+    det_map = {
+        "11111111aa": _det("Junior Product Manager", "GoodCo", "Paris", "FR", "FULL_TIME", "Join GoodCo in Paris with 1-2 years experience. Fluent English."),
+        "33333333cc": _det("Product Manager", "UKCo", "London", "GB", "FULL_TIME", "Join UKCo in London."),
+        "44444444dd": _det("Product Manager", "ExpCo", "Paris", "FR", "FULL_TIME", "Requires 5+ years of product leadership experience."),
+    }
+
+    class _FakeSession:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, u, **kwargs):
+            if "/jobs/" in u:
+                return _Resp(200, hub_html.encode("utf-8"))
+            fetched_details.append(u)
+            for key, body in det_map.items():
+                if key in u:
+                    return _Resp(200, body)
+            return _Resp(404, b"Not Found")
+
+    monkeypatch.setattr(sm_mod, "Fetcher", _FakeFetcher)
+    monkeypatch.setattr(sm_mod, "FetcherSession", _FakeSession)
+    monkeypatch.setattr(StartupMapScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
+
+    cfg = SearchConfig(
+        keywords=["Product Manager"],
+        contract_types=["CDI", "CDD"],
+        france_only=True,
+        entry_level_only=True,
+        max_years_required=3,
+        startupmap_fetch_details=True,
+        scraper=ScraperSettings(concurrency=1),
+    )
+    streamed = []
+    scraper = StartupMapScraper(logger=lambda _: None)
+    scraper.configure_incremental(
+        known_described_urls={"https://startupmap.one/job/product-manager-savedco-22222222bb"},
+        on_offer=streamed.append,
+    )
+    offers = scraper.scrape(cfg, max_pages=1, max_jobs=0)
+    assert len(offers) == 1
+    assert len(streamed) == 1
+    assert offers[0].company == "GoodCo"
+    assert offers[0].source == "startupmap"
+    assert offers[0].contract_type == "CDI"
+    assert offers[0].years_required == "1-2 years"
+    assert not any("22222222bb" in u for u in fetched_details)
+
+    # listing_only=True returns all 4 hub seeds without detail fetches
+    fetched_details.clear()
+    listing = StartupMapScraper(logger=lambda _: None).scrape(cfg, max_pages=1, listing_only=True)
+    assert len(listing) == 4
+    assert fetched_details == []
+    assert any(o.posted_date == "2026-12-22" for o in listing)
+
+    # stop_event already set returns [] immediately
+    ev = threading.Event()
+    ev.set()
+    s_stopped = StartupMapScraper(logger=lambda _: None)
+    s_stopped.set_stop_event(ev)
+    assert s_stopped.scrape(cfg, max_pages=1) == []
+
+    # HTTP 429 on detail raises HumanInterventionRequiredError preserving partial offers
+    class _BlockedSession(_FakeSession):
+        def get(self, u, **kwargs):
+            if "/jobs/" in u:
+                return _Resp(200, hub_html.encode("utf-8"))
+            if "11111111aa" in u:
+                return _Resp(200, det_map["11111111aa"])
+            return _Resp(429, b"Too Many Requests")
+
+    monkeypatch.setattr(sm_mod, "FetcherSession", _BlockedSession)
+    with pytest.raises(HumanInterventionRequiredError) as exc_info:
+        StartupMapScraper(logger=lambda _: None).scrape(cfg, max_pages=1)
+    assert "429" in exc_info.value.reason
+    assert len(exc_info.value.partial_offers) == 4
+    assert any(o.company == "GoodCo" and len(o.description) >= 40 for o in exc_info.value.partial_offers)
+

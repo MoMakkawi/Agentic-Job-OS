@@ -120,6 +120,7 @@ class SearchConfig:
             "ats_boards",
             "jobteaser",
             "welcometothejungle",
+            "startupmap",
         ]
     )
     ats_boards: list[ATSBoardConfig] = field(default_factory=list)
@@ -129,9 +130,12 @@ class SearchConfig:
     jobteaser_sitemap_url: str = "https://assets-cf.jobteaser.com/sitemaps/sitemap.xml"
     wttj_sitemap_url: str = "https://www.welcometothejungle.com/sitemaps/index.xml.gz"
     hellowork_url: str = "https://www.hellowork.com/fr-fr/emploi/recherche.html"
+    startupmap_sitemap_url: str = "https://startupmap.one/sitemap.xml"
+    startupmap_jobs_sitemap_url: str = "https://startupmap.one/sitemap-jobs.xml"
     hellowork_fetch_details: bool = True
     jobteaser_fetch_details: bool = True
     wttj_fetch_details: bool = True
+    startupmap_fetch_details: bool = True
     filters_path: str = ""
     keywords: list[str] = field(
         default_factory=lambda: [
@@ -369,7 +373,7 @@ def load_config(
             str(s).strip().lower()
             for s in (
                 raw.get("sources")
-                or ["hellowork", "ats_boards", "jobteaser", "welcometothejungle"]
+                or ["hellowork", "ats_boards", "jobteaser", "welcometothejungle", "startupmap"]
             )
         ],
         ats_boards=ats_boards,
@@ -380,9 +384,16 @@ def load_config(
         ),
         wttj_sitemap_url=str(raw.get("wttj_sitemap_url", SearchConfig.wttj_sitemap_url)),
         hellowork_url=str(raw.get("hellowork_url", SearchConfig.hellowork_url)),
+        startupmap_sitemap_url=str(
+            raw.get("startupmap_sitemap_url", SearchConfig.startupmap_sitemap_url)
+        ),
+        startupmap_jobs_sitemap_url=str(
+            raw.get("startupmap_jobs_sitemap_url", SearchConfig.startupmap_jobs_sitemap_url)
+        ),
         hellowork_fetch_details=bool(raw.get("hellowork_fetch_details", True)),
         jobteaser_fetch_details=bool(raw.get("jobteaser_fetch_details", True)),
         wttj_fetch_details=bool(raw.get("wttj_fetch_details", True)),
+        startupmap_fetch_details=bool(raw.get("startupmap_fetch_details", True)),
         filters_path=resolved_filters_path,
         keywords=parsed_filters.keywords,
         contract_types=parsed_filters.contract_types,

@@ -66,7 +66,7 @@ _EN_STOPWORDS = {
 _FR_DIACRITICS_RE = re.compile(r"[éèêëàâäîïôöùûüÿçœæ]", re.IGNORECASE)
 _WORD_RE = re.compile(r"[a-zàâäéèêëîïôöùûüÿçœæ']+", re.IGNORECASE)
 _DETAIL_URL_RE = re.compile(
-    r"(?:/job-offers/[^/]+|/companies/[^/]+/jobs/[^/]+|/fr-fr/emplois/\d+\.html)",
+    r"(?:/job-offers/[^/]+|/companies/[^/]+/jobs/[^/]+|/fr-fr/emplois/\d+\.html|/job/[^/]+)",
     re.IGNORECASE,
 )
 
@@ -83,6 +83,7 @@ def canonicalize_url(url: str) -> str:
         "jobteaser.com" in parts.netloc.lower()
         or "welcometothejungle.com" in parts.netloc.lower()
         or "hellowork.com" in parts.netloc.lower()
+        or "startupmap.one" in parts.netloc.lower()
     ):
         scheme = "https"
     netloc = parts.netloc.lower()
