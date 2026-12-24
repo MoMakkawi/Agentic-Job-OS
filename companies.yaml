@@ -23,3 +23,11 @@ companies:
     enabled: true
   zf:
     enabled: true
+  autoliv:
+    enabled: true
+  garrett:
+    enabled: true
+  phinia:
+    enabled: true
+  valeo:
+    enabled: true

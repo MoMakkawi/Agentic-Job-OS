@@ -192,8 +192,10 @@ class BaseCompanyScraper(ABC):
             or ""
         ).strip()
         location = cleaned_location
-        if not location and detail and detail.location:
-            location = self.normalize_location(detail.location, listing.all_locations)
+        if (not location or location.lower() == "france") and detail and detail.location:
+            detail_loc = self.normalize_location(detail.location, listing.all_locations)
+            if detail_loc:
+                location = detail_loc
 
         source_tag = f"company:{self.meta.slug}"
         language = detect_language(description or listing.title, default="en")

@@ -6,7 +6,7 @@
 
 - **Branch:** `main`
 - **Last updated:** 2026-12-24
-- **Test baseline:** All 170 unit/integration tests passing (`python -m pytest -q`)
+- **Test baseline:** All 174 unit/integration tests passing (`python -m pytest -q`)
 - **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1` installed, SQLite WAL (`jobs.db`)
 
 ## Architecture Snapshot
@@ -14,7 +14,7 @@
 - **Sources (7):**
   - Part 1 (Job Boards): `hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`
   - Shared ATS APIs: `ats_boards` (Ashby, Greenhouse, Lever, SmartRecruiters)
-  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/`: `adient`, `antolin`, `aptiv`, `aumovio`, `bosch`, `forvia`, `marelli`, `orange`, `zf`; reusable `adapters/`: `eightfold`, `phenom`, `smartrecruiters`, `successfactors`, `workday`)
+  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/`: `adient`, `antolin`, `aptiv`, `aumovio`, `autoliv`, `bosch`, `forvia`, `garrett`, `marelli`, `orange`, `phinia`, `valeo`, `zf`; reusable `adapters/`: `eightfold`, `oracle_cloud`, `phenom`, `smartrecruiters`, `successfactors`, `teamtailor`, `workday`)
 - **Concurrency & Rate Limiting (`core/concurrency.py`, `scrapers/base.py`):**
   - Auto AIMD concurrency measuring **pure HTTP RTT** (`last_http_latency_sec`, never `polite_delay`).
   - Rolling latency baseline (`deque(maxlen=30)`), faster ramp-up, `latency_backoff=False` for heterogeneous `multi_host_api` pools.
@@ -83,6 +83,11 @@
     - Promoted Bosch from `config.yaml`'s `ats_boards` to `scrapers/companies/sites/bosch.py` (`BoschScraper`, `sr_slug="BoschGroup"`, `bosch-<refNumber>` job IDs) to avoid duplicate scraping during `--source all`.
     - Created `scrapers/companies/sites/zf.py` (`ZfScraper`, `https://jobs.zf.com`, Table View, `locale="en_US"`).
     - Enabled `bosch` and `zf` in `companies.yaml`, added 2 end-to-end tests in `tests/test_company_scrapers.py` (170 total passing), and verified live concurrent dry-run (`bosch: scanned=24, matched=1, kept=0, 1.1s`; `zf: scanned=7, matched=0, kept=0, 1.2s`).
+13. **Added Autoliv, Garrett Motion, PHINIA & Valeo Direct Company Scrapers + Teamtailor & Oracle Cloud Adapters**
+    - Updated `BaseCompanyScraper._build_offer` in `scrapers/companies/base.py` to upgrade generic `"France"` location when Stage B returns a specific city.
+    - Created reusable `scrapers/companies/adapters/teamtailor.py` (`TeamtailorCompanyScraper`: `/jobs` HTML pagination + JSON-LD `JobPosting` detail parsing) and `scrapers/companies/adapters/oracle_cloud.py` (`OracleCloudCompanyScraper`: `recruitingCEJobRequisitions` parallel REST pagination + `recruitingCEJobRequisitionDetails` detail fetch).
+    - Created `autoliv.py` (Teamtailor), `garrett.py` (Oracle Cloud `CX_2001`), `phinia.py` (Workday `PHINIA_Careers`), and `valeo.py` (Workday `valeo_jobs`) under `scrapers/companies/sites/` and enabled all 4 in `companies.yaml`.
+    - Added 4 unit/integration tests in `tests/test_company_scrapers.py` (174 total passing) and verified live concurrent dry-run (`autoliv: 5/1/1, 3.0s`; `garrett: 75/0/0, 5.0s`; `phinia: 6/1/0, 2.4s`; `valeo: 128/7/3, 10.3s`).
 
 ## Key Decisions & Gotchas
 

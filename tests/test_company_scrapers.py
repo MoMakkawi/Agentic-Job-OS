@@ -31,6 +31,13 @@ from scrapers.companies.adapters.eightfold import (
     parse_eightfold_detail,
     parse_eightfold_listing,
 )
+from scrapers.companies.adapters.oracle_cloud import (
+    build_oracle_detail_url,
+    build_oracle_list_url,
+    build_oracle_public_url,
+    parse_oracle_detail,
+    parse_oracle_listing,
+)
 from scrapers.companies.adapters.phenom import (
     build_phenom_detail_payload,
     build_phenom_search_payload,
@@ -54,6 +61,11 @@ from scrapers.companies.adapters.successfactors import (
     parse_successfactors_listings,
     parse_successfactors_total,
 )
+from scrapers.companies.adapters.teamtailor import (
+    build_teamtailor_list_url,
+    parse_teamtailor_detail,
+    parse_teamtailor_listings,
+)
 from scrapers.companies.adapters.workday import (
     build_workday_detail_url,
     build_workday_list_url,
@@ -68,10 +80,14 @@ from scrapers.companies.sites.adient import AdientScraper, clean_adient_location
 from scrapers.companies.sites.antolin import AntolinScraper
 from scrapers.companies.sites.aptiv import AptivScraper, clean_aptiv_location
 from scrapers.companies.sites.aumovio import AumovioScraper
+from scrapers.companies.sites.autoliv import AutolivScraper
 from scrapers.companies.sites.bosch import BoschScraper
 from scrapers.companies.sites.forvia import ForviaScraper, clean_forvia_location
+from scrapers.companies.sites.garrett import GarrettScraper
 from scrapers.companies.sites.marelli import MarelliScraper
 from scrapers.companies.sites.orange import OrangeScraper, clean_orange_location
+from scrapers.companies.sites.phinia import PhiniaScraper, clean_phinia_location
+from scrapers.companies.sites.valeo import ValeoScraper, clean_valeo_location
 from scrapers.companies.sites.zf import ZfScraper
 
 
@@ -645,6 +661,12 @@ def test_cli_list_companies_boards_and_company_filter(tmp_path: Path, monkeypatc
     assert "marelli" in out
     assert "bosch" in out
     assert "zf" in out
+    assert "autoliv" in out
+    assert "teamtailor" in out
+    assert "garrett" in out
+    assert "oracle_cloud" in out
+    assert "phinia" in out
+    assert "valeo" in out
     assert "orange" in out
     assert "phenom" in out
     assert "adient" in out
@@ -2225,3 +2247,294 @@ def test_bosch_and_zf_scrape_company_end_to_end(monkeypatch):
     assert zf_offers[0].location == "Puteaux"
     assert zf_offers[0].posted_date == "2026-12-19"
     assert zf_offers[0].easy_apply == "Yes"
+
+
+# ---------------------------------------------------------------------------
+# Teamtailor (Autoliv), Oracle Cloud (Garrett), Workday (PHINIA & Valeo) tests
+# ---------------------------------------------------------------------------
+
+
+def test_registry_auto_discovers_autoliv_garrett_phinia_valeo():
+    discovered = discover_companies()
+    for slug, cls in (
+        ("autoliv", AutolivScraper),
+        ("garrett", GarrettScraper),
+        ("phinia", PhiniaScraper),
+        ("valeo", ValeoScraper),
+    ):
+        assert slug in discovered
+        assert get_company_class(slug) is cls
+        assert any(c is cls for c in list_company_classes())
+
+
+def test_teamtailor_and_autoliv_scrape_company(monkeypatch):
+    assert build_teamtailor_list_url("https://careerfrance.autoliv.com/") == "https://careerfrance.autoliv.com/jobs"
+    assert build_teamtailor_list_url("https://careerfrance.autoliv.com", page=2) == "https://careerfrance.autoliv.com/jobs?page=2"
+
+    list_html = """
+    <ul>
+      <li>
+        <a href="https://careerfrance.autoliv.com/jobs/8764836-development-and-application-project-manager">
+          <span>Development and Application Project Manager</span>
+          <span>Engineering</span> · <span>Autoliv LIVB</span> · <span>On-site</span>
+        </a>
+      </li>
+      <li>
+        <a href="https://careerfrance.autoliv.com/jobs/8764836-development-and-application-project-manager">Duplicate card</a>
+      </li>
+    </ul>
+    """
+    rows, has_next = parse_teamtailor_listings(list_html, AutolivScraper.meta, current_page=1)
+    assert len(rows) == 1
+    assert has_next is False
+    assert rows[0].external_id == "8764836"
+    assert rows[0].location == "Autoliv LIVB"
+    assert rows[0].description == ""
+
+    detail_html = """
+    <html><head>
+      <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "JobPosting",
+        "title": "Development and Application Project Manager",
+        "datePosted": "2026-11-19T07:40:44+01:00",
+        "employmentType": "FULL_TIME",
+        "description": "<p>Junior Project Manager role in France. English and French.</p>",
+        "jobLocation": [{
+          "@type": "Place",
+          "address": {
+            "@type": "PostalAddress",
+            "addressLocality": "Pont-de-Buis-lès-Quimerch",
+            "postalCode": "29590",
+            "addressCountry": "FR"
+          }
+        }]
+      }
+      </script>
+    </head><body></body></html>
+    """
+    det = parse_teamtailor_detail(detail_html, AutolivScraper.meta)
+    assert det.contract_type == "CDI"
+    assert det.posted_date == "2026-11-19"
+    assert "Pont-de-Buis-lès-Quimerch" in det.location
+    assert det.location.endswith(", France")
+
+    def _handler(url: str) -> _FakeResponse:
+        if url.endswith("/jobs"):
+            return _FakeResponse(200, list_html)
+        if url.endswith("/8764836-development-and-application-project-manager"):
+            return _FakeResponse(200, detail_html)
+        raise AssertionError(url)
+
+    monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakeSession(_handler))
+    cfg = _sample_config()
+    cfg.scraper.concurrency = 1
+    offers, res = AutolivScraper().scrape_company(cfg)
+    assert res.scanned == 1
+    assert res.collected == 1
+    assert offers[0].job_id == "autoliv-8764836"
+    assert offers[0].source == "company:autoliv"
+    assert offers[0].contract_type == "CDI"
+    assert offers[0].posted_date == "2026-11-19"
+    assert offers[0].easy_apply == "Yes"
+    assert "Pont-de-Buis-lès-Quimerch" in offers[0].location
+
+
+def test_oracle_cloud_and_garrett_scrape_company(monkeypatch):
+    assert "limit=25,offset=50" in build_oracle_list_url(
+        "https://ehth.fa.em2.oraclecloud.com", "CX_2001", offset=50, limit=100
+    )
+    assert "ById;Id=%2214329%22,siteNumber=CX_2001" in build_oracle_detail_url(
+        "https://ehth.fa.em2.oraclecloud.com", "CX_2001", "14329"
+    )
+    assert (
+        build_oracle_public_url("https://ehth.fa.em2.oraclecloud.com", "CX_2001", "14329")
+        == "https://ehth.fa.em2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_2001/job/14329"
+    )
+
+    def _handler(url: str) -> _FakeResponse:
+        if "recruitingCEJobRequisitions" in url:
+            if "offset=0" in url:
+                return _FakeResponse(
+                    200,
+                    {
+                        "items": [
+                            {
+                                "TotalJobsCount": 2,
+                                "requisitionList": [
+                                    {
+                                        "Id": "14328",
+                                        "Title": "Project Manager",
+                                        "PrimaryLocation": "Bucuresti, Romania",
+                                        "PrimaryLocationCountry": "RO",
+                                        "PostedDate": "2026-12-24",
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                )
+            if "offset=1" in url:
+                return _FakeResponse(
+                    200,
+                    {
+                        "items": [
+                            {
+                                "TotalJobsCount": 2,
+                                "requisitionList": [
+                                    {
+                                        "Id": "14329",
+                                        "Title": "Project Manager",
+                                        "PrimaryLocation": "Thaon-les-Vosges",
+                                        "PrimaryLocationCountry": "FR",
+                                        "PostedDate": "2026-12-20",
+                                        "WorkplaceType": "Hybrid",
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                )
+        if "recruitingCEJobRequisitionDetails" in url:
+            return _FakeResponse(
+                200,
+                {
+                    "items": [
+                        {
+                            "ExternalDescriptionStr": "<p>CDI Project Manager in France.</p>",
+                            "ExternalQualificationsStr": "<p>French and English. 2 years experience.</p>",
+                            "PrimaryLocation": "Thaon-les-Vosges",
+                            "PrimaryLocationCountry": "FR",
+                            "ExternalPostedStartDate": "2026-12-20",
+                        }
+                    ]
+                },
+            )
+        raise AssertionError(url)
+
+    monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakeSession(_handler))
+    cfg = _sample_config()
+    cfg.scraper.concurrency = 1
+    offers, res = GarrettScraper().scrape_company(cfg)
+    assert res.scanned == 2
+    assert res.matched_listings == 1
+    assert res.collected == 1
+    assert offers[0].job_id == "garrett-14329"
+    assert offers[0].source == "company:garrett"
+    assert offers[0].location == "Thaon-les-Vosges, France"
+    assert "CDI Project Manager in France." in offers[0].description
+
+
+def test_phinia_and_valeo_location_cleanup_and_scrape(monkeypatch):
+    assert clean_phinia_location("Blois,  Plant,  PS  - France") == "Blois, France"
+    assert clean_phinia_location("Cergy - France") == "Cergy, France"
+    assert clean_valeo_location("Étaples") == "Étaples, France"
+    assert clean_valeo_location("Châtellerault") == "Châtellerault, France"
+    assert clean_valeo_location("Munich") == "Munich"
+    assert clean_valeo_location("Paris, France") == "Paris, France"
+
+    cfg = _sample_config()
+    cfg.scraper.concurrency = 1
+
+    # PHINIA Workday scrape
+    def _phinia_post(url: str, body: dict[str, Any], headers: Optional[dict[str, str]]) -> _FakeResponse:
+        if body["limit"] == 1:
+            return _FakeResponse(
+                200,
+                {
+                    "total": 1,
+                    "jobPostings": [],
+                    "facets": [
+                        {
+                            "facetParameter": "Location_Country",
+                            "descriptor": "Country",
+                            "values": [{"id": "fr-id", "descriptor": "France"}],
+                        }
+                    ],
+                },
+            )
+        return _FakeResponse(
+            200,
+            {
+                "total": 1,
+                "jobPostings": [
+                    {
+                        "title": "Project Manager",
+                        "externalPath": "/job/Blois/PM_R2026-0900",
+                        "locationsText": "Blois,  Plant,  PS  - France",
+                        "bulletFields": ["R2026-0900"],
+                    }
+                ],
+            },
+        )
+
+    def _phinia_get(url: str) -> _FakeResponse:
+        return _FakeResponse(
+            200,
+            {
+                "jobPostingInfo": {
+                    "jobDescription": "<p>Junior Project Manager CDI in Blois. French and English.</p>",
+                    "startDate": "2026-12-20",
+                }
+            },
+        )
+
+    monkeypatch.setattr(
+        comp_base, "FetcherSession", lambda **kw: _FakeMixedSession(_phinia_get, _phinia_post)
+    )
+    p_offers, p_res = PhiniaScraper().scrape_company(cfg)
+    assert p_res.collected == 1
+    assert p_offers[0].job_id == "phinia-R2026-0900"
+    assert p_offers[0].location == "Blois"
+
+    # Valeo Workday scrape (bare French city name 'Étaples')
+    def _valeo_post(url: str, body: dict[str, Any], headers: Optional[dict[str, str]]) -> _FakeResponse:
+        if body["limit"] == 1:
+            return _FakeResponse(
+                200,
+                {
+                    "total": 1,
+                    "jobPostings": [],
+                    "facets": [
+                        {
+                            "facetParameter": "locationCountry",
+                            "descriptor": "Country",
+                            "values": [{"id": "fr-id", "descriptor": "France"}],
+                        }
+                    ],
+                },
+            )
+        return _FakeResponse(
+            200,
+            {
+                "total": 1,
+                "jobPostings": [
+                    {
+                        "title": "Product Manager",
+                        "externalPath": "/job/Etaples/PM_REQ2026099999",
+                        "locationsText": "Étaples",
+                        "bulletFields": ["REQ2026099999"],
+                    }
+                ],
+            },
+        )
+
+    def _valeo_get(url: str) -> _FakeResponse:
+        return _FakeResponse(
+            200,
+            {
+                "jobPostingInfo": {
+                    "jobDescription": "<p>Junior Product Manager CDI in Etaples. French and English.</p>",
+                    "startDate": "2026-12-21",
+                }
+            },
+        )
+
+    monkeypatch.setattr(
+        comp_base, "FetcherSession", lambda **kw: _FakeMixedSession(_valeo_get, _valeo_post)
+    )
+    v_offers, v_res = ValeoScraper().scrape_company(cfg)
+    assert v_res.collected == 1
+    assert v_offers[0].job_id == "valeo-REQ2026099999"
+    assert v_offers[0].location == "Étaples, France"
