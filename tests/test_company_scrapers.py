@@ -69,6 +69,7 @@ from scrapers.companies.sites.antolin import AntolinScraper
 from scrapers.companies.sites.aptiv import AptivScraper, clean_aptiv_location
 from scrapers.companies.sites.aumovio import AumovioScraper
 from scrapers.companies.sites.forvia import ForviaScraper, clean_forvia_location
+from scrapers.companies.sites.marelli import MarelliScraper
 from scrapers.companies.sites.orange import OrangeScraper, clean_orange_location
 
 
@@ -639,6 +640,7 @@ def test_cli_list_companies_boards_and_company_filter(tmp_path: Path, monkeypatc
     out = capsys.readouterr().out
     assert "forvia" in out
     assert "eightfold" in out
+    assert "marelli" in out
     assert "orange" in out
     assert "phenom" in out
     assert "adient" in out
@@ -2006,3 +2008,108 @@ def test_antolin_blocker_preserves_partial(monkeypatch):
         AntolinScraper().scrape_company(cfg)
     assert len(exc_info.value.partial_offers) == 1
     assert exc_info.value.partial_offers[0].job_id == "antolin-101"
+
+
+# ---------------------------------------------------------------------------
+# SuccessFactors Tile View & Marelli direct-company scraper tests
+# ---------------------------------------------------------------------------
+
+
+def test_registry_auto_discovers_marelli():
+    discovered = discover_companies()
+    assert "marelli" in discovered
+    assert get_company_class("marelli") is MarelliScraper
+    assert any(cls is MarelliScraper for cls in list_company_classes())
+
+
+def test_successfactors_tile_view_and_postal_fr_location():
+    assert parse_successfactors_total('<span id="tile-search-results-label">Showing 1 to 15 of 72 Jobs</span>') == 72
+    assert parse_successfactors_total('<span id="tile-search-results-label">Showing 1 Job</span>') == 1
+
+    assert clean_successfactors_location("Saint-Julien-du-Sault, FR, 89330") == "Saint-Julien-du-Sault, France"
+    assert clean_successfactors_location("London, GB, W1S 3DJ") == "London, GB, W1S 3DJ"
+
+    tile_html = """
+    <ul id="job-tile-list">
+      <li class="job-tile job-id-1377716157" data-url="/job/London-HR-Governance-W1S-3DJ/1377716157/">
+        <div class="sub-section-desktop">
+          <a class="jobTitle-link" href="/job/London-HR-Governance-W1S-3DJ/1377716157/">HR Governance Specialist</a>
+          <div id="job-1377716157-desktop-section-location-value">London, GB, W1S 3DJ</div>
+        </div>
+        <div class="sub-section-mobile">
+          <a class="jobTitle-link" href="/job/London-HR-Governance-W1S-3DJ/1377716157/">HR Governance Specialist</a>
+          <div id="job-1377716157-mobile-section-location-value">London, GB, W1S 3DJ</div>
+        </div>
+      </li>
+      <li class="job-tile job-id-1377716158" data-url="/job/Saint-Julien-Project-Manager/1377716158/">
+        <div class="sub-section-desktop">
+          <a class="jobTitle-link" href="/job/Saint-Julien-Project-Manager/1377716158/">Project Manager</a>
+          <div id="job-1377716158-desktop-section-location-value">Saint-Julien-du-Sault, FR, 89330</div>
+          <div id="job-1377716158-desktop-section-date-value">Dec 20, 2026</div>
+        </div>
+      </li>
+    </ul>
+    """
+    rows = parse_successfactors_listings(tile_html, MarelliScraper.meta)
+    assert len(rows) == 2
+    assert rows[0].external_id == "1377716157"
+    assert rows[0].location == "London, GB, W1S 3DJ"
+    assert rows[1].external_id == "1377716158"
+    assert rows[1].location == "Saint-Julien-du-Sault, FR, 89330"
+    assert rows[1].posted_date == "2026-12-20"
+    assert rows[1].url == "https://jobs.marelli.com/job/Saint-Julien-Project-Manager/1377716158"
+
+
+def test_marelli_scrape_company_tile_view_filters_and_detail(monkeypatch):
+    cfg = _sample_config()
+    cfg.scraper.concurrency = 1
+
+    def _handler(url: str) -> _FakeResponse:
+        if "/search/?" in url:
+            return _FakeResponse(
+                200,
+                """
+                <span id="tile-search-results-label">Showing 1 to 2 of 2 Jobs</span>
+                <ul id="job-tile-list">
+                  <li class="job-tile" data-url="/job/London-Project-Manager/1377716157/">
+                    <div class="sub-section-desktop">
+                      <a class="jobTitle-link" href="/job/London-Project-Manager/1377716157/">Project Manager</a>
+                      <div id="job-1377716157-desktop-section-location-value">London, GB, W1S 3DJ</div>
+                    </div>
+                  </li>
+                  <li class="job-tile" data-url="/job/Saint-Julien-Project-Manager/1377716158/">
+                    <div class="sub-section-desktop">
+                      <a class="jobTitle-link" href="/job/Saint-Julien-Project-Manager/1377716158/">Project Manager</a>
+                      <div id="job-1377716158-desktop-section-location-value">Saint-Julien-du-Sault, FR, 89330</div>
+                    </div>
+                  </li>
+                </ul>
+                """,
+            )
+        if url.endswith("/1377716158"):
+            return _FakeResponse(
+                200,
+                """
+                <meta itemprop="datePosted" content="Wed Dec 16 00:00:00 UTC 2026">
+                <a class="apply" href="/talentcommunity/apply/1377716158/?locale=en_US">Apply now</a>
+                <span class="jobdescription"><p>Junior Project Manager CDI in Saint-Julien-du-Sault. English and French.</p></span>
+                """,
+            )
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakeSession(_handler))
+
+    offers, res = MarelliScraper().scrape_company(cfg)
+    assert res.scanned == 2
+    assert res.matched_listings == 1
+    assert res.collected == 1
+    assert res.status == "ok"
+
+    offer = offers[0]
+    assert offer.job_id == "marelli-1377716158"
+    assert offer.source == "company:marelli"
+    assert offer.company == "Marelli"
+    assert offer.location == "Saint-Julien-du-Sault, France"
+    assert offer.posted_date == "2026-12-16"
+    assert offer.easy_apply == "Yes"
+    assert "Junior Project Manager CDI in Saint-Julien-du-Sault." in offer.description

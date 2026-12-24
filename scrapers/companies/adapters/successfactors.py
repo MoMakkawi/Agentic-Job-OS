@@ -28,11 +28,13 @@ from scrapers.companies.base import BaseCompanyScraper
 from scrapers.companies.models import CompanyMeta, RawJobDetail, RawListing
 
 _PAGINATION_TOTAL_RE = re.compile(r"(?:of|de|sur|von|di)\s+(\d[\d,.\s]*)", re.IGNORECASE)
+_SHOWING_SINGLE_RE = re.compile(r"\bshowing\s+(\d[\d,.\s]*)\s+jobs?\b", re.IGNORECASE)
 _JOB_ID_URL_RE = re.compile(r"/(\d+)/?(?:[?#].*)?$")
 _SF_FULL_DATE_RE = re.compile(
     r"^[A-Za-z]{3}\s+([A-Za-z]{3})\s+(\d{1,2})\s+\d{2}:\d{2}:\d{2}\s+[A-Z]+\s+(\d{4})$"
 )
 _FR_SUFFIX_RE = re.compile(r",\s*FR\s*$", re.IGNORECASE)
+_FR_POSTAL_SUFFIX_RE = re.compile(r",\s*FR\s*,\s*[\w-]+\s*$", re.IGNORECASE)
 
 
 def _resolve_sf_country_code(location: str) -> str:
@@ -98,11 +100,11 @@ def parse_successfactors_date(raw: str) -> str:
 
 
 def parse_successfactors_total(html: str) -> int:
-    """Extract total result count from SuccessFactors `.paginationLabel`."""
+    """Extract total result count from SuccessFactors table or tile result labels."""
     if not html:
         return 0
     doc = Selector(html)
-    labels = doc.css(".paginationLabel")
+    labels = doc.css(".paginationLabel, #tile-search-results-label")
     for el in labels:
         txt = str(el.get_all_text(separator=" ", strip=True) or "").strip()
         m = _PAGINATION_TOTAL_RE.search(txt)
@@ -110,23 +112,37 @@ def parse_successfactors_total(html: str) -> int:
             digits = re.sub(r"\D+", "", m.group(1))
             if digits:
                 return int(digits)
+        m_single = _SHOWING_SINGLE_RE.search(txt)
+        if m_single:
+            digits = re.sub(r"\D+", "", m_single.group(1))
+            if digits:
+                return int(digits)
     return 0
 
 
 def clean_successfactors_location(raw_location: str) -> str:
-    """Expand trailing ', FR' (or standalone 'FR') to 'France' for reliable geo matching."""
+    """Expand trailing ', FR' (or ', FR, <postal>' / standalone 'FR') to 'France'."""
     raw = " ".join((raw_location or "").split()).strip()
     if not raw:
         return ""
     if raw.upper() == "FR":
         return "France"
+    if _FR_POSTAL_SUFFIX_RE.search(raw):
+        return _FR_POSTAL_SUFFIX_RE.sub(", France", raw)
     if _FR_SUFFIX_RE.search(raw):
         return _FR_SUFFIX_RE.sub(", France", raw)
     return raw
 
 
+def _tile_field_text(scope: Any, primary_css: str, fallback_css: str) -> str:
+    els = scope.css(primary_css) or scope.css(fallback_css)
+    if not els:
+        return ""
+    return str(els[0].get_all_text(separator=" ", strip=True) or "").strip()
+
+
 def parse_successfactors_listings(html: str, meta: CompanyMeta) -> list[RawListing]:
-    """Parse `tr.data-row` rows from a SuccessFactors RMK search results page."""
+    """Parse `tr.data-row` (table view) or `li.job-tile` (tile view) from SuccessFactors RMK."""
     if not html:
         return []
     doc = Selector(html)
@@ -155,6 +171,55 @@ def parse_successfactors_listings(html: str, meta: CompanyMeta) -> list[RawListi
         raw_date = str(date_els[0].get_all_text(separator=" ", strip=True) or "").strip() if date_els else ""
         dept_els = row.css("span.jobDepartment")
         dept = str(dept_els[0].get_all_text(separator=" ", strip=True) or "").strip() if dept_els else ""
+
+        listings.append(
+            RawListing(
+                external_id=external_id,
+                title=title,
+                url=clean_url,
+                location=raw_loc,
+                posted_date=parse_successfactors_date(raw_date),
+                department=dept,
+                description="",
+            )
+        )
+
+    if listings:
+        return listings
+
+    for tile in doc.css("li.job-tile"):
+        desktop = tile.css("div.sub-section-desktop")
+        scope = desktop[0] if desktop else tile
+        links = scope.css("a.jobTitle-link")
+        if not links:
+            continue
+        link = links[0]
+        title = str(link.get_all_text(separator=" ", strip=True) or "").strip()
+        href = str(link.attrib.get("href") or tile.attrib.get("data-url") or "").strip()
+        if not title or not href:
+            continue
+        clean_url = canonicalize_url(urljoin(root, href))
+        if not clean_url:
+            continue
+
+        m_id = _JOB_ID_URL_RE.search(clean_url)
+        external_id = m_id.group(1) if m_id else clean_url.rstrip("/").rsplit("/", 1)[-1]
+
+        raw_loc = _tile_field_text(
+            scope,
+            "div[id$='-location-value']",
+            "div.section-field.location div",
+        )
+        raw_date = _tile_field_text(
+            scope,
+            "div[id$='-date-value']",
+            "div.section-field.date div",
+        )
+        dept = _tile_field_text(
+            scope,
+            "div[id$='-department-value']",
+            "div.section-field.department div",
+        )
 
         listings.append(
             RawListing(

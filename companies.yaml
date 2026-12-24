@@ -32,3 +32,8 @@ companies:
     # location: "France"
     # max_pages: 0
     # max_jobs: 0
+  marelli:
+    enabled: true
+    # location: "France"
+    # max_pages: 0
+    # max_jobs: 0
