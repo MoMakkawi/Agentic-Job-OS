@@ -31,7 +31,16 @@ from scrapers.companies.adapters.eightfold import (
     parse_eightfold_detail,
     parse_eightfold_listing,
 )
+from scrapers.companies.adapters.phenom import (
+    build_phenom_detail_payload,
+    build_phenom_search_payload,
+    build_phenom_widgets_url,
+    normalize_phenom_contract,
+    parse_phenom_detail,
+    parse_phenom_listing,
+)
 from scrapers.companies.sites.forvia import ForviaScraper, clean_forvia_location
+from scrapers.companies.sites.orange import OrangeScraper, clean_orange_location
 
 
 class _FakeResponse:
@@ -601,6 +610,8 @@ def test_cli_list_companies_boards_and_company_filter(tmp_path: Path, monkeypatc
     out = capsys.readouterr().out
     assert "forvia" in out
     assert "eightfold" in out
+    assert "orange" in out
+    assert "phenom" in out
     assert not (tmp_path / "jobs.db").exists()
 
     # --source boards runs ONLY Part 1 job boards
@@ -641,3 +652,372 @@ def test_cli_list_companies_boards_and_company_filter(tmp_path: Path, monkeypatc
     )
     assert rc == 0
     assert seen_filter == ["forvia", "orange"]
+
+
+# ---------------------------------------------------------------------------
+# Phenom People adapter & Orange direct company scraper tests
+# ---------------------------------------------------------------------------
+
+
+class _FakePostSession:
+    def __init__(self, post_handler) -> None:
+        self._post_handler = post_handler
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def get(self, url: str) -> _FakeResponse:
+        raise AssertionError(f"Unexpected GET {url}")
+
+    def post(self, url: str, json: Any = None, headers: Optional[dict[str, str]] = None) -> _FakeResponse:
+        return self._post_handler(url, json, headers)
+
+
+def test_registry_auto_discovers_orange():
+    discovered = discover_companies()
+    assert "orange" in discovered
+    assert get_company_class("orange") is OrangeScraper
+    assert any(cls is OrangeScraper for cls in list_company_classes())
+
+
+def test_scrapling_http_client_post_json_and_blocker():
+    captured: list[tuple[str, Any, Optional[dict[str, str]]]] = []
+
+    def _handler(url: str, body: Any, headers: Optional[dict[str, str]]) -> _FakeResponse:
+        captured.append((url, body, headers))
+        if "blocked" in url:
+            return _FakeResponse(429, "Too Many Requests")
+        return _FakeResponse(200, {"ok": True, "echo": body})
+
+    with ScraplingHttpClient(
+        session_factory=lambda **kw: _FakePostSession(_handler),
+        headers={"Accept": "application/json"},
+        timeout_sec=10.0,
+        min_delay_sec=0.0,
+        max_delay_sec=0.0,
+        source_label="test:post",
+    ) as client:
+        data = client.post_json("https://orange.jobs/widgets", json_body={"ddoKey": "refineSearch"})
+        assert data == {"ok": True, "echo": {"ddoKey": "refineSearch"}}
+        assert captured[0][0] == "https://orange.jobs/widgets"
+        assert captured[0][1] == {"ddoKey": "refineSearch"}
+        assert captured[0][2] is not None
+        assert captured[0][2]["Content-Type"] == "application/json"
+        assert captured[0][2]["Accept"] == "application/json"
+
+        with pytest.raises(HumanInterventionRequiredError, match="HTTP 429"):
+            client.post_json("https://orange.jobs/blocked", json_body={"x": 1})
+
+
+def test_phenom_builders_and_parsers():
+    assert build_phenom_widgets_url("https://orange.jobs/") == "https://orange.jobs/widgets"
+    assert build_phenom_widgets_url("https://orange.jobs", "api/widgets") == "https://orange.jobs/api/widgets"
+
+    search_body = build_phenom_search_payload(
+        lang="fr_fr",
+        country="fr",
+        from_offset=100,
+        size=100,
+        selected_fields={"country": ["FRANCE"]},
+    )
+    assert search_body["ddoKey"] == "refineSearch"
+    assert search_body["from"] == 100
+    assert search_body["size"] == 100
+    assert search_body["selected_fields"] == {"country": ["FRANCE"]}
+
+    detail_body = build_phenom_detail_payload(
+        lang="fr_fr",
+        country="fr",
+        job_seq_no="OYVOCZGBCTS202656272EXTERNALFRFR",
+    )
+    assert detail_body == {
+        "lang": "fr_fr",
+        "deviceType": "desktop",
+        "country": "fr",
+        "pageName": "job",
+        "ddoKey": "jobDetail",
+        "jobSeqNo": "OYVOCZGBCTS202656272EXTERNALFRFR",
+        "siteType": "external",
+    }
+
+    assert normalize_phenom_contract("CDI") == "CDI"
+    assert normalize_phenom_contract("CDD") == "CDD"
+    assert normalize_phenom_contract("Stage") == "Stage"
+    assert normalize_phenom_contract("Apprentissage") == "Alternance"
+    assert normalize_phenom_contract("Autre") == ""
+    assert normalize_phenom_contract("Non spécifié") == ""
+
+    listing = parse_phenom_listing(
+        {
+            "jobId": "CTS-2026-56272",
+            "reqId": "CTS-2026-56272",
+            "jobSeqNo": "OYVOCZGBCTS202656272EXTERNALFRFR",
+            "title": "Chef de projet Digital Transformation",
+            "location": "CHÂTILLON,FRANCE",
+            "multi_location": ["CHÂTILLON,FRANCE", "PARIS,FRANCE"],
+            "contractType": "CDI",
+            "postedDate": "2026-12-17T13:23:55.000+0000",
+            "descriptionTeaser": "A very long teaser description that must never replace the full description.",
+            "category": "IT & Ingénierie",
+            "company": "Orange SA",
+            "workModel": "Hybride",
+            "externalApply": False,
+        },
+        OrangeScraper.meta,
+        job_url_prefix="https://orange.jobs/fr/fr/job",
+    )
+    assert listing is not None
+    assert listing.url == "https://orange.jobs/fr/fr/job/CTS-2026-56272"
+    assert listing.description == ""
+    assert listing.extra["job_seq_no"] == "OYVOCZGBCTS202656272EXTERNALFRFR"
+    assert listing.extra["external_apply"] is False
+
+    detail = parse_phenom_detail(
+        {
+            "jobDetail": {
+                "data": {
+                    "job": {
+                        "description": "<p>Full role description &amp; missions.</p>",
+                        "contractType": "CDI",
+                        "location": "CHÂTILLON,FRANCE",
+                        "postedDate": "2026-12-17T13:23:55.000+0000",
+                        "applyUrl": "https://careers-jobin.icims.com/jobs/1/login",
+                        "workModel": "Hybride",
+                    }
+                }
+            }
+        }
+    )
+    assert detail.description == "Full role description & missions."
+    assert detail.contract_type == "CDI"
+    assert detail.apply_url == "https://careers-jobin.icims.com/jobs/1/login"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("PARIS 13E ARRONDISSEMENT,FRANCE", "Paris 13e Arrondissement, France"),
+        ("CHÂTILLON,FRANCE", "Châtillon, France"),
+        ("CESSON-SÉVIGNÉ,FRANCE", "Cesson-Sévigné, France"),
+        ("AIX-EN-PROVENCE,FRANCE", "Aix-en-Provence, France"),
+        ("FLEURY-LES-AUBRAIS,FRANCE", "Fleury-les-Aubrais, France"),
+        ("DRAGUIGNAN (83), PROVENCE-COTE D'AZUR, FRANCE", "Draguignan, France"),
+        ("GIVORS (69), AUVERGNE-RHÔNE-ALPES, FRANCE", "Givors, France"),
+        ("NON SPÉCIFIÉ,FRANCE", "France"),
+        ("COPENHAGEN,DENMARK", "Copenhagen, Denmark"),
+    ],
+)
+def test_clean_orange_location_real_formats(raw: str, expected: str):
+    assert clean_orange_location(raw) == expected
+
+
+def test_orange_scrape_company_pagination_filters_and_easy_apply(monkeypatch):
+    cfg = _sample_config()
+    cfg.scraper.concurrency = 1
+    seen_payloads: list[dict[str, Any]] = []
+
+    def _handler(url: str, body: dict[str, Any], headers: Optional[dict[str, str]]) -> _FakeResponse:
+        assert url == "https://orange.jobs/widgets"
+        seen_payloads.append(body)
+        ddo = body.get("ddoKey")
+        if ddo == "refineSearch":
+            assert body["selected_fields"] == {"country": ["FRANCE"]}
+            offset = body["from"]
+            if offset == 0:
+                return _FakeResponse(
+                    200,
+                    {
+                        "refineSearch": {
+                            "totalHits": 5,
+                            "data": {
+                                "jobs": [
+                                    {
+                                        "jobId": "CTS-2026-100",
+                                        "reqId": "CTS-2026-100",
+                                        "jobSeqNo": "SEQ100",
+                                        "title": "Chef de projet Digital Transformation",
+                                        "location": "CHÂTILLON,FRANCE",
+                                        "contractType": "CDI",
+                                        "postedDate": "2026-12-20T10:00:00.000+0000",
+                                        "descriptionTeaser": "Long teaser should still trigger detail fetch call.",
+                                        "externalApply": False,
+                                    },
+                                    {
+                                        "jobId": "STG-2026-200",
+                                        "reqId": "STG-2026-200",
+                                        "jobSeqNo": "SEQ200",
+                                        "title": "Product Manager",
+                                        "location": "PARIS,FRANCE",
+                                        "contractType": "Stage",
+                                    },
+                                    {
+                                        "jobId": "SR-2026-300",
+                                        "reqId": "SR-2026-300",
+                                        "jobSeqNo": "SEQ300",
+                                        "title": "Senior Product Manager",
+                                        "location": "LYON,FRANCE",
+                                        "contractType": "CDI",
+                                    },
+                                ]
+                            },
+                        }
+                    },
+                )
+            if offset == 3:
+                return _FakeResponse(
+                    200,
+                    {
+                        "refineSearch": {
+                            "totalHits": 5,
+                            "data": {
+                                "jobs": [
+                                    {
+                                        "jobId": "IOS-2026-400",
+                                        "reqId": "IOS-2026-400",
+                                        "jobSeqNo": "SEQ400",
+                                        "title": "Digital Transformation Project Manager",
+                                        "location": "PARIS 13E ARRONDISSEMENT,FRANCE",
+                                        "contractType": "CDI",
+                                        "postedDate": "2026-12-21T10:00:00.000+0000",
+                                        "applyUrl": "https://careers-jobin.icims.com/jobs/400/login",
+                                        "externalApply": True,
+                                    },
+                                    {
+                                        "jobId": "KNOWN-2026-500",
+                                        "reqId": "KNOWN-2026-500",
+                                        "jobSeqNo": "SEQ500",
+                                        "title": "Product Manager",
+                                        "location": "NANTES,FRANCE",
+                                        "contractType": "CDI",
+                                    },
+                                ]
+                            },
+                        }
+                    },
+                )
+            raise AssertionError(f"Unexpected offset: {offset}")
+
+        if ddo == "jobDetail":
+            seq = body["jobSeqNo"]
+            if seq == "SEQ100":
+                return _FakeResponse(
+                    200,
+                    {
+                        "jobDetail": {
+                            "data": {
+                                "job": {
+                                    "description": "<p>CDI chef de projet transformation digitale à Châtillon. Français et anglais.</p>",
+                                    "contractType": "CDI",
+                                    "applyUrl": None,
+                                }
+                            }
+                        }
+                    },
+                )
+            if seq == "SEQ400":
+                return _FakeResponse(
+                    200,
+                    {
+                        "jobDetail": {
+                            "data": {
+                                "job": {
+                                    "description": "<p>Junior Digital Transformation Project Manager in Paris. English &amp; French.</p>",
+                                    "contractType": "CDI",
+                                    "applyUrl": "https://careers-jobin.icims.com/jobs/400/login",
+                                }
+                            }
+                        }
+                    },
+                )
+            raise AssertionError(f"Unexpected detail seq: {seq}")
+
+        raise AssertionError(f"Unexpected ddoKey: {ddo}")
+
+    monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakePostSession(_handler))
+
+    offers, res = OrangeScraper().scrape_company(
+        cfg,
+        known_described_urls={"https://orange.jobs/fr/fr/job/KNOWN-2026-500"},
+    )
+    assert res.scanned == 5
+    assert res.matched_listings == 3
+    assert res.skipped_known == 1
+    assert res.collected == 2
+    assert res.status == "ok"
+
+    search_offsets = [p["from"] for p in seen_payloads if p["ddoKey"] == "refineSearch"]
+    assert search_offsets == [0, 3]
+    detail_seqs = {p["jobSeqNo"] for p in seen_payloads if p["ddoKey"] == "jobDetail"}
+    assert detail_seqs == {"SEQ100", "SEQ400"}
+
+    by_id = {o.job_id: o for o in offers}
+    assert set(by_id) == {"orange-CTS-2026-100", "orange-IOS-2026-400"}
+    assert by_id["orange-CTS-2026-100"].source == "company:orange"
+    assert by_id["orange-CTS-2026-100"].easy_apply == "Yes"
+    assert by_id["orange-CTS-2026-100"].location == "Chatillon"
+
+    assert by_id["orange-IOS-2026-400"].source == "company:orange"
+    assert by_id["orange-IOS-2026-400"].easy_apply == "No"
+    assert by_id["orange-IOS-2026-400"].location == "Paris"
+    assert "English & French" in by_id["orange-IOS-2026-400"].description
+
+
+def test_orange_blocker_preserves_partial(monkeypatch):
+    cfg = _sample_config()
+    cfg.scraper.concurrency = 1
+
+    def _handler(url: str, body: dict[str, Any], headers: Optional[dict[str, str]]) -> _FakeResponse:
+        if body["ddoKey"] == "refineSearch":
+            return _FakeResponse(
+                200,
+                {
+                    "refineSearch": {
+                        "totalHits": 2,
+                        "data": {
+                            "jobs": [
+                                {
+                                    "jobId": "CTS-1",
+                                    "reqId": "CTS-1",
+                                    "jobSeqNo": "SEQ1",
+                                    "title": "Product Manager",
+                                    "location": "PARIS,FRANCE",
+                                    "contractType": "CDI",
+                                },
+                                {
+                                    "jobId": "CTS-2",
+                                    "reqId": "CTS-2",
+                                    "jobSeqNo": "SEQ2",
+                                    "title": "Project Manager",
+                                    "location": "LYON,FRANCE",
+                                    "contractType": "CDI",
+                                },
+                            ]
+                        },
+                    }
+                },
+            )
+        if body["jobSeqNo"] == "SEQ1":
+            return _FakeResponse(
+                200,
+                {
+                    "jobDetail": {
+                        "data": {
+                            "job": {
+                                "description": "<p>Junior Product Manager in Paris. English and French.</p>"
+                            }
+                        }
+                    }
+                },
+            )
+        if body["jobSeqNo"] == "SEQ2":
+            return _FakeResponse(429, "Too Many Requests")
+        raise AssertionError(body)
+
+    monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakePostSession(_handler))
+    with pytest.raises(HumanInterventionRequiredError) as exc_info:
+        OrangeScraper().scrape_company(cfg)
+    assert len(exc_info.value.partial_offers) == 1
+    assert exc_info.value.partial_offers[0].job_id == "orange-CTS-1"

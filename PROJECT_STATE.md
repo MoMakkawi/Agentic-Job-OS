@@ -6,7 +6,7 @@
 
 - **Branch:** `main`
 - **Last updated:** 2026-12-24
-- **Test baseline:** All 126 unit/integration tests passing (`python -m pytest -q`)
+- **Test baseline:** All 140 unit/integration tests passing (`python -m pytest -q`)
 - **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1` installed, SQLite WAL (`jobs.db`)
 
 ## Architecture Snapshot
@@ -14,7 +14,7 @@
 - **Sources (7):**
   - Part 1 (Job Boards): `hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`
   - Shared ATS APIs: `ats_boards` (Ashby, Greenhouse, Lever, SmartRecruiters)
-  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/` + reusable `adapters/`)
+  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/`: `forvia`, `orange`; reusable `adapters/`: `eightfold`, `phenom`)
 - **Concurrency & Rate Limiting (`core/concurrency.py`, `scrapers/base.py`):**
   - Auto AIMD concurrency measuring **pure HTTP RTT** (`last_http_latency_sec`, never `polite_delay`).
   - Rolling latency baseline (`deque(maxlen=30)`), faster ramp-up, `latency_backoff=False` for heterogeneous `multi_host_api` pools.
@@ -54,6 +54,11 @@
    - Removed DB maintenance CLI flags (`--prune-non-matching`, `--remove-duplicates`, `--backfill-extract`, `_run_maintenance`) and their backing helpers (`prune_non_matching_new`, `delete_duplicates`, `matches_stored_job`).
    - Removed unreferenced helpers (`RunCheckpoint.get_progress`, `description_similarity`, `load_filters`).
    - Kept LLM/CV scoring, motivation letters, and Excel/CSV export support (`export_tracker: false` in `config.yaml`).
+6. **Added Orange Direct Company Scraper & Reusable Phenom People Adapter**
+   - Added `ScraplingHttpClient.post_json(...)` (refactored via `_request_response` and `_decode_json_response`) while keeping existing `GET` 1-arg `_session.get(url)` compatibility.
+   - Created reusable Phenom People adapter `scrapers/companies/adapters/phenom.py` (`PhenomCompanyScraper`, `refineSearch` pagination with parallel fan-out, and `jobDetail` fetch keyed by `jobSeqNo`).
+   - Created `scrapers/companies/sites/orange.py` (`OrangeScraper`, tenant `OYVOCZGB`, `https://orange.jobs/fr/fr`, French location cleanup, `orange-<reqId>` job IDs) and enabled `orange` in `companies.yaml`.
+   - Added 14 new unit/integration tests in `tests/test_company_scrapers.py` (140 total passing) and verified live dry-run (`scanned=375, matched=23, kept=3` in `2.6s`).
 
 ## Key Decisions & Gotchas
 

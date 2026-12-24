@@ -314,10 +314,13 @@ class ScraplingHttpClient:
             self._cm = None
             self._session = None
 
-    def _get_response(
+    def _request_response(
         self,
+        method: str,
         url: str,
         *,
+        json_body: Any = None,
+        headers: Optional[dict[str, str]] = None,
         partial_offers: Optional[list[JobOffer]] = None,
     ) -> Any:
         self.last_http_latency_sec = 0.0
@@ -353,6 +356,7 @@ class ScraplingHttpClient:
         last_exc: Optional[Exception] = None
         attempt = 0
         recovered_count = 0
+        http_method = method.upper()
         while attempt <= self._max_retries:
             if self._stop_event is not None and self._stop_event.is_set():
                 raise ScrapingCancelledError("Stopped by user")
@@ -366,7 +370,17 @@ class ScraplingHttpClient:
                 )
             try:
                 t_net = time.perf_counter()
-                resp = self._session.get(url)
+                if http_method == "GET":
+                    resp = self._session.get(url)
+                elif http_method == "POST":
+                    kwargs: dict[str, Any] = {}
+                    if json_body is not None:
+                        kwargs["json"] = json_body
+                    if headers:
+                        kwargs["headers"] = headers
+                    resp = self._session.post(url, **kwargs)
+                else:
+                    raise ValueError(f"Unsupported HTTP method: {method}")
                 self.last_http_latency_sec = time.perf_counter() - t_net
             except (HumanInterventionRequiredError, ScrapingCancelledError, NetworkOfflineError):
                 raise
@@ -424,6 +438,25 @@ class ScraplingHttpClient:
         assert last_exc is not None
         raise last_exc
 
+    def _get_response(
+        self,
+        url: str,
+        *,
+        partial_offers: Optional[list[JobOffer]] = None,
+    ) -> Any:
+        return self._request_response("GET", url, partial_offers=partial_offers)
+
+    @staticmethod
+    def _decode_json_response(resp: Any) -> Any:
+        body = getattr(resp, "body", b"")
+        if isinstance(body, (bytes, bytearray)) and body:
+            return json.loads(body.decode("utf-8", errors="replace"))
+        if isinstance(body, str) and body.strip():
+            return json.loads(body)
+        if callable(getattr(resp, "json", None)):
+            return resp.json()
+        raise ValueError("Empty API response body")
+
     def get(
         self,
         url: str,
@@ -439,14 +472,30 @@ class ScraplingHttpClient:
         partial_offers: Optional[list[JobOffer]] = None,
     ) -> Any:
         resp = self._get_response(url, partial_offers=partial_offers)
-        body = getattr(resp, "body", b"")
-        if isinstance(body, (bytes, bytearray)) and body:
-            return json.loads(body.decode("utf-8", errors="replace"))
-        if isinstance(body, str) and body.strip():
-            return json.loads(body)
-        if callable(getattr(resp, "json", None)):
-            return resp.json()
-        raise ValueError("Empty API response body")
+        return self._decode_json_response(resp)
+
+    def post_json(
+        self,
+        url: str,
+        *,
+        json_body: Any = None,
+        headers: Optional[dict[str, str]] = None,
+        partial_offers: Optional[list[JobOffer]] = None,
+    ) -> Any:
+        req_headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if headers:
+            req_headers.update(headers)
+        resp = self._request_response(
+            "POST",
+            url,
+            json_body=json_body,
+            headers=req_headers,
+            partial_offers=partial_offers,
+        )
+        return self._decode_json_response(resp)
 
 
 def fetch_sitemap_xml(
