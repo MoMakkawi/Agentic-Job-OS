@@ -688,7 +688,6 @@ class ATSBoardsScraper(BaseScraper):
         max_pages: Optional[int] = None,
         max_jobs: Optional[int] = None,
         keyword_override: Optional[str] = None,
-        listing_only: Optional[bool] = None,
     ) -> list[JobOffer]:
         boards = config.ats_boards or []
         if not boards:

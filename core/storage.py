@@ -11,7 +11,7 @@ import threading
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Iterator, Optional
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -92,7 +92,6 @@ _STATUS_FILLS = {
     JobStatus.NEW.value: PatternFill("solid", fgColor="FFF2CC"),
     JobStatus.DUPLICATE.value: PatternFill("solid", fgColor="E6E6E6"),
     JobStatus.REJECTED.value: PatternFill("solid", fgColor="F4CCCC"),
-    JobStatus.EXPIRED.value: PatternFill("solid", fgColor="EFEFEF"),
 }
 
 _ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
@@ -379,9 +378,8 @@ class JobStorage:
                         WHEN 'APPLIED' THEN 3
                         WHEN 'NEW' THEN 4
                         WHEN 'REJECTED' THEN 5
-                        WHEN 'EXPIRED' THEN 6
-                        WHEN 'DUPLICATE' THEN 7
-                        ELSE 8
+                        WHEN 'DUPLICATE' THEN 6
+                        ELSE 7
                     END,
                     COALESCE(match_score, -1) DESC,
                     fetched_at DESC,
@@ -614,79 +612,6 @@ class JobStorage:
                 """,
                 (JobStatus.DUPLICATE.value, dedup_reason, duplicate_of, now_iso, url),
             )
-
-    def expire_stale_jobs(
-        self,
-        stale_days: int,
-        *,
-        now: Optional[datetime] = None,
-    ) -> int:
-        """Soft-archive untouched NEW/SHORTLISTED rows not re-seen for `stale_days`.
-
-        Preserves dedup history (never deletes rows) and never touches APPLIED,
-        DRAFTED, REJECTED, or DUPLICATE rows.
-        """
-        if stale_days <= 0:
-            return 0
-        ref = now or datetime.now(timezone.utc)
-        now_iso = ref.replace(microsecond=0).isoformat()
-        target_statuses = (JobStatus.NEW.value, JobStatus.SHORTLISTED.value)
-
-        with self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT url, COALESCE(NULLIF(last_seen_at, ''), fetched_at) AS seen_ts
-                FROM jobs
-                WHERE status IN (?, ?)
-                """,
-                target_statuses,
-            ).fetchall()
-
-            to_expire: list[str] = []
-            for row in rows:
-                seen_dt = _parse_iso_date(str(row["seen_ts"] or ""))
-                if seen_dt is None:
-                    continue
-                if (ref.date() - seen_dt.date()).days >= stale_days:
-                    to_expire.append(str(row["url"]))
-
-            if not to_expire:
-                return 0
-
-            conn.executemany(
-                """
-                UPDATE jobs
-                SET status = ?, updated_at = ?
-                WHERE url = ? AND status IN (?, ?)
-                """,
-                [
-                    (JobStatus.EXPIRED.value, now_iso, url, *target_statuses)
-                    for url in to_expire
-                ],
-            )
-            return len(to_expire)
-
-    def prune_non_matching_new(self, keep_fn: Callable[[JobOffer], bool]) -> int:
-        """Delete NEW rows that fail keep_fn. Never deletes SHORTLISTED, DRAFTED, APPLIED, or REJECTED."""
-        new_jobs = self.get_jobs_by_status(JobStatus.NEW.value)
-        to_delete = [j.url for j in new_jobs if not keep_fn(j)]
-        if not to_delete:
-            return 0
-        with self._connect() as conn:
-            conn.executemany(
-                "DELETE FROM jobs WHERE url = ? AND status = ?",
-                [(url, JobStatus.NEW.value) for url in to_delete],
-            )
-        return len(to_delete)
-
-    def delete_duplicates(self) -> int:
-        """Delete all rows marked DUPLICATE from SQLite and return the number deleted."""
-        with self._connect() as conn:
-            cursor = conn.execute(
-                "DELETE FROM jobs WHERE status = ?",
-                (JobStatus.DUPLICATE.value,),
-            )
-            return cursor.rowcount
 
     @staticmethod
     def reset_database(

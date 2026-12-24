@@ -126,7 +126,6 @@ def test_main_enriches_existing_undescribed_jobteaser_row(tmp_path, monkeypatch)
                 "contract_types": ["CDI"],
                 "cv_path": str(cv_path),
                 "min_match_score": 50,
-                "jobteaser_fetch_details": True,
                 "storage": {
                     "db_path": str(db_path),
                     "excel_path": str(xlsx_path),
@@ -175,7 +174,7 @@ def test_main_enriches_existing_undescribed_jobteaser_row(tmp_path, monkeypatch)
             assert jt_url not in (known_described_urls or set())
             self._on_offer = on_offer
 
-        def scrape(self, config, max_pages=None, max_jobs=None, keyword_override=None, listing_only=None):
+        def scrape(self, config, max_pages=None, max_jobs=None, keyword_override=None):
             if self._on_offer is not None:
                 self._on_offer(enriched)
             return [enriched]
@@ -216,7 +215,6 @@ def test_main_catch_only_and_recurring_resighting_touch_seen(tmp_path: Path, mon
                     "excel_path": str(xlsx_path),
                     "csv_path": str(csv_path),
                     "letters_dir": str(tmp_path / "letters"),
-                    "expire_stale_days": 21,
                 },
                 "llm": {"provider": "heuristic"},
             }
@@ -265,54 +263,6 @@ def test_main_catch_only_and_recurring_resighting_touch_seen(tmp_path: Path, mon
     assert len(rows) == 1
     assert rows[0].times_seen == 2
     assert rows[0].status == JobStatus.NEW.value
-
-
-def test_main_expire_stale_days_flag_soft_archives_old_new_rows(tmp_path: Path):
-    import yaml
-    import main as main_mod
-
-    db_path = tmp_path / "jobs.db"
-    cfg_path = tmp_path / "config.yaml"
-    cfg_path.write_text(
-        yaml.safe_dump(
-            {
-                "sources": ["hellowork"],
-                "storage": {
-                    "db_path": str(db_path),
-                    "excel_path": str(tmp_path / "jobs_tracker.xlsx"),
-                    "csv_path": str(tmp_path / "jobs_tracker.csv"),
-                },
-                "llm": {"provider": "heuristic"},
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    storage = JobStorage(db_path)
-    old_job = JobOffer(
-        job_id="hw-old",
-        source="hellowork",
-        title="Junior PMO",
-        company="OldCo",
-        location="Paris",
-        contract_type="CDI",
-        posted_date="2026-10-01",
-        url="https://www.hellowork.com/fr-fr/emplois/101.html",
-        description="Old PMO role description with plenty of characters to be realistic.",
-        language="en",
-        fetched_at="2026-10-01T10:00:00+00:00",
-        content_hash=compute_content_hash("Old PMO role description with plenty of characters to be realistic."),
-        status=JobStatus.NEW.value,
-    )
-    storage.insert_job(old_job)
-
-    assert (
-        main_mod.main(
-            ["--config", str(cfg_path), "--skip-scrape", "--catch-only", "--expire-stale-days", "14"]
-        )
-        == 0
-    )
-    assert storage.find_job(url=old_job.url).status == JobStatus.EXPIRED.value
 
 
 def test_main_reset_db_flag_backs_up_and_rebuilds_fresh_db(tmp_path: Path):
@@ -392,7 +342,6 @@ def test_main_enriches_existing_undescribed_wttj_row(tmp_path: Path, monkeypatch
                 "contract_types": ["CDI"],
                 "cv_path": str(cv_path),
                 "min_match_score": 50,
-                "wttj_fetch_details": True,
                 "storage": {
                     "db_path": str(db_path),
                     "excel_path": str(xlsx_path),
@@ -438,7 +387,7 @@ def test_main_enriches_existing_undescribed_wttj_row(tmp_path: Path, monkeypatch
             assert wttj_url not in (known_described_urls or set())
             self._on_offer = on_offer
 
-        def scrape(self, config, max_pages=None, max_jobs=None, keyword_override=None, listing_only=None):
+        def scrape(self, config, max_pages=None, max_jobs=None, keyword_override=None):
             if self._on_offer is not None:
                 self._on_offer(enriched)
             return [enriched]

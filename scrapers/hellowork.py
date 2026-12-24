@@ -397,17 +397,11 @@ class HelloWorkScraper(BaseScraper):
         max_pages: Optional[int] = None,
         max_jobs: Optional[int] = None,
         keyword_override: Optional[str] = None,
-        listing_only: Optional[bool] = None,
     ) -> list[JobOffer]:
         raw_pages = config.scraper.max_pages if max_pages is None else max_pages
         pages_limit = raw_pages if (raw_pages and raw_pages > 0) else 0
         raw_jobs = config.scraper.max_jobs_per_run if max_jobs is None else max_jobs
         jobs_limit = raw_jobs if (raw_jobs and raw_jobs > 0) else 0
-        fetch_details = (
-            (not listing_only)
-            if listing_only is not None
-            else bool(config.hellowork_fetch_details)
-        )
         timeout_sec = max(15.0, config.scraper.timeout_ms / 1000.0)
         is_sequential = config.scraper.concurrency == 1
 
@@ -417,7 +411,7 @@ class HelloWorkScraper(BaseScraper):
             else (deduplicate_search_keywords(config.keywords) or [""])
         )
         checkpoint = self._checkpoint
-        if fetch_details and checkpoint is not None and not keyword_override:
+        if checkpoint is not None and not keyword_override:
             done_units = checkpoint.get_completed_units(self.source_name)
             before_kw = len(active_keywords)
             active_keywords = [kw for kw in active_keywords if f"kw:{kw}" not in done_units]
@@ -428,7 +422,6 @@ class HelloWorkScraper(BaseScraper):
                     f"({len(active_keywords)} remaining)."
                 )
         filters = filters_from_config(config)
-        accepted_langs = {l.strip().lower() for l in (filters.languages_accepted or [])}
 
         matched_seeds: list[dict[str, str]] = []
         seen_ids: set[str] = set()
@@ -437,7 +430,7 @@ class HelloWorkScraper(BaseScraper):
         detail_queue: Optional[queue.Queue[Optional[dict[str, str]]]] = None
         skipped_known_count = 0
         pending_from_checkpoint: list[dict[str, str]] = []
-        if fetch_details and checkpoint is not None:
+        if checkpoint is not None:
             for seed in checkpoint.load_pending_candidates(self.source_name):
                 canon = canonicalize_url(str(seed.get("url") or ""))
                 if not canon:
@@ -486,11 +479,6 @@ class HelloWorkScraper(BaseScraper):
                     break
                 if pages_limit and page_num > pages_limit:
                     break
-                if jobs_limit and not fetch_details:
-                    with seed_lock:
-                        if len(matched_seeds) >= jobs_limit * 3:
-                            completed_cleanly = False
-                            break
                 search_url = build_search_url(
                     base_url=config.hellowork_url,
                     keyword=kw,
@@ -555,7 +543,7 @@ class HelloWorkScraper(BaseScraper):
                                     self.source_name, [(canonicalize_url(seed["url"]), seed)]
                                 )
                             detail_queue.put(seed)
-                    elif checkpoint is not None and fetch_details and not self._should_skip_url(seed["url"]):
+                    elif checkpoint is not None and not self._should_skip_url(seed["url"]):
                         checkpoint.save_candidates(
                             self.source_name, [(canonicalize_url(seed["url"]), seed)]
                         )
@@ -570,7 +558,6 @@ class HelloWorkScraper(BaseScraper):
 
             if (
                 completed_cleanly
-                and fetch_details
                 and checkpoint is not None
                 and not keyword_override
                 and not self._is_stopped()
@@ -579,7 +566,7 @@ class HelloWorkScraper(BaseScraper):
                 checkpoint.mark_unit_done(self.source_name, f"kw:{kw}")
 
         def _filter_known_seeds(seeds: list[dict[str, str]]) -> list[dict[str, str]]:
-            if not (fetch_details and (self._known_described_urls or self._cached_skip_urls)):
+            if not (self._known_described_urls or self._cached_skip_urls):
                 return seeds
             before_count = len(seeds)
             filtered = [s for s in seeds if not self._should_skip_url(s["url"])]
@@ -589,34 +576,6 @@ class HelloWorkScraper(BaseScraper):
                     f"[hellowork] Skipping {skipped_existing} already-saved/cached offer(s)."
                 )
             return filtered
-
-        def _collect_listing_only(seeds: list[dict[str, str]]) -> list[JobOffer]:
-            out: list[JobOffer] = []
-            for seed in seeds:
-                if self._is_stopped() or (jobs_limit and len(out) >= jobs_limit):
-                    break
-                lang = detect_language(seed["title"], default="fr")
-                if accepted_langs and lang not in accepted_langs:
-                    continue
-                offer = JobOffer(
-                    job_id=seed["job_id"],
-                    source=self.source_name,
-                    title=seed["title"],
-                    company=seed["company"],
-                    location=seed["location"],
-                    contract_type=seed["contract_type"] or infer_contract_from_text(seed["title"]),
-                    posted_date=seed["posted_date"],
-                    url=seed["url"],
-                    description="",
-                    language=lang,
-                    fetched_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
-                    content_hash="",
-                    status=JobStatus.NEW.value,
-                )
-                out.append(offer)
-                if self._on_offer is not None:
-                    self._on_offer(offer)
-            return out
 
         def _process_detail_seed(
             http: ScraplingHttpClient,
@@ -696,50 +655,44 @@ class HelloWorkScraper(BaseScraper):
                 for kw in active_keywords:
                     if self._is_stopped():
                         break
-                    if jobs_limit and len(matched_seeds) >= jobs_limit * 3 and not fetch_details:
-                        break
                     _scan_keyword(http, kw)
 
                 if self._is_stopped():
                     return collected
 
                 self._info(
-                    f"[hellowork] Pre-filtered {len(matched_seeds)} candidate offer(s) "
-                    f"(fetch_details={fetch_details})."
+                    f"[hellowork] Pre-filtered {len(matched_seeds)} candidate offer(s)."
                 )
                 matched_seeds = _filter_known_seeds(matched_seeds)
 
-                if not fetch_details:
-                    collected = _collect_listing_only(matched_seeds)
-                else:
-                    consecutive_errors = 0
-                    for idx, seed in enumerate(matched_seeds, start=1):
-                        if self._is_stopped() or (jobs_limit and len(collected) >= jobs_limit):
-                            break
-                        try:
-                            offer = _process_detail_seed(http, idx, len(matched_seeds), seed)
-                            consecutive_errors = 0
-                        except ScrapingCancelledError:
-                            break
-                        except (HumanInterventionRequiredError, NetworkOfflineError):
-                            raise
-                        except Exception as exc:
-                            consecutive_errors += 1
+                consecutive_errors = 0
+                for idx, seed in enumerate(matched_seeds, start=1):
+                    if self._is_stopped() or (jobs_limit and len(collected) >= jobs_limit):
+                        break
+                    try:
+                        offer = _process_detail_seed(http, idx, len(matched_seeds), seed)
+                        consecutive_errors = 0
+                    except ScrapingCancelledError:
+                        break
+                    except (HumanInterventionRequiredError, NetworkOfflineError):
+                        raise
+                    except Exception as exc:
+                        consecutive_errors += 1
+                        self._info(
+                            f"[hellowork] Warning: failed to fetch detail {seed['url']} ({exc}) "
+                            f"[{consecutive_errors}/5 consecutive errors]."
+                        )
+                        if consecutive_errors >= 5:
                             self._info(
-                                f"[hellowork] Warning: failed to fetch detail {seed['url']} ({exc}) "
-                                f"[{consecutive_errors}/5 consecutive errors]."
+                                "[hellowork] Stopping detail fetch early due to persistent connection instability "
+                                "(all collected offers are preserved)."
                             )
-                            if consecutive_errors >= 5:
-                                self._info(
-                                    "[hellowork] Stopping detail fetch early due to persistent connection instability "
-                                    "(all collected offers are preserved)."
-                                )
-                                break
-                            continue
-                        if offer is not None:
-                            collected.append(offer)
-                            if self._on_offer is not None:
-                                self._on_offer(offer)
+                            break
+                        continue
+                    if offer is not None:
+                        collected.append(offer)
+                        if self._on_offer is not None:
+                            self._on_offer(offer)
         else:
             # Parallel Stage A + overlapping Stage B streaming detail fetch
             search_plan = compute_concurrency_plan(
@@ -757,17 +710,87 @@ class HelloWorkScraper(BaseScraper):
                     f"max={search_plan.max_workers} ({search_plan.reason})"
                 )
 
-            if not fetch_details:
-                if kw_workers <= 1:
-                    with _client_factory("search_html") as http:
-                        _scan_keyword(http, active_keywords[0])
-                else:
-                    kw_stop = threading.Event()
-                    kw_lock = threading.Lock()
-                    kw_iter = iter(active_keywords)
-                    kw_blocker: list[HumanInterventionRequiredError] = []
+            detail_queue = queue.Queue()
+            for pending_seed in pending_from_checkpoint:
+                detail_queue.put(pending_seed)
+            kw_stop = threading.Event()
+            kw_lock = threading.Lock()
+            kw_iter = iter(active_keywords)
+            kw_blocker: list[HumanInterventionRequiredError] = []
+            kw_offline: list[NetworkOfflineError] = []
 
-                    def _kw_worker_list() -> None:
+            detail_plan = compute_concurrency_plan(
+                config.scraper.concurrency,
+                source_profile="single_host_html",
+                min_delay_sec=config.scraper.min_delay_sec,
+                max_delay_sec=config.scraper.max_delay_sec,
+                active_sources=config.scraper.active_sources_count,
+                jobs_limit=jobs_limit,
+            )
+            if detail_plan.mode == "auto":
+                self._info(
+                    f"[auto-threads] hellowork: start={detail_plan.initial_workers}, "
+                    f"max={detail_plan.max_workers} ({detail_plan.reason})"
+                )
+            controller = AdaptiveConcurrencyController(
+                detail_plan,
+                log_fn=self._info,
+                source_label=self.source_name,
+            )
+
+            detail_result: list[JobOffer] = []
+            detail_blocker: list[HumanInterventionRequiredError] = []
+            detail_offline: list[NetworkOfflineError] = []
+            detail_other_exc: list[BaseException] = []
+
+            def _detail_runner() -> None:
+                try:
+                    offers_out = run_streaming_detail_fetch(
+                        detail_queue,  # type: ignore[arg-type]
+                        jobs_limit=jobs_limit,
+                        client_factory=lambda: _client_factory("single_host_html"),
+                        process_item=_process_detail_seed,
+                        on_offer=self._on_offer,
+                        log_fn=self._info,
+                        source_label=self.source_name,
+                        stop_event=self._stop_event,
+                        controller=controller,
+                        on_limit_reached=kw_stop.set,
+                        total_hint_fn=lambda: len(matched_seeds) - skipped_known_count,
+                    )
+                    detail_result.extend(offers_out)
+                except NetworkOfflineError as exc:
+                    detail_offline.append(exc)
+                    kw_stop.set()
+                except HumanInterventionRequiredError as exc:
+                    detail_blocker.append(exc)
+                    kw_stop.set()
+                except BaseException as exc:
+                    detail_other_exc.append(exc)
+                    kw_stop.set()
+
+            detail_thread = threading.Thread(
+                target=_detail_runner,
+                name="hellowork-detail-stream",
+                daemon=True,
+            )
+            detail_thread.start()
+
+            try:
+                if not active_keywords:
+                    pass
+                elif kw_workers <= 1:
+                    with _client_factory("search_html") as http:
+                        try:
+                            _scan_keyword(http, active_keywords[0], stop_event=kw_stop)
+                        except NetworkOfflineError as exc:
+                            kw_offline.append(exc)
+                            kw_stop.set()
+                        except HumanInterventionRequiredError as exc:
+                            kw_blocker.append(exc)
+                            kw_stop.set()
+                else:
+                    def _kw_worker_stream() -> None:
                         with _client_factory("search_html") as http:
                             while not (self._is_stopped() or kw_stop.is_set()):
                                 with kw_lock:
@@ -780,6 +803,12 @@ class HelloWorkScraper(BaseScraper):
                                     _scan_keyword(http, kw, stop_event=kw_stop)
                                 except ScrapingCancelledError:
                                     return
+                                except NetworkOfflineError as exc:
+                                    with kw_lock:
+                                        if not kw_offline:
+                                            kw_offline.append(exc)
+                                        kw_stop.set()
+                                    return
                                 except HumanInterventionRequiredError as exc:
                                     with kw_lock:
                                         if not kw_blocker:
@@ -788,155 +817,33 @@ class HelloWorkScraper(BaseScraper):
                                     return
 
                     with ThreadPoolExecutor(max_workers=kw_workers) as ex:
-                        futures = [ex.submit(_kw_worker_list) for _ in range(kw_workers)]
+                        futures = [ex.submit(_kw_worker_stream) for _ in range(kw_workers)]
                         for fut in futures:
                             fut.result()
-                    if kw_blocker:
-                        raise kw_blocker[0]
+            finally:
+                detail_queue.put(None)
+                detail_thread.join()
 
-                if self._is_stopped():
-                    return collected
+            collected = detail_result
+            if skipped_known_count > 0:
                 self._info(
-                    f"[hellowork] Pre-filtered {len(matched_seeds)} candidate offer(s) "
-                    f"(fetch_details={fetch_details})."
+                    f"[hellowork] Skipping {skipped_known_count} already-saved/cached offer(s)."
                 )
-                collected = _collect_listing_only(matched_seeds)
-            else:
-                detail_queue = queue.Queue()
-                for pending_seed in pending_from_checkpoint:
-                    detail_queue.put(pending_seed)
-                kw_stop = threading.Event()
-                kw_lock = threading.Lock()
-                kw_iter = iter(active_keywords)
-                kw_blocker = []
-                kw_offline: list[NetworkOfflineError] = []
-
-                detail_plan = compute_concurrency_plan(
-                    config.scraper.concurrency,
-                    source_profile="single_host_html",
-                    min_delay_sec=config.scraper.min_delay_sec,
-                    max_delay_sec=config.scraper.max_delay_sec,
-                    active_sources=config.scraper.active_sources_count,
-                    jobs_limit=jobs_limit,
-                )
-                if detail_plan.mode == "auto":
-                    self._info(
-                        f"[auto-threads] hellowork: start={detail_plan.initial_workers}, "
-                        f"max={detail_plan.max_workers} ({detail_plan.reason})"
-                    )
-                controller = AdaptiveConcurrencyController(
-                    detail_plan,
-                    log_fn=self._info,
-                    source_label=self.source_name,
-                )
-
-                detail_result: list[JobOffer] = []
-                detail_blocker: list[HumanInterventionRequiredError] = []
-                detail_offline: list[NetworkOfflineError] = []
-                detail_other_exc: list[BaseException] = []
-
-                def _detail_runner() -> None:
-                    try:
-                        offers_out = run_streaming_detail_fetch(
-                            detail_queue,  # type: ignore[arg-type]
-                            jobs_limit=jobs_limit,
-                            client_factory=lambda: _client_factory("single_host_html"),
-                            process_item=_process_detail_seed,
-                            on_offer=self._on_offer,
-                            log_fn=self._info,
-                            source_label=self.source_name,
-                            stop_event=self._stop_event,
-                            controller=controller,
-                            on_limit_reached=kw_stop.set,
-                            total_hint_fn=lambda: len(matched_seeds) - skipped_known_count,
-                        )
-                        detail_result.extend(offers_out)
-                    except NetworkOfflineError as exc:
-                        detail_offline.append(exc)
-                        kw_stop.set()
-                    except HumanInterventionRequiredError as exc:
-                        detail_blocker.append(exc)
-                        kw_stop.set()
-                    except BaseException as exc:
-                        detail_other_exc.append(exc)
-                        kw_stop.set()
-
-                detail_thread = threading.Thread(
-                    target=_detail_runner,
-                    name="hellowork-detail-stream",
-                    daemon=True,
-                )
-                detail_thread.start()
-
-                try:
-                    if not active_keywords:
-                        pass
-                    elif kw_workers <= 1:
-                        with _client_factory("search_html") as http:
-                            try:
-                                _scan_keyword(http, active_keywords[0], stop_event=kw_stop)
-                            except NetworkOfflineError as exc:
-                                kw_offline.append(exc)
-                                kw_stop.set()
-                            except HumanInterventionRequiredError as exc:
-                                kw_blocker.append(exc)
-                                kw_stop.set()
-                    else:
-                        def _kw_worker_stream() -> None:
-                            with _client_factory("search_html") as http:
-                                while not (self._is_stopped() or kw_stop.is_set()):
-                                    with kw_lock:
-                                        if self._is_stopped() or kw_stop.is_set():
-                                            return
-                                        kw = next(kw_iter, None)
-                                    if kw is None:
-                                        return
-                                    try:
-                                        _scan_keyword(http, kw, stop_event=kw_stop)
-                                    except ScrapingCancelledError:
-                                        return
-                                    except NetworkOfflineError as exc:
-                                        with kw_lock:
-                                            if not kw_offline:
-                                                kw_offline.append(exc)
-                                            kw_stop.set()
-                                        return
-                                    except HumanInterventionRequiredError as exc:
-                                        with kw_lock:
-                                            if not kw_blocker:
-                                                kw_blocker.append(exc)
-                                            kw_stop.set()
-                                        return
-
-                        with ThreadPoolExecutor(max_workers=kw_workers) as ex:
-                            futures = [ex.submit(_kw_worker_stream) for _ in range(kw_workers)]
-                            for fut in futures:
-                                fut.result()
-                finally:
-                    detail_queue.put(None)
-                    detail_thread.join()
-
-                collected = detail_result
-                if skipped_known_count > 0:
-                    self._info(
-                        f"[hellowork] Skipping {skipped_known_count} already-saved/cached offer(s)."
-                    )
-                self._info(
-                    f"[hellowork] Pre-filtered {len(matched_seeds)} candidate offer(s) "
-                    f"(fetch_details={fetch_details})."
-                )
-                if detail_other_exc:
-                    raise detail_other_exc[0]
-                if detail_offline:
-                    raise detail_offline[0]
-                if kw_offline:
-                    kw_offline[0].partial_offers = collected
-                    raise kw_offline[0]
-                if detail_blocker:
-                    raise detail_blocker[0]
-                if kw_blocker:
-                    kw_blocker[0].partial_offers = collected
-                    raise kw_blocker[0]
+            self._info(
+                f"[hellowork] Pre-filtered {len(matched_seeds)} candidate offer(s)."
+            )
+            if detail_other_exc:
+                raise detail_other_exc[0]
+            if detail_offline:
+                raise detail_offline[0]
+            if kw_offline:
+                kw_offline[0].partial_offers = collected
+                raise kw_offline[0]
+            if detail_blocker:
+                raise detail_blocker[0]
+            if kw_blocker:
+                kw_blocker[0].partial_offers = collected
+                raise kw_blocker[0]
 
         self._info(f"[hellowork] Total collected: {len(collected)} France entry-level offer(s).")
         return collected

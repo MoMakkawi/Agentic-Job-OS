@@ -1,5 +1,5 @@
 # Shared job filters used by ALL scrapers:
-#   hellowork, jobteaser, welcometothejungle, ats_boards, and `main.py --prune-non-matching`.
+#   hellowork, jobteaser, welcometothejungle, and ats_boards.
 # Edit this single file to control what every scraper keeps or rejects.
 # Override path per run with: `python main.py --filters my_filters.yaml`.
 

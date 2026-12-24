@@ -210,7 +210,7 @@ def test_load_config_loads_shared_filters_yaml_and_cli_override(tmp_path):
 
 def test_shared_filters_apply_consistently_across_all_scrapers():
     from datetime import datetime, timezone
-    from core.filters import filter_detailed_offer, filters_from_config, matches_stored_job
+    from core.filters import filter_detailed_offer, filters_from_config
 
     cfg = SearchConfig(
         keywords=["Product Manager"],
@@ -329,14 +329,4 @@ def test_shared_filters_apply_consistently_across_all_scrapers():
         filters=filters,
         now=now,
     ).keep is False
-
-    # Stored job filter (used by --prune-non-matching)
-    stored_ok = _make_job(location="Paris, France", company="GoodCo")
-    stored_ok.easy_apply = "Yes"
-    stored_ok.posted_date = "2026-12-20"
-    stored_old = _make_job(location="Paris, France", company="GoodCo")
-    stored_old.easy_apply = "Yes"
-    stored_old.posted_date = "2026-09-01"
-    assert matches_stored_job(stored_ok, filters, now=now).keep is True
-    assert matches_stored_job(stored_old, filters, now=now).keep is False
 

@@ -279,7 +279,6 @@ def test_jobteaser_resume_skips_stage_a_and_uses_url_cache(tmp_path: Path, monke
         france_only=True,
         entry_level_only=True,
         max_years_required=3,
-        jobteaser_fetch_details=True,
         scraper=ScraperSettings(concurrency=1, network_guard=guard1),
     )
 
@@ -385,7 +384,6 @@ def test_hellowork_keyword_level_resume(tmp_path: Path, monkeypatch):
             contract_types=["CDI"],
             france_only=True,
             entry_level_only=True,
-            hellowork_fetch_details=True,
             scraper=ScraperSettings(concurrency=1),
         ),
         max_pages=1,

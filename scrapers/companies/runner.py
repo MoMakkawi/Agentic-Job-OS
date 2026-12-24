@@ -96,7 +96,6 @@ class CompanySitesScraper(BaseScraper):
         max_pages: Optional[int] = None,
         max_jobs: Optional[int] = None,
         keyword_override: Optional[str] = None,
-        listing_only: Optional[bool] = None,
     ) -> list[JobOffer]:
         self.last_results = []
         targets = self._select_sites(config)
@@ -135,11 +134,6 @@ class CompanySitesScraper(BaseScraper):
             eff_pages = max_pages if max_pages is not None else (ov.max_pages if ov else None)
             eff_jobs = max_jobs if max_jobs is not None else (ov.max_jobs if ov else None)
             eff_location = ov.location if (ov and ov.location is not None) else None
-            eff_listing_only = (
-                bool(listing_only)
-                if listing_only is not None
-                else (bool(ov.listing_only) if (ov and ov.listing_only is not None) else False)
-            )
 
             t0 = time.perf_counter()
             try:
@@ -149,7 +143,6 @@ class CompanySitesScraper(BaseScraper):
                     max_jobs=eff_jobs,
                     keyword_override=keyword_override,
                     location_override=eff_location,
-                    listing_only=eff_listing_only,
                     known_described_urls=known_snapshot,
                     cached_skip_urls=cached_snapshot,
                     on_offer=self._on_offer,

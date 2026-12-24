@@ -195,14 +195,6 @@ def _normalized_similarity(a: str, b: str, *, cutoff: float = 0.0) -> float:
     return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
 
 
-def description_similarity(desc_a: str, desc_b: str) -> float:
-    """Return normalized description similarity in [0.0, 1.0]."""
-    return _normalized_similarity(
-        normalize_for_similarity(desc_a),
-        normalize_for_similarity(desc_b),
-    )
-
-
 def detect_language(text: str, default: str = "fr") -> str:
     """Detect whether job description text is French ('fr') or English ('en')."""
     if not text or not text.strip():

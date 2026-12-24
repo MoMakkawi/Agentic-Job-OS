@@ -30,8 +30,6 @@ from core.dedup import (
     deduplicate_batch,
     detect_language,
 )
-from core.extractor import extract_offer_metadata
-from core.filters import filters_from_config, matches_stored_job
 from core.matcher import (
     generate_motivation_letter,
     load_cv,
@@ -144,7 +142,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--skip-scrape",
         action="store_true",
-        help="Skip Stage 1 scraping and only run maintenance/scoring/letter generation on stored DB rows.",
+        help="Skip Stage 1 scraping and only run scoring/letter generation on stored DB rows.",
     )
     parser.add_argument(
         "--catch-only",
@@ -154,40 +152,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Catch, deduplicate, enrich, and store jobs without running Stage 2 CV scoring.",
     )
     parser.add_argument(
-        "--expire-stale-days",
-        type=int,
-        default=None,
-        help="Soft-archive untouched NEW/SHORTLISTED rows not seen in >= N days (0 disables; overrides config.yaml).",
-    )
-    parser.add_argument(
-        "--listing-only",
-        action="store_true",
-        help="Collect listing cards only (skip fetching detail pages).",
-    )
-    parser.add_argument(
-        "--fetch-details",
-        action="store_true",
-        help="Fetch individual detail pages where supported (overrides listing_only: true in config.yaml).",
-    )
-    parser.add_argument(
-        "--remove-duplicates",
-        action="store_true",
-        help="Delete all rows marked DUPLICATE from jobs.db and refresh Excel/CSV exports.",
-    )
-    parser.add_argument(
         "--reset-db",
         action="store_true",
         help="Back up existing jobs.db to output/backups/, reset the database and tracker files, and start fresh.",
-    )
-    parser.add_argument(
-        "--prune-non-matching",
-        action="store_true",
-        help="Remove existing NEW rows in jobs.db that violate the shared filters in filters.yaml.",
-    )
-    parser.add_argument(
-        "--backfill-extract",
-        action="store_true",
-        help="Extract easy_apply, years_required, required_languages, and language_levels for described DB rows missing them.",
     )
     parser.add_argument(
         "--generate-letters",
@@ -273,7 +240,7 @@ def _print_summary(
         print(f"Rejected:            {stats.rejected}")
         print(f"Drafted letters:     {stats.drafted}")
         if status_counts:
-            ordered = ("NEW", "SHORTLISTED", "DRAFTED", "APPLIED", "REJECTED", "EXPIRED", "DUPLICATE")
+            ordered = ("NEW", "SHORTLISTED", "DRAFTED", "APPLIED", "REJECTED", "DUPLICATE")
             parts = [f"{s}={status_counts[s]}" for s in ordered if s in status_counts]
             if parts:
                 print(f"DB totals:           {' | '.join(parts)}")
@@ -429,56 +396,6 @@ def _persist_or_enrich_offer(
     stats.fetched += 1
 
 
-def _run_maintenance(args: argparse.Namespace, config: SearchConfig, storage: JobStorage) -> None:
-    if args.remove_duplicates:
-        removed_dups = storage.delete_duplicates()
-        print(f"[dedup] Removed {removed_dups} DUPLICATE row(s) from jobs.db.")
-
-    if args.prune_non_matching:
-        filters = filters_from_config(config)
-        pruned = storage.prune_non_matching_new(
-            lambda job: matches_stored_job(job, filters).keep
-        )
-        print(f"[prune] Removed {pruned} old non-matching NEW row(s) from jobs.db.")
-
-    if args.backfill_extract:
-        backfilled = 0
-        for job in storage.get_all_jobs():
-            if len((job.description or "").strip()) >= 40 and (
-                not job.years_required or not job.required_languages
-            ):
-                extracted = extract_offer_metadata(
-                    description=job.description,
-                    title=job.title,
-                    source=job.source,
-                )
-                storage.update_job_enrichment(
-                    url=job.url,
-                    description=job.description,
-                    language=job.language,
-                    content_hash=job.content_hash,
-                    easy_apply=extracted["easy_apply"],
-                    years_required=extracted["years_required"],
-                    required_languages=extracted["required_languages"],
-                    language_levels=extracted["language_levels"],
-                )
-                backfilled += 1
-        if backfilled:
-            print(f"[extract] Backfilled structured fields on {backfilled} described job(s).")
-
-    stale_days = (
-        args.expire_stale_days
-        if args.expire_stale_days is not None
-        else config.storage.expire_stale_days
-    )
-    if stale_days is not None and stale_days > 0:
-        expired = storage.expire_stale_jobs(stale_days)
-        if expired:
-            print(
-                f"[lifecycle] Soft-expired {expired} stale offer(s) not seen in >= {stale_days} day(s)."
-            )
-
-
 def _run_scoring(config: SearchConfig, storage: JobStorage, stats: RunStats) -> None:
     all_new_jobs = storage.get_jobs_by_status(JobStatus.NEW.value)
     scoreable_jobs = [j for j in all_new_jobs if len((j.description or "").strip()) >= 40]
@@ -487,7 +404,7 @@ def _run_scoring(config: SearchConfig, storage: JobStorage, stats: RunStats) -> 
     if awaiting_desc_count > 0:
         print(
             f"[score] {awaiting_desc_count} NEW sitemap listing(s) do not have descriptions yet "
-            "(run without --listing-only to fetch full descriptions before scoring)."
+            "(re-run scraping to fetch full descriptions before scoring)."
         )
 
     if not scoreable_jobs:
@@ -634,7 +551,7 @@ def _print_status(storage: JobStorage) -> None:
     cache_counts = storage.get_url_cache_counts()
     print("\n=== PIPELINE STATUS ===")
     if counts:
-        ordered = ("NEW", "SHORTLISTED", "DRAFTED", "APPLIED", "REJECTED", "EXPIRED", "DUPLICATE")
+        ordered = ("NEW", "SHORTLISTED", "DRAFTED", "APPLIED", "REJECTED", "DUPLICATE")
         parts = [f"{s}={counts[s]}" for s in ordered if s in counts]
         print(f"DB totals:     {' | '.join(parts)}")
     else:
@@ -746,16 +663,11 @@ def main(argv: list[str] | None = None) -> int:
             args.skip_score,
             args.skip_scrape,
             args.generate_letters,
-            args.prune_non_matching,
-            args.remove_duplicates,
-            args.backfill_extract,
             args.reset_db,
             args.dry_run,
             args.keyword is not None,
             args.max_pages is not None,
             args.max_jobs is not None,
-            args.listing_only,
-            args.fetch_details,
             args.export_tracker,
         )
     )
@@ -801,12 +713,6 @@ def main(argv: list[str] | None = None) -> int:
     else:
         storage = JobStorage(db_path)
         existing_jobs = storage.get_all_jobs()
-
-    listing_only: Optional[bool] = None
-    if args.fetch_details:
-        listing_only = False
-    elif args.listing_only:
-        listing_only = True
 
     if args.sequential:
         config.scraper.parallel_sources = False
@@ -902,7 +808,6 @@ def main(argv: list[str] | None = None) -> int:
                     "max_pages": args.max_pages,
                     "max_jobs": args.max_jobs,
                     "keyword": args.keyword,
-                    "listing_only": listing_only,
                 },
             )
             checkpoint = RunCheckpoint(storage, session_id, resumed=False)
@@ -1049,7 +954,6 @@ def main(argv: list[str] | None = None) -> int:
                 max_pages=args.max_pages,
                 max_jobs=args.max_jobs,
                 keyword_override=args.keyword,
-                listing_only=listing_only,
             )
             if (
                 checkpoint is not None
@@ -1203,9 +1107,7 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 else:
                     checkpoint.mark_completed()
-            if not stop_event.is_set() and not scraped_offers and not streamed_urls and stopped_reasons and not (
-                args.generate_letters or args.remove_duplicates or args.prune_non_matching
-            ):
+            if not stop_event.is_set() and not scraped_offers and not streamed_urls and stopped_reasons and not args.generate_letters:
                 if not args.dry_run and storage is not None:
                     storage.log_run(stats, source=source_label)
                 return 2
@@ -1249,7 +1151,6 @@ def main(argv: list[str] | None = None) -> int:
         if stop_event.is_set():
             print("[stop] Stopped by user — saved collected offers to DB (skipped scoring/letters).")
         else:
-            _run_maintenance(args, config, storage)
             if not args.skip_score:
                 _run_scoring(config, storage, stats)
             else:

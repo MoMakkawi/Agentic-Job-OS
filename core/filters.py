@@ -1,14 +1,11 @@
-"""Single shared filter engine used across all scrapers and maintenance CLI commands."""
+"""Single shared filter engine used across all scrapers."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
-
-import yaml
 
 from core.geo import (
     DEFAULT_SENIOR_EXCLUDE_TERMS,
@@ -20,7 +17,7 @@ from core.geo import (
 )
 
 if TYPE_CHECKING:
-    from core.models import JobOffer, SearchConfig
+    from core.models import SearchConfig
 
 _DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 _MIN_YEARS_RE = re.compile(
@@ -366,18 +363,6 @@ def parse_filters_dict(raw: dict[str, Any], base: Optional[JobFilters] = None) -
     )
 
 
-def load_filters(path: str | Path = "filters.yaml") -> JobFilters:
-    """Load shared JobFilters from a YAML file."""
-    f_path = Path(path)
-    if not f_path.exists():
-        raise FileNotFoundError(f"Filters file not found: {f_path}")
-    with f_path.open("r", encoding="utf-8") as fh:
-        raw = yaml.safe_load(fh) or {}
-    if not isinstance(raw, dict):
-        raise ValueError(f"Filters file must contain a YAML mapping: {f_path}")
-    return parse_filters_dict(raw)
-
-
 def filters_from_config(config: SearchConfig) -> JobFilters:
     """Construct JobFilters from a SearchConfig instance."""
     return JobFilters(
@@ -640,57 +625,6 @@ def filter_detailed_offer(
         return FilterDecision(keep=False, reason=f"older than max_age_days ({posted_date})")
 
     if filters.easy_apply_only and (easy_apply or "").strip().lower() != "yes":
-        return FilterDecision(keep=False, reason="easy_apply_only is enabled")
-
-    return FilterDecision(keep=True, location=final_loc)
-
-
-def matches_stored_job(
-    job: JobOffer,
-    filters: JobFilters,
-    *,
-    now: Optional[datetime] = None,
-) -> FilterDecision:
-    """Evaluate a stored DB JobOffer for `--prune-non-matching`."""
-    comp = filters._get_compiled()
-    if filters.entry_level_only and not filters.is_entry_level_title(job.title):
-        return FilterDecision(keep=False, reason="senior/excluded title term")
-
-    if exceeds_max_years(job.years_required, filters.max_years_required):
-        return FilterDecision(
-            keep=False,
-            reason=f"experience exceeds max_years_required ({job.years_required})",
-        )
-
-    ct = (job.contract_type or infer_contract_from_text(job.title)).upper()
-    if comp.accepted_contracts and ct and ct not in comp.accepted_contracts:
-        return FilterDecision(keep=False, reason=f"contract not accepted ({ct})")
-
-    final_loc = (job.location or "").strip()
-    if filters.france_only:
-        in_fr, fr_loc = is_in_france(final_loc, extra_text=job.url)
-        if not in_fr:
-            return FilterDecision(keep=False, reason=f"outside France ({final_loc})")
-        final_loc = fr_loc or final_loc
-
-    if not _matches_required_locations(final_loc, job.url, filters):
-        return FilterDecision(keep=False, reason=f"location not in required_locations ({final_loc})")
-
-    comp_ok, comp_reason = _matches_company(job.company, filters)
-    if not comp_ok:
-        return FilterDecision(keep=False, reason=comp_reason)
-
-    desc_ok, desc_reason = _matches_description(job.description, filters)
-    if not desc_ok:
-        return FilterDecision(keep=False, reason=desc_reason)
-
-    if job.language and comp.accepted_langs and job.language.strip().lower() not in comp.accepted_langs:
-        return FilterDecision(keep=False, reason=f"language not accepted ({job.language})")
-
-    if not _matches_posted_date(job.posted_date, filters.max_age_days, now=now):
-        return FilterDecision(keep=False, reason=f"older than max_age_days ({job.posted_date})")
-
-    if filters.easy_apply_only and (job.easy_apply or "").strip().lower() != "yes":
         return FilterDecision(keep=False, reason="easy_apply_only is enabled")
 
     return FilterDecision(keep=True, location=final_loc)

@@ -462,7 +462,6 @@ class StartupMapScraper(BaseScraper):
         max_pages: Optional[int] = None,
         max_jobs: Optional[int] = None,
         keyword_override: Optional[str] = None,
-        listing_only: Optional[bool] = None,
     ) -> list[JobOffer]:
         if self._is_stopped():
             return []
@@ -471,11 +470,6 @@ class StartupMapScraper(BaseScraper):
         pages_limit = raw_pages if (raw_pages and raw_pages > 0) else 0
         raw_jobs = config.scraper.max_jobs_per_run if max_jobs is None else max_jobs
         jobs_limit = raw_jobs if (raw_jobs and raw_jobs > 0) else 0
-        fetch_details = (
-            (not listing_only)
-            if listing_only is not None
-            else bool(config.startupmap_fetch_details)
-        )
         timeout_sec = max(15.0, config.scraper.timeout_ms / 1000.0)
         filters = filters_from_config(config)
         checkpoint = self._checkpoint
@@ -497,8 +491,7 @@ class StartupMapScraper(BaseScraper):
             )
 
         resumed_stage_a = bool(
-            fetch_details
-            and checkpoint is not None
+            checkpoint is not None
             and checkpoint.is_unit_done(self.source_name, "stage_a_done")
         )
         if resumed_stage_a and checkpoint is not None:
@@ -582,8 +575,7 @@ class StartupMapScraper(BaseScraper):
             if pages_limit > 0:
                 hub_urls = hub_urls[:pages_limit]
             self._info(
-                f"[startupmap] Selected {len(hub_urls)} hub page(s) from sitemap.xml "
-                f"(fetch_details={fetch_details})."
+                f"[startupmap] Selected {len(hub_urls)} hub page(s) from sitemap.xml."
             )
 
             if self._is_stopped():
@@ -711,8 +703,7 @@ class StartupMapScraper(BaseScraper):
             matched_seeds = list(seeds_by_url.values())
             matched_seeds.sort(key=lambda s: s.get("posted_date") or "", reverse=True)
             self._info(
-                f"[startupmap] Pre-filtered {len(matched_seeds)} candidate offer(s) "
-                f"(fetch_details={fetch_details})."
+                f"[startupmap] Pre-filtered {len(matched_seeds)} candidate offer(s)."
             )
 
         if hub_blocker:
@@ -736,35 +727,6 @@ class StartupMapScraper(BaseScraper):
             ]
             hub_blocker[0].partial_offers = partial
             raise hub_blocker[0]
-
-        if not fetch_details:
-            accepted_langs = {l.strip().lower() for l in (filters.languages_accepted or [])}
-            collected: list[JobOffer] = []
-            for seed in matched_seeds:
-                if self._is_stopped() or (jobs_limit and len(collected) >= jobs_limit):
-                    break
-                lang = detect_language(seed["title"], default="en")
-                if accepted_langs and lang not in accepted_langs:
-                    continue
-                offer = JobOffer(
-                    job_id=seed["job_id"],
-                    source=self.source_name,
-                    title=seed["title"],
-                    company=seed["company"],
-                    location=seed["location"],
-                    contract_type=seed["contract_type"],
-                    posted_date=seed["posted_date"],
-                    url=seed["url"],
-                    description="",
-                    language=lang,
-                    fetched_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
-                    content_hash="",
-                    status=JobStatus.NEW.value,
-                )
-                collected.append(offer)
-                if self._on_offer is not None:
-                    self._on_offer(offer)
-            return collected
 
         if self._is_stopped():
             return []

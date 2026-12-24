@@ -602,17 +602,11 @@ class WelcomeToTheJungleScraper(BaseScraper):
         max_pages: Optional[int] = None,
         max_jobs: Optional[int] = None,
         keyword_override: Optional[str] = None,
-        listing_only: Optional[bool] = None,
     ) -> list[JobOffer]:
         raw_pages = config.scraper.max_pages if max_pages is None else max_pages
         max_shards = raw_pages if (raw_pages and raw_pages > 0) else 0
         raw_jobs = config.scraper.max_jobs_per_run if max_jobs is None else max_jobs
         jobs_limit = raw_jobs if (raw_jobs and raw_jobs > 0) else 0
-        fetch_details = (
-            (not listing_only)
-            if listing_only is not None
-            else bool(config.wttj_fetch_details)
-        )
         timeout_sec = max(15.0, config.scraper.timeout_ms / 1000.0)
 
         filters = filters_from_config(config)
@@ -649,8 +643,7 @@ class WelcomeToTheJungleScraper(BaseScraper):
             )
 
         resumed_stage_a = bool(
-            fetch_details
-            and checkpoint is not None
+            checkpoint is not None
             and checkpoint.is_unit_done(self.source_name, "stage_a_done")
         )
         if resumed_stage_a and checkpoint is not None:
@@ -685,21 +678,18 @@ class WelcomeToTheJungleScraper(BaseScraper):
                 raw_entries,
                 config=config,
                 keyword_override=keyword_override,
-                max_jobs=0 if fetch_details else jobs_limit,
+                max_jobs=0,
             )
             self._info(
                 f"[wttj] Matched {len(offers)} entry-level France offer(s) "
-                f"from {len(raw_entries)} sitemap entries (fetch_details={fetch_details})."
+                f"from {len(raw_entries)} sitemap entries."
             )
             if partial_error is not None:
                 partial_error.partial_offers = offers
                 raise partial_error
 
-            if self._is_stopped():
-                return [] if fetch_details else offers
-
-            if not fetch_details or not offers:
-                return offers
+            if self._is_stopped() or not offers:
+                return []
 
             candidates = offers
 

@@ -453,7 +453,6 @@ def test_hellowork_scraper_filters_dedups_and_handles_403(monkeypatch):
         france_only=True,
         entry_level_only=True,
         exclude_title_terms=["senior"],
-        hellowork_fetch_details=True,
     )
     scraper = HelloWorkScraper(logger=lambda _: None)
     try:
@@ -574,7 +573,6 @@ def test_hellowork_retries_on_remote_disconnected_with_fresh_session(monkeypatch
         contract_types=["CDI"],
         france_only=True,
         entry_level_only=True,
-        hellowork_fetch_details=True,
         scraper=ScraperSettings(concurrency=1),
     )
     offers = HelloWorkScraper(logger=lambda _: None).scrape(cfg, max_pages=2, max_jobs=0)
@@ -636,7 +634,6 @@ def test_hellowork_exhausted_search_retries_preserves_prior_seeds(monkeypatch):
         contract_types=["CDI"],
         france_only=True,
         entry_level_only=True,
-        hellowork_fetch_details=True,
     )
     offers = HelloWorkScraper(logger=lambda _: None).scrape(cfg, max_pages=2, max_jobs=0)
     assert len(offers) == 1
@@ -706,7 +703,6 @@ def test_hellowork_incremental_skips_known_and_streams_new(monkeypatch):
         contract_types=["CDI"],
         france_only=True,
         entry_level_only=True,
-        hellowork_fetch_details=True,
     )
     offers = scraper.scrape(cfg, max_pages=1, max_jobs=0)
     assert len(offers) == 1
@@ -862,7 +858,6 @@ def test_jobteaser_scraper_fetch_details_success_and_incremental(monkeypatch):
         contract_types=["CDI"],
         france_only=True,
         entry_level_only=True,
-        jobteaser_fetch_details=True,
     )
     offers = scraper.scrape(cfg, max_pages=1, max_jobs=0)
     assert len(offers) == 1
@@ -947,7 +942,6 @@ def test_jobteaser_scraper_stops_cleanly_on_turnstile_blocker(monkeypatch):
         contract_types=["CDI"],
         france_only=True,
         entry_level_only=True,
-        jobteaser_fetch_details=True,
     )
     with pytest.raises(HumanInterventionRequiredError) as exc_info:
         JobTeaserScraper(logger=lambda _: None).scrape(cfg, max_pages=1, max_jobs=0)
@@ -1038,7 +1032,6 @@ def test_jobteaser_france_full_country_name_and_contract_testid(monkeypatch):
         contract_types=["CDI"],
         france_only=True,
         entry_level_only=True,
-        jobteaser_fetch_details=True,
     )
     offers = JobTeaserScraper(logger=lambda _: None).scrape(cfg, max_pages=1, max_jobs=3)
     assert len(offers) == 1
@@ -1321,7 +1314,6 @@ def test_wttj_scraper_fetch_details_incremental_and_filtering(monkeypatch):
         france_only=True,
         entry_level_only=True,
         max_years_required=3,
-        wttj_fetch_details=True,
     )
     offers = scraper.scrape(cfg, max_pages=1, max_jobs=0)
 
@@ -1336,14 +1328,6 @@ def test_wttj_scraper_fetch_details_incremental_and_filtering(monkeypatch):
     assert offers[0].content_hash != ""
     assert not any("SAVED_Ab1" in u for u in requested_api_urls)
     assert any("GOOD_Cd2" in u for u in requested_api_urls)
-
-    # listing_only=True must skip all API calls and return sitemap entries directly.
-    requested_api_urls.clear()
-    listing_offers = WelcomeToTheJungleScraper(logger=lambda _: None).scrape(
-        cfg, max_pages=1, max_jobs=0, listing_only=True
-    )
-    assert len(listing_offers) == 5
-    assert requested_api_urls == []
 
 
 def test_wttj_scraper_stops_cleanly_on_blocker(monkeypatch):
@@ -1420,7 +1404,6 @@ def test_wttj_scraper_stops_cleanly_on_blocker(monkeypatch):
         contract_types=["CDI"],
         france_only=True,
         entry_level_only=True,
-        wttj_fetch_details=True,
     )
     with pytest.raises(HumanInterventionRequiredError) as exc_info:
         WelcomeToTheJungleScraper(logger=lambda _: None).scrape(cfg, max_pages=1, max_jobs=0)
@@ -1741,7 +1724,6 @@ def test_hellowork_parallel_stage_a_and_stage_b(monkeypatch):
         contract_types=["CDI"],
         france_only=True,
         entry_level_only=True,
-        hellowork_fetch_details=True,
         scraper=ScraperSettings(concurrency=2),
     )
     offers = scraper.scrape(cfg, max_pages=1, max_jobs=0)
@@ -1875,7 +1857,6 @@ def test_scrapers_respect_stop_event(monkeypatch):
             contract_types=["CDI"],
             france_only=True,
             entry_level_only=True,
-            hellowork_fetch_details=True,
             scraper=ScraperSettings(concurrency=1),
         ),
         max_pages=1,
@@ -2161,7 +2142,6 @@ def test_startupmap_scraper_end_to_end_incremental_filtering_and_blocker(monkeyp
         france_only=True,
         entry_level_only=True,
         max_years_required=3,
-        startupmap_fetch_details=True,
         scraper=ScraperSettings(concurrency=1),
     )
     streamed = []
@@ -2178,13 +2158,6 @@ def test_startupmap_scraper_end_to_end_incremental_filtering_and_blocker(monkeyp
     assert offers[0].contract_type == "CDI"
     assert offers[0].years_required == "1-2 years"
     assert not any("22222222bb" in u for u in fetched_details)
-
-    # listing_only=True returns all 4 hub seeds without detail fetches
-    fetched_details.clear()
-    listing = StartupMapScraper(logger=lambda _: None).scrape(cfg, max_pages=1, listing_only=True)
-    assert len(listing) == 4
-    assert fetched_details == []
-    assert any(o.posted_date == "2026-12-22" for o in listing)
 
     # stop_event already set returns [] immediately
     ev = threading.Event()
@@ -2468,7 +2441,6 @@ def test_stationf_scraper_end_to_end_incremental_filtering_and_blocker(monkeypat
         france_only=True,
         entry_level_only=True,
         max_years_required=3,
-        stationf_fetch_details=True,
         scraper=ScraperSettings(concurrency=1),
     )
     streamed = []
@@ -2489,12 +2461,6 @@ def test_stationf_scraper_end_to_end_incremental_filtering_and_blocker(monkeypat
     assert offers[0].years_required == "1+ years"
     assert "Generic GoodCo intro" not in offers[0].description
     assert not any("savedco" in u for u in fetched_details)
-
-    # listing_only=True returns both FR <=3y seeds (GoodCo + SavedCo) without detail fetches
-    fetched_details.clear()
-    listing = StationFScraper(logger=lambda _: None).scrape(cfg, max_pages=1, listing_only=True)
-    assert len(listing) == 2
-    assert fetched_details == []
 
     # stop_event already set returns [] immediately
     ev = threading.Event()

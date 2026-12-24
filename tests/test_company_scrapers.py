@@ -92,7 +92,6 @@ def test_load_config_reads_mapping_companies_yaml(tmp_path: Path):
                         "enabled": True,
                         "max_pages": 5,
                         "location": "France",
-                        "listing_only": False,
                     },
                     "orange": False,
                 }
@@ -113,7 +112,6 @@ def test_load_config_reads_mapping_companies_yaml(tmp_path: Path):
         enabled=True,
         max_pages=5,
         location="France",
-        listing_only=False,
     )
     assert cfg.company_overrides["orange"].enabled is False
 
@@ -394,34 +392,9 @@ def test_eightfold_pagination_by_len_positions_and_resume_skip(monkeypatch):
     assert offers[0].job_id == "forvia-3"
 
 
-def test_eightfold_listing_only_and_blocker_preserves_partial(monkeypatch):
+def test_eightfold_blocker_preserves_partial(monkeypatch):
     cfg = _sample_config()
     cfg.scraper.concurrency = 1
-    requested: list[str] = []
-
-    def _listing_handler(url: str) -> _FakeResponse:
-        requested.append(url)
-        return _FakeResponse(
-            200,
-            {
-                "count": 1,
-                "positions": [
-                    {
-                        "id": 77,
-                        "name": "Product Manager",
-                        "location": "PARIS,France",
-                        "canonicalPositionUrl": "https://jobs.faurecia.com/careers/job/77",
-                    }
-                ],
-            },
-        )
-
-    monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakeSession(_listing_handler))
-    offers, res = ForviaScraper().scrape_company(cfg, listing_only=True)
-    assert len(requested) == 1
-    assert len(offers) == 1
-    assert offers[0].description == ""
-    assert res.collected == 1
 
     def _blocker_handler(url: str) -> _FakeResponse:
         if "/api/apply/v2/jobs?" in url:

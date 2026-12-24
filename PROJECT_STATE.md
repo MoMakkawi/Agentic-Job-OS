@@ -5,8 +5,8 @@
 ## Current Status
 
 - **Branch:** `main`
-- **Last updated:** 2026-12-23
-- **Test baseline:** All 129 unit/integration tests passing (`python -m pytest -q`)
+- **Last updated:** 2026-12-24
+- **Test baseline:** All 126 unit/integration tests passing (`python -m pytest -q`)
 - **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1` installed, SQLite WAL (`jobs.db`)
 
 ## Architecture Snapshot
@@ -48,6 +48,12 @@
    - Created `PROJECT_STATE.md` and always-on workspace rule `AGENTS.md`.
 4. **On-Demand Excel Export (`--export-excel [PATH]`)**
    - Added `--export-excel [PATH]` to `main.py` for standalone post-scrape extraction or end-of-run Excel-only export (`csv_path=None`), keeping `storage.export_tracker: false` in `config.yaml`.
+5. **Removed Unused Features & Dead Code**
+   - Removed listing-only / card-only mode (`--listing-only`, `--fetch-details`, `ScraperSettings.listing_only`, `CompanyOverrideConfig.listing_only`, `*_fetch_details`, and listing-only branches in all scrapers).
+   - Removed stale-job soft expiration (`--expire-stale-days`, `StorageSettings.expire_stale_days`, `JobStorage.expire_stale_jobs`, `JobStatus.EXPIRED`) while keeping `touch_seen` and all existing `jobs.db` columns intact for backwards compatibility.
+   - Removed DB maintenance CLI flags (`--prune-non-matching`, `--remove-duplicates`, `--backfill-extract`, `_run_maintenance`) and their backing helpers (`prune_non_matching_new`, `delete_duplicates`, `matches_stored_job`).
+   - Removed unreferenced helpers (`RunCheckpoint.get_progress`, `description_similarity`, `load_filters`).
+   - Kept LLM/CV scoring, motivation letters, and Excel/CSV export support (`export_tracker: false` in `config.yaml`).
 
 ## Key Decisions & Gotchas
 

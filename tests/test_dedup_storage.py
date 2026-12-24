@@ -194,40 +194,6 @@ def test_cross_source_layer2_deduplication():
 
 
 
-def test_storage_prune_non_matching_new_preserves_protected(tmp_path: Path):
-    storage = JobStorage(tmp_path / "jobs.db")
-    bad_new = _make_job(
-        url="https://www.jobteaser.com/fr/job-offers/11111111-1111-1111-1111-111111111111-de",
-        title="(Junior) Project Manager (m/w/d)",
-        location="Düsseldorf, Germany",
-    )
-    good_new = _make_job(
-        url="https://www.jobteaser.com/fr/job-offers/22222222-2222-2222-2222-222222222222-fr",
-        title="Junior Product Manager",
-        location="Paris",
-    )
-    protected_applied = _make_job(
-        url="https://www.jobteaser.com/fr/job-offers/33333333-3333-3333-3333-333333333333-app",
-        title="Senior Product Manager",
-        location="Munich, Germany",
-    )
-    protected_applied.status = JobStatus.APPLIED.value
-
-    storage.insert_job(bad_new)
-    storage.insert_job(good_new)
-    storage.insert_job(protected_applied)
-
-    removed = storage.prune_non_matching_new(
-        lambda j: is_in_france(j.location, j.url)[0] and is_entry_level_title(j.title)
-    )
-    assert removed == 1
-    remaining_urls = {j.url for j in storage.get_all_jobs()}
-    assert bad_new.url not in remaining_urls
-    assert good_new.url in remaining_urls
-    assert protected_applied.url in remaining_urls
-
-
-
 def test_sqlite_migration_and_enrichment_exports_all_fields(tmp_path: Path):
     import sqlite3
     from core.extractor import extract_offer_metadata
@@ -309,26 +275,6 @@ def test_sqlite_migration_and_enrichment_exports_all_fields(tmp_path: Path):
 
 
 
-def test_storage_delete_duplicates(tmp_path: Path):
-    storage = JobStorage(tmp_path / "dups.db")
-    j_new = _make_job(url="https://www.hellowork.com/fr-fr/emplois/1.html", title="PM")
-    j_new.status = JobStatus.NEW.value
-    j_dup = _make_job(url="https://www.hellowork.com/fr-fr/emplois/2.html", title="PM dup")
-    j_dup.status = JobStatus.DUPLICATE.value
-    j_app = _make_job(url="https://www.hellowork.com/fr-fr/emplois/3.html", title="PM applied")
-    j_app.status = JobStatus.APPLIED.value
-
-    storage.insert_job(j_new)
-    storage.insert_job(j_dup, dedup_reason="Layer 2 match")
-    storage.insert_job(j_app)
-
-    removed = storage.delete_duplicates()
-    assert removed == 1
-    remaining_urls = {j.url for j in storage.get_all_jobs()}
-    assert remaining_urls == {j_new.url, j_app.url}
-
-
-
 def test_dedup_index_url_composite_fuzzy_and_remove_url():
     from core.dedup import DedupIndex
 
@@ -378,9 +324,7 @@ def test_dedup_index_url_composite_fuzzy_and_remove_url():
     assert idx.check(existing).is_duplicate is False
 
 
-def test_storage_touch_seen_and_expire_stale_jobs(tmp_path: Path):
-    from datetime import datetime, timezone
-
+def test_storage_touch_seen(tmp_path: Path):
     storage = JobStorage(tmp_path / "jobs.db")
     old_new = _make_job(url="https://www.jobteaser.com/fr/job-offers/old-new", title="Old New PM")
     old_new.fetched_at = "2026-11-01T10:00:00+00:00"
@@ -399,7 +343,7 @@ def test_storage_touch_seen_and_expire_stale_jobs(tmp_path: Path):
     for j in (old_new, old_short, old_applied, fresh_new):
         assert storage.insert_job(j) is True
 
-    # Re-sighting old_new bumps times_seen and last_seen_at so it stays alive.
+    # Re-sighting old_new bumps times_seen and last_seen_at without changing status.
     assert storage.touch_seen(old_new.url, seen_at="2026-12-19T09:00:00+00:00") is True
     refreshed = storage.find_job(url=old_new.url)
     assert refreshed is not None
@@ -407,17 +351,8 @@ def test_storage_touch_seen_and_expire_stale_jobs(tmp_path: Path):
     assert refreshed.last_seen_at == "2026-12-19T09:00:00+00:00"
     assert refreshed.status == JobStatus.NEW.value
 
-    now = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
-    expired_count = storage.expire_stale_jobs(21, now=now)
-    assert expired_count == 1
-
-    assert storage.find_job(url=old_short.url).status == JobStatus.EXPIRED.value
-    assert storage.find_job(url=old_new.url).status == JobStatus.NEW.value
-    assert storage.find_job(url=old_applied.url).status == JobStatus.APPLIED.value
-    assert storage.find_job(url=fresh_new.url).status == JobStatus.NEW.value
-
     counts = storage.get_status_counts()
-    assert counts["EXPIRED"] == 1
+    assert counts["SHORTLISTED"] == 1
     assert counts["NEW"] == 2
     assert counts["APPLIED"] == 1
 

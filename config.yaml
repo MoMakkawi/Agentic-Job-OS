@@ -47,14 +47,9 @@ hellowork_url: "https://www.hellowork.com/fr-fr/emploi/recherche.html"
 startupmap_sitemap_url: "https://startupmap.one/sitemap.xml"
 startupmap_jobs_sitemap_url: "https://startupmap.one/sitemap-jobs.xml"
 stationf_search_url: "https://jobs.stationf.co/search"
-hellowork_fetch_details: true
-jobteaser_fetch_details: true
-wttj_fetch_details: true
-startupmap_fetch_details: true
-stationf_fetch_details: true
 
-# Single shared filter file used by ALL scrapers (hellowork, jobteaser, welcometothejungle, ats_boards)
-# and `main.py --prune-non-matching`. Edit `filters.yaml` or override per run with `--filters <file>`.
+# Single shared filter file used by ALL scrapers (hellowork, jobteaser, welcometothejungle, ats_boards).
+# Edit `filters.yaml` or override per run with `--filters <file>`.
 filters_path: "filters.yaml"
 companies_path: "companies.yaml"
 
@@ -66,10 +61,7 @@ min_match_score: 70
 
 # Scraping rate limit & safety settings
 scraper:
-  # Default detail fetching is controlled per source by hellowork_fetch_details,
-  # jobteaser_fetch_details, and wttj_fetch_details above (override with --listing-only / --fetch-details).
   # 0 = scan ALL sitemap shards (9 JobTeaser + 12 WTTJ) with NO cap on matching jobs.
-  listing_only: true
   min_delay_sec: 0.8
   max_delay_sec: 1.6
   max_pages: 0
@@ -94,9 +86,6 @@ storage:
   excel_path: "jobs_tracker.xlsx"
   csv_path: "jobs_tracker.csv"
   letters_dir: "output/letters"
-  # Soft-archive untouched NEW/SHORTLISTED offers not re-seen for 21 days (~7 missed 3-day runs).
-  # Keeps dedup history intact so expired offers are not re-inserted as new. Set null to disable.
-  expire_stale_days: 21
   # Disable Excel/CSV exports by default for faster runs (override with --export-tracker).
   export_tracker: false
 

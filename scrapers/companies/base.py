@@ -174,7 +174,6 @@ class BaseCompanyScraper(ABC):
         detail: Optional[RawJobDetail],
         config: SearchConfig,
         *,
-        enforce_detail_filters: bool = True,
         filters: Optional[Any] = None,
     ) -> Optional[JobOffer]:
         clean_url = canonicalize_url(listing.url)
@@ -208,24 +207,23 @@ class BaseCompanyScraper(ABC):
         )
         easy_apply = self.detect_easy_apply(listing, detail, extracted["easy_apply"])
 
-        if enforce_detail_filters:
-            active_filters = filters if filters is not None else filters_from_config(config)
-            decision = filter_detailed_offer(
-                title=listing.title,
-                location=location,
-                contract_type=contract_type,
-                company=self.meta.name,
-                posted_date=posted_date,
-                description=description,
-                language=language,
-                easy_apply=easy_apply,
-                years_required=extracted["years_required"],
-                filters=active_filters,
-                check_keywords=False,
-                check_location=False,
-            )
-            if not decision.keep:
-                return None
+        active_filters = filters if filters is not None else filters_from_config(config)
+        decision = filter_detailed_offer(
+            title=listing.title,
+            location=location,
+            contract_type=contract_type,
+            company=self.meta.name,
+            posted_date=posted_date,
+            description=description,
+            language=language,
+            easy_apply=easy_apply,
+            years_required=extracted["years_required"],
+            filters=active_filters,
+            check_keywords=False,
+            check_location=False,
+        )
+        if not decision.keep:
+            return None
 
         fetched_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         return JobOffer(
@@ -256,7 +254,6 @@ class BaseCompanyScraper(ABC):
         max_jobs: Optional[int] = None,
         keyword_override: Optional[str] = None,
         location_override: Optional[str] = None,
-        listing_only: bool = False,
         known_described_urls: Optional[set[str]] = None,
         cached_skip_urls: Optional[set[str]] = None,
         on_offer: Optional[Callable[[JobOffer], None]] = None,
@@ -337,13 +334,11 @@ class BaseCompanyScraper(ABC):
                     result.matched_listings += 1
                     final_loc = _preserve_specific_location(cleaned_loc, decision.location)
 
-                    if not listing_only and clean_url in known_urls:
+                    if clean_url in known_urls:
                         result.skipped_known += 1
                         continue
 
                     candidates.append((listing, final_loc))
-                    if listing_only and jobs_limit and len(candidates) >= jobs_limit:
-                        break
         except ScrapingCancelledError:
             return _finalize("stopped")
         except NetworkOfflineError as exc:
@@ -367,25 +362,6 @@ class BaseCompanyScraper(ABC):
         if not candidates:
             return _finalize("ok")
 
-        # Listing-only mode skips detail requests
-        if listing_only:
-            for listing, final_loc in candidates:
-                if jobs_limit and len(collected) >= jobs_limit:
-                    break
-                offer = self._build_offer(
-                    listing,
-                    final_loc,
-                    None,
-                    config,
-                    enforce_detail_filters=False,
-                    filters=filters,
-                )
-                if offer is not None:
-                    collected.append(offer)
-                    if on_offer is not None:
-                        on_offer(offer)
-            return _finalize("ok")
-
         # Stage B: Build directly if listing already carries full description; otherwise fetch details
         direct_candidates: list[tuple[RawListing, str]] = []
         detail_candidates: list[tuple[RawListing, str]] = []
@@ -403,7 +379,6 @@ class BaseCompanyScraper(ABC):
                 final_loc,
                 None,
                 config,
-                enforce_detail_filters=True,
                 filters=filters,
             )
             if offer is not None:
@@ -444,7 +419,6 @@ class BaseCompanyScraper(ABC):
                     final_loc,
                     detail,
                     config,
-                    enforce_detail_filters=True,
                     filters=filters,
                 )
                 if offer is None:

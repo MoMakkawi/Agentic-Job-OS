@@ -627,7 +627,6 @@ def test_hellowork_streaming_stops_stage_a_early_on_max_jobs(monkeypatch):
         contract_types=["CDI"],
         france_only=True,
         entry_level_only=True,
-        hellowork_fetch_details=True,
         scraper=ScraperSettings(concurrency=2),
     )
     offers = HelloWorkScraper(logger=lambda _: None).scrape(cfg, max_pages=1, max_jobs=2)
@@ -693,7 +692,30 @@ def test_parallel_stationf_algolia_and_eightfold_pagination(monkeypatch):
             }
             return _Resp(200, _json.dumps(payload).encode("utf-8"))
 
+    class _FakeSfSession:
+        def __init__(self, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            html = (
+                '<html><head><script type="application/ld+json">'
+                '{"@type":"JobPosting","title":"Product Manager","employmentType":"FULL_TIME",'
+                '"hiringOrganization":{"name":"Co"},"jobLocation":{"address":{"addressLocality":"Paris","addressCountry":"FR"}},'
+                '"description":"<p>Product Manager role in Paris, France. Full description with SQL and Agile.</p>"}'
+                '</script></head><body><div class="job-description">'
+                'Product Manager role in Paris, France. Full description with SQL and Agile.'
+                '</div></body></html>'
+            )
+            return _Resp(200, html.encode("utf-8"))
+
     monkeypatch.setattr(sf_mod, "Fetcher", _FakeSfFetcher)
+    monkeypatch.setattr(sf_mod, "FetcherSession", _FakeSfSession)
     monkeypatch.setattr(StationFScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
 
     sf_offers = StationFScraper(logger=lambda _: None).scrape(
@@ -705,7 +727,6 @@ def test_parallel_stationf_algolia_and_eightfold_pagination(monkeypatch):
             scraper=ScraperSettings(concurrency=4, min_delay_sec=0.0, max_delay_sec=0.0),
         ),
         max_pages=4,
-        listing_only=True,
     )
     assert len(sf_offers) == 4
     assert sf_active["max"] >= 2

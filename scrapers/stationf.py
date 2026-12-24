@@ -398,7 +398,6 @@ class StationFScraper(BaseScraper):
         max_pages: Optional[int] = None,
         max_jobs: Optional[int] = None,
         keyword_override: Optional[str] = None,
-        listing_only: Optional[bool] = None,
     ) -> list[JobOffer]:
         if self._is_stopped():
             return []
@@ -407,11 +406,6 @@ class StationFScraper(BaseScraper):
         pages_limit = raw_pages if (raw_pages and raw_pages > 0) else 0
         raw_jobs = config.scraper.max_jobs_per_run if max_jobs is None else max_jobs
         jobs_limit = raw_jobs if (raw_jobs and raw_jobs > 0) else 0
-        fetch_details = (
-            (not listing_only)
-            if listing_only is not None
-            else bool(config.stationf_fetch_details)
-        )
         timeout_sec = max(15.0, config.scraper.timeout_ms / 1000.0)
         filters = filters_from_config(config)
         checkpoint = self._checkpoint
@@ -712,14 +706,12 @@ class StationFScraper(BaseScraper):
             found = list(seeds_by_url.values())
             found.sort(key=lambda s: s.get("posted_date") or "", reverse=True)
             self._info(
-                f"[stationf] Pre-filtered {len(found)} candidate offer(s) "
-                f"(fetch_details={fetch_details})."
+                f"[stationf] Pre-filtered {len(found)} candidate offer(s)."
             )
             return found, alg_blocker
 
         resumed_stage_a = bool(
-            fetch_details
-            and checkpoint is not None
+            checkpoint is not None
             and checkpoint.is_unit_done(self.source_name, "stage_a_done")
         )
         if resumed_stage_a and checkpoint is not None:
@@ -737,23 +729,6 @@ class StationFScraper(BaseScraper):
                 _seed_to_partial_offer(s, self.source_name) for s in matched_seeds
             ]
             raise algolia_blocker
-
-        accepted_langs = {l.strip().lower() for l in (filters.languages_accepted or [])}
-
-        if not fetch_details:
-            collected: list[JobOffer] = []
-            for seed in matched_seeds:
-                if self._is_stopped() or (jobs_limit and len(collected) >= jobs_limit):
-                    break
-                lang = seed.get("language") or detect_language(seed["title"], default="en")
-                if accepted_langs and lang not in accepted_langs:
-                    continue
-                offer = _seed_to_partial_offer(seed, self.source_name)
-                offer.language = lang
-                collected.append(offer)
-                if self._on_offer is not None:
-                    self._on_offer(offer)
-            return collected
 
         if self._is_stopped():
             return []

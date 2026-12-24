@@ -282,6 +282,3 @@ class RunCheckpoint:
         self._storage.update_scrape_session(
             self.session_id, status="COMPLETED", pause_reason=""
         )
-
-    def get_progress(self) -> dict[str, Any]:
-        return self._storage.get_session_progress(self.session_id)

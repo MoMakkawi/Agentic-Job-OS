@@ -1369,7 +1369,6 @@ class BaseScraper(ABC):
         max_pages: Optional[int] = None,
         max_jobs: Optional[int] = None,
         keyword_override: Optional[str] = None,
-        listing_only: Optional[bool] = None,
     ) -> list[JobOffer]:
         """Scrape matching job offers and return normalized JobOffer objects."""
 

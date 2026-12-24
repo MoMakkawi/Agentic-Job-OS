@@ -17,7 +17,6 @@ class JobStatus(str, Enum):
     SHORTLISTED = "SHORTLISTED"
     DRAFTED = "DRAFTED"
     APPLIED = "APPLIED"
-    EXPIRED = "EXPIRED"
 
 
 @dataclass
@@ -54,7 +53,6 @@ class JobOffer:
 
 @dataclass
 class ScraperSettings:
-    listing_only: bool = True
     min_delay_sec: float = 1.5
     max_delay_sec: float = 3.0
     max_pages: int = 0
@@ -81,7 +79,6 @@ class StorageSettings:
     excel_path: str = "jobs_tracker.xlsx"
     csv_path: str = "jobs_tracker.csv"
     letters_dir: str = "output/letters"
-    expire_stale_days: Optional[int] = None
     export_tracker: bool = True
 
 
@@ -115,7 +112,6 @@ class CompanyOverrideConfig:
     max_pages: Optional[int] = None
     max_jobs: Optional[int] = None
     location: Optional[str] = None
-    listing_only: Optional[bool] = None
 
 
 @dataclass
@@ -140,11 +136,6 @@ class SearchConfig:
     startupmap_sitemap_url: str = "https://startupmap.one/sitemap.xml"
     startupmap_jobs_sitemap_url: str = "https://startupmap.one/sitemap-jobs.xml"
     stationf_search_url: str = "https://jobs.stationf.co/search"
-    hellowork_fetch_details: bool = True
-    jobteaser_fetch_details: bool = True
-    wttj_fetch_details: bool = True
-    startupmap_fetch_details: bool = True
-    stationf_fetch_details: bool = True
     filters_path: str = ""
     keywords: list[str] = field(
         default_factory=lambda: [
@@ -240,8 +231,6 @@ def _build_company_override(
     location = (
         str(raw_loc).strip() if raw_loc is not None and str(raw_loc).strip() else None
     )
-    raw_listing_only = raw_item.get("listing_only")
-    listing_only = bool(raw_listing_only) if raw_listing_only is not None else None
 
     return CompanyOverrideConfig(
         slug=clean_slug,
@@ -249,7 +238,6 @@ def _build_company_override(
         max_pages=_opt_int("max_pages"),
         max_jobs=_opt_int("max_jobs"),
         location=location,
-        listing_only=listing_only,
     )
 
 
@@ -409,11 +397,6 @@ def load_config(
         stationf_search_url=str(
             raw.get("stationf_search_url", SearchConfig.stationf_search_url)
         ),
-        hellowork_fetch_details=bool(raw.get("hellowork_fetch_details", True)),
-        jobteaser_fetch_details=bool(raw.get("jobteaser_fetch_details", True)),
-        wttj_fetch_details=bool(raw.get("wttj_fetch_details", True)),
-        startupmap_fetch_details=bool(raw.get("startupmap_fetch_details", True)),
-        stationf_fetch_details=bool(raw.get("stationf_fetch_details", True)),
         filters_path=resolved_filters_path,
         keywords=parsed_filters.keywords,
         contract_types=parsed_filters.contract_types,
@@ -433,7 +416,6 @@ def load_config(
         cv_path=str(raw.get("cv_path", "./cv/my_cv.md")),
         min_match_score=int(raw.get("min_match_score", 70)),
         scraper=ScraperSettings(
-            listing_only=bool(scraper_raw.get("listing_only", True)),
             min_delay_sec=float(scraper_raw.get("min_delay_sec", 1.5)),
             max_delay_sec=float(scraper_raw.get("max_delay_sec", 3.0)),
             max_pages=int(scraper_raw.get("max_pages", 0)),
@@ -452,12 +434,6 @@ def load_config(
             excel_path=str(storage_raw.get("excel_path", "jobs_tracker.xlsx")),
             csv_path=str(storage_raw.get("csv_path", "jobs_tracker.csv")),
             letters_dir=str(storage_raw.get("letters_dir", "output/letters")),
-            expire_stale_days=(
-                int(storage_raw["expire_stale_days"])
-                if storage_raw.get("expire_stale_days") is not None
-                and not isinstance(storage_raw.get("expire_stale_days"), bool)
-                else None
-            ),
             export_tracker=bool(storage_raw.get("export_tracker", True)),
         ),
         llm=LLMSettings(
