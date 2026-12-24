@@ -56,6 +56,7 @@ from scrapers.companies.adapters.workday import (
     parse_workday_posted_on,
     resolve_workday_location_facet,
 )
+from scrapers.companies.sites.adient import AdientScraper, clean_adient_location
 from scrapers.companies.sites.aptiv import AptivScraper, clean_aptiv_location
 from scrapers.companies.sites.aumovio import AumovioScraper
 from scrapers.companies.sites.forvia import ForviaScraper, clean_forvia_location
@@ -631,6 +632,7 @@ def test_cli_list_companies_boards_and_company_filter(tmp_path: Path, monkeypatc
     assert "eightfold" in out
     assert "orange" in out
     assert "phenom" in out
+    assert "adient" in out
     assert "aptiv" in out
     assert "workday" in out
     assert "aumovio" in out
@@ -1674,3 +1676,135 @@ def test_aumovio_blocker_preserves_partial(monkeypatch):
         AumovioScraper().scrape_company(cfg)
     assert len(exc_info.value.partial_offers) == 1
     assert exc_info.value.partial_offers[0].job_id == "aumovio-REF1"
+
+
+# ---------------------------------------------------------------------------
+# Adient direct-company scraper tests (reuses Workday CXS adapter)
+# ---------------------------------------------------------------------------
+
+
+def test_registry_auto_discovers_adient():
+    discovered = discover_companies()
+    assert "adient" in discovered
+    assert get_company_class("adient") is AdientScraper
+    assert any(cls is AdientScraper for cls in list_company_classes())
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("France,Strasbourg", "Strasbourg, France"),
+        ("France, Paris", "Paris, France"),
+        ("Adient France", "France"),
+        ("Adient Strasbourg, France", "Strasbourg, France"),
+        ("Plymouth, MI", "Plymouth, MI"),
+        ("Germany,Rastatt", "Germany, Rastatt"),
+    ],
+)
+def test_clean_adient_location_formats(raw: str, expected: str):
+    assert clean_adient_location(raw) == expected
+
+
+def test_adient_scrape_company_no_france_match_and_france_match(monkeypatch):
+    cfg = _sample_config()
+    cfg.scraper.concurrency = 1
+
+    # Case A: Location_Country facet has no France -> exits cleanly after 1 probe POST
+    probe_calls: list[dict[str, Any]] = []
+
+    def _no_fr_post(url: str, body: dict[str, Any], headers: Optional[dict[str, str]]) -> _FakeResponse:
+        assert url == "https://adient.wd3.myworkdayjobs.com/wday/cxs/adient/External/jobs"
+        probe_calls.append(body)
+        return _FakeResponse(
+            200,
+            {
+                "total": 187,
+                "jobPostings": [],
+                "facets": [
+                    {
+                        "facetParameter": "Location_Country",
+                        "descriptor": "Country",
+                        "values": [
+                            {"id": "us-id", "descriptor": "United States of America", "count": 87},
+                            {"id": "de-id", "descriptor": "Germany", "count": 6},
+                        ],
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(
+        comp_base,
+        "FetcherSession",
+        lambda **kw: _FakeMixedSession(lambda u: (_ for _ in ()).throw(AssertionError(u)), _no_fr_post),
+    )
+
+    offers_a, res_a = AdientScraper().scrape_company(cfg)
+    assert offers_a == []
+    assert res_a.scanned == 0
+    assert res_a.status == "ok"
+    assert len(probe_calls) == 1
+
+    # Case B: Location_Country facet includes France -> fetches listing + detail
+    def _with_fr_post(url: str, body: dict[str, Any], headers: Optional[dict[str, str]]) -> _FakeResponse:
+        if body["limit"] == 1:
+            return _FakeResponse(
+                200,
+                {
+                    "total": 10,
+                    "jobPostings": [],
+                    "facets": [
+                        {
+                            "facetParameter": "Location_Country",
+                            "descriptor": "Country",
+                            "values": [{"id": "fr-id", "descriptor": "France", "count": 1}],
+                        }
+                    ],
+                },
+            )
+        assert body["appliedFacets"] == {"Location_Country": ["fr-id"]}
+        return _FakeResponse(
+            200,
+            {
+                "total": 1,
+                "jobPostings": [
+                    {
+                        "title": "Project Manager",
+                        "externalPath": "/job/FranceStrasbourg/Project-Manager_R-30162",
+                        "locationsText": "France,Strasbourg",
+                        "postedOn": "Posted 3 Days Ago",
+                        "bulletFields": ["R-30162"],
+                    }
+                ],
+            },
+        )
+
+    def _with_fr_get(url: str) -> _FakeResponse:
+        assert url.endswith("/wday/cxs/adient/External/job/FranceStrasbourg/Project-Manager_R-30162")
+        return _FakeResponse(
+            200,
+            {
+                "jobPostingInfo": {
+                    "jobDescription": "<p>Junior Project Manager CDI in Strasbourg. English and French.</p>",
+                    "startDate": "2026-12-21",
+                    "location": "France,Strasbourg",
+                    "externalUrl": "https://adient.wd3.myworkdayjobs.com/External/job/FranceStrasbourg/Project-Manager_R-30162",
+                }
+            },
+        )
+
+    monkeypatch.setattr(
+        comp_base,
+        "FetcherSession",
+        lambda **kw: _FakeMixedSession(_with_fr_get, _with_fr_post),
+    )
+
+    offers_b, res_b = AdientScraper().scrape_company(cfg)
+    assert res_b.scanned == 1
+    assert res_b.collected == 1
+    assert res_b.status == "ok"
+    assert offers_b[0].job_id == "adient-R-30162"
+    assert offers_b[0].source == "company:adient"
+    assert offers_b[0].location == "Strasbourg"
+    assert offers_b[0].easy_apply == "Yes"
+    assert offers_b[0].posted_date == "2026-12-21"

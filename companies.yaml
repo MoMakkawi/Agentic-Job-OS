@@ -22,3 +22,8 @@ companies:
     # location: "France"
     # max_pages: 0
     # max_jobs: 0
+  adient:
+    enabled: true
+    # location: "France"
+    # max_pages: 0
+    # max_jobs: 0

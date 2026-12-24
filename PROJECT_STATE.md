@@ -6,7 +6,7 @@
 
 - **Branch:** `main`
 - **Last updated:** 2026-12-24
-- **Test baseline:** All 153 unit/integration tests passing (`python -m pytest -q`)
+- **Test baseline:** All 161 unit/integration tests passing (`python -m pytest -q`)
 - **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1` installed, SQLite WAL (`jobs.db`)
 
 ## Architecture Snapshot
@@ -14,7 +14,7 @@
 - **Sources (7):**
   - Part 1 (Job Boards): `hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`
   - Shared ATS APIs: `ats_boards` (Ashby, Greenhouse, Lever, SmartRecruiters)
-  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/`: `aptiv`, `aumovio`, `forvia`, `orange`; reusable `adapters/`: `eightfold`, `phenom`, `smartrecruiters`, `workday`)
+  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/`: `adient`, `aptiv`, `aumovio`, `forvia`, `orange`; reusable `adapters/`: `eightfold`, `phenom`, `smartrecruiters`, `workday`)
 - **Concurrency & Rate Limiting (`core/concurrency.py`, `scrapers/base.py`):**
   - Auto AIMD concurrency measuring **pure HTTP RTT** (`last_http_latency_sec`, never `polite_delay`).
   - Rolling latency baseline (`deque(maxlen=30)`), faster ramp-up, `latency_backoff=False` for heterogeneous `multi_host_api` pools.
@@ -67,6 +67,10 @@
    - Created reusable SmartRecruiters company adapter `scrapers/companies/adapters/smartrecruiters.py` (`SmartRecruitersCompanyScraper`: `country` query filter, `limit<=100`, parallel pagination fan-out, title-first contract inference so `Stage`/`Alternance` postings labeled `Full-time` are not misclassified as `CDI`, multi-section `jobAd.sections` detail extraction).
    - Created `scrapers/companies/sites/aumovio.py` (`AumovioScraper`, `sr_slug="Aumovio"`, `aumovio-<refNumber>` job IDs) and enabled `aumovio` in `companies.yaml` (not duplicated in `config.yaml` `ats_boards`).
    - Added 4 new unit/integration tests in `tests/test_company_scrapers.py` (153 total passing) and verified live dry-run (`scanned=14, matched=0, kept=0` in `0.4s` — 12 of 14 live France postings are `Stage`/`Alternance`, and the remaining 2 are `Control Export Coordinator` and `Business Development & Sales Manager - Defense & Security`).
+9. **Added Adient Direct Company Scraper (Reused Workday CXS Adapter)**
+   - Created `scrapers/companies/sites/adient.py` (`AdientScraper`, `adient.wd3.myworkdayjobs.com`, tenant `adient`, site `External`, location cleanup for `Country,City` and `Adient ...` strings, `adient-<jobReqId>` job IDs) reusing `WorkdayCompanyScraper` with zero adapter changes.
+   - Enabled `adient` in `companies.yaml`.
+   - Added 8 new unit tests in `tests/test_company_scrapers.py` (161 total passing) and verified live dry-run (`scanned=0, matched=0, kept=0` in `0.8s` — `Location_Country` has 187 global jobs across 17 countries and currently 0 open roles in France; will automatically pick up France openings once posted).
 
 ## Key Decisions & Gotchas
 
