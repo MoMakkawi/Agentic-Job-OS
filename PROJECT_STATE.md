@@ -6,7 +6,7 @@
 
 - **Branch:** `main`
 - **Last updated:** 2026-12-24
-- **Test baseline:** All 161 unit/integration tests passing (`python -m pytest -q`)
+- **Test baseline:** All 165 unit/integration tests passing (`python -m pytest -q`)
 - **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1` installed, SQLite WAL (`jobs.db`)
 
 ## Architecture Snapshot
@@ -14,7 +14,7 @@
 - **Sources (7):**
   - Part 1 (Job Boards): `hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`
   - Shared ATS APIs: `ats_boards` (Ashby, Greenhouse, Lever, SmartRecruiters)
-  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/`: `adient`, `aptiv`, `aumovio`, `forvia`, `orange`; reusable `adapters/`: `eightfold`, `phenom`, `smartrecruiters`, `workday`)
+  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/`: `adient`, `antolin`, `aptiv`, `aumovio`, `forvia`, `orange`; reusable `adapters/`: `eightfold`, `phenom`, `smartrecruiters`, `successfactors`, `workday`)
 - **Concurrency & Rate Limiting (`core/concurrency.py`, `scrapers/base.py`):**
   - Auto AIMD concurrency measuring **pure HTTP RTT** (`last_http_latency_sec`, never `polite_delay`).
   - Rolling latency baseline (`deque(maxlen=30)`), faster ramp-up, `latency_backoff=False` for heterogeneous `multi_host_api` pools.
@@ -71,6 +71,10 @@
    - Created `scrapers/companies/sites/adient.py` (`AdientScraper`, `adient.wd3.myworkdayjobs.com`, tenant `adient`, site `External`, location cleanup for `Country,City` and `Adient ...` strings, `adient-<jobReqId>` job IDs) reusing `WorkdayCompanyScraper` with zero adapter changes.
    - Enabled `adient` in `companies.yaml`.
    - Added 8 new unit tests in `tests/test_company_scrapers.py` (161 total passing) and verified live dry-run (`scanned=0, matched=0, kept=0` in `0.8s` — `Location_Country` has 187 global jobs across 17 countries and currently 0 open roles in France; will automatically pick up France openings once posted).
+10. **Added Antolin Direct Company Scraper & Reusable SAP SuccessFactors RMK Adapter**
+    - Created reusable SAP SuccessFactors RMK adapter `scrapers/companies/adapters/successfactors.py` (`SuccessFactorsCompanyScraper`: `/search/` HTML pagination with parallel fan-out, `.paginationLabel` total parsing, `optionsFacetsDD_country=FR`, `, FR` -> `, France` normalization, `tr.data-row` parsing, `.jobdescription` / JSON-LD detail extraction, `datePosted` parsing, and apply URL extraction).
+    - Created `scrapers/companies/sites/antolin.py` (`AntolinScraper`, `https://careers.antolin.com`, `locale="en_US"`) and enabled `antolin` in `companies.yaml`.
+    - Added 4 new unit/integration tests in `tests/test_company_scrapers.py` (165 total passing) and verified live dry-run (`scanned=8, matched=0, kept=0` in `0.6s` — currently 0 France roles on Antolin's portal; non-French rows are filtered out cleanly).
 
 ## Key Decisions & Gotchas
 

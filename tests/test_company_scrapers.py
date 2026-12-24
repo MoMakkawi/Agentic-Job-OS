@@ -46,6 +46,14 @@ from scrapers.companies.adapters.smartrecruiters import (
     parse_smartrecruiters_detail,
     parse_smartrecruiters_listing,
 )
+from scrapers.companies.adapters.successfactors import (
+    build_successfactors_search_url,
+    clean_successfactors_location,
+    parse_successfactors_date,
+    parse_successfactors_detail,
+    parse_successfactors_listings,
+    parse_successfactors_total,
+)
 from scrapers.companies.adapters.workday import (
     build_workday_detail_url,
     build_workday_list_url,
@@ -57,6 +65,7 @@ from scrapers.companies.adapters.workday import (
     resolve_workday_location_facet,
 )
 from scrapers.companies.sites.adient import AdientScraper, clean_adient_location
+from scrapers.companies.sites.antolin import AntolinScraper
 from scrapers.companies.sites.aptiv import AptivScraper, clean_aptiv_location
 from scrapers.companies.sites.aumovio import AumovioScraper
 from scrapers.companies.sites.forvia import ForviaScraper, clean_forvia_location
@@ -633,6 +642,8 @@ def test_cli_list_companies_boards_and_company_filter(tmp_path: Path, monkeypatc
     assert "orange" in out
     assert "phenom" in out
     assert "adient" in out
+    assert "antolin" in out
+    assert "successfactors" in out
     assert "aptiv" in out
     assert "workday" in out
     assert "aumovio" in out
@@ -1808,3 +1819,190 @@ def test_adient_scrape_company_no_france_match_and_france_match(monkeypatch):
     assert offers_b[0].location == "Strasbourg"
     assert offers_b[0].easy_apply == "Yes"
     assert offers_b[0].posted_date == "2026-12-21"
+
+
+# ---------------------------------------------------------------------------
+# SAP SuccessFactors RMK adapter & Antolin scraper tests
+# ---------------------------------------------------------------------------
+
+
+def test_registry_auto_discovers_antolin():
+    discovered = discover_companies()
+    assert "antolin" in discovered
+    assert get_company_class("antolin") is AntolinScraper
+    assert any(cls is AntolinScraper for cls in list_company_classes())
+
+
+def test_successfactors_builders_and_parsers():
+    assert (
+        build_successfactors_search_url(
+            "https://careers.antolin.com/",
+            startrow=25,
+            country_code="FR",
+            locale="en_US",
+        )
+        == "https://careers.antolin.com/search/?createNewAlert=false&q=&sortColumn=referencedate&sortDirection=desc&startrow=25&optionsFacetsDD_country=FR&locale=en_US"
+    )
+
+    assert parse_successfactors_date("Dec 24, 2026") == "2026-12-24"
+    assert parse_successfactors_date("Thu Dec 24 02:00:00 UTC 2026") == "2026-12-24"
+    assert parse_successfactors_date("2026-12-20") == "2026-12-20"
+    assert parse_successfactors_date("invalid") == ""
+
+    assert parse_successfactors_total('<span class="paginationLabel">Results 1 – 25 of 142</span>') == 142
+    assert parse_successfactors_total('<span class="paginationLabel">Resultados 1 – 13 de 13</span>') == 13
+    assert parse_successfactors_total("<div>no label</div>") == 0
+
+    assert clean_successfactors_location("Vernon, FR") == "Vernon, France"
+    assert clean_successfactors_location("Paris, 75, FR") == "Paris, 75, France"
+    assert clean_successfactors_location("FR") == "France"
+    assert clean_successfactors_location("Marlette, MI, US") == "Marlette, MI, US"
+
+    list_html = """
+    <table>
+      <tr class="data-row">
+        <td><a class="jobTitle-link" href="/job/Vernon-Project-Manager/1441094233/">Project Manager</a></td>
+        <td><span class="jobLocation">Vernon, FR</span></td>
+        <td><span class="jobDate">Dec 24, 2026</span></td>
+        <td><span class="jobDepartment">Operations</span></td>
+      </tr>
+    </table>
+    """
+    rows = parse_successfactors_listings(list_html, AntolinScraper.meta)
+    assert len(rows) == 1
+    assert rows[0].external_id == "1441094233"
+    assert rows[0].url == "https://careers.antolin.com/job/Vernon-Project-Manager/1441094233"
+    assert rows[0].location == "Vernon, FR"
+    assert rows[0].posted_date == "2026-12-24"
+    assert rows[0].department == "Operations"
+    assert rows[0].description == ""
+
+    detail_html = """
+    <html><head><meta itemprop="datePosted" content="Thu Dec 24 02:00:00 UTC 2026"></head>
+    <body>
+      <span class="jobGeoLocation">Vernon, FR</span>
+      <a class="apply" href="#">Apply Now</a>
+      <a class="apply" href="/talentcommunity/apply/1441094233/?locale=en_US">Apply now</a>
+      <span class="jobdescription"><p>CDI Project Manager in Vernon &amp; Paris. English and French.</p></span>
+    </body></html>
+    """
+    detail = parse_successfactors_detail(detail_html, AntolinScraper.meta)
+    assert detail.description == "CDI Project Manager in Vernon & Paris. English and French."
+    assert detail.posted_date == "2026-12-24"
+    assert detail.apply_url == "https://careers.antolin.com/talentcommunity/apply/1441094233/?locale=en_US"
+    assert detail.location == "Vernon, FR"
+
+
+def test_antolin_scrape_company_pagination_filters_and_details(monkeypatch):
+    cfg = _sample_config()
+    cfg.scraper.concurrency = 1
+    seen_urls: list[str] = []
+
+    def _handler(url: str) -> _FakeResponse:
+        seen_urls.append(url)
+        if "/search/?" in url and "startrow=0" in url:
+            return _FakeResponse(
+                200,
+                """
+                <span class="paginationLabel">Results 1 – 2 of 3</span>
+                <table>
+                  <tr class="data-row">
+                    <td><a class="jobTitle-link" href="/job/Marlette-Project-Manager-MI/111111/">Project Manager</a></td>
+                    <td><span class="jobLocation">Marlette, MI, US</span></td>
+                    <td><span class="jobDate">Dec 24, 2026</span></td>
+                  </tr>
+                  <tr class="data-row">
+                    <td><a class="jobTitle-link" href="/job/Vernon-Project-Manager/1441094233/">Project Manager</a></td>
+                    <td><span class="jobLocation">Vernon, FR</span></td>
+                    <td><span class="jobDate">Dec 24, 2026</span></td>
+                  </tr>
+                </table>
+                """,
+            )
+        if "/search/?" in url and "startrow=2" in url:
+            return _FakeResponse(
+                200,
+                """
+                <span class="paginationLabel">Results 3 – 3 of 3</span>
+                <table>
+                  <tr class="data-row">
+                    <td><a class="jobTitle-link" href="/job/Paris-Product-Manager/999999/">Product Manager</a></td>
+                    <td><span class="jobLocation">Paris, FR</span></td>
+                    <td><span class="jobDate">Dec 22, 2026</span></td>
+                  </tr>
+                </table>
+                """,
+            )
+        if url.endswith("/1441094233"):
+            return _FakeResponse(
+                200,
+                """
+                <meta itemprop="datePosted" content="Thu Dec 24 02:00:00 UTC 2026">
+                <a class="apply" href="/talentcommunity/apply/1441094233/?locale=en_US">Apply now</a>
+                <span class="jobdescription"><p>Junior Project Manager CDI in Vernon. English and French.</p></span>
+                """,
+            )
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakeSession(_handler))
+
+    offers, res = AntolinScraper().scrape_company(
+        cfg,
+        known_described_urls={"https://careers.antolin.com/job/Paris-Product-Manager/999999/"},
+    )
+    assert res.scanned == 3
+    assert res.matched_listings == 2
+    assert res.skipped_known == 1
+    assert res.collected == 1
+    assert res.status == "ok"
+    assert any("startrow=2" in u for u in seen_urls)
+    assert not any("/999999/" in u for u in seen_urls)
+
+    offer = offers[0]
+    assert offer.job_id == "antolin-1441094233"
+    assert offer.source == "company:antolin"
+    assert offer.company == "Antolin"
+    assert offer.location == "Vernon, France"
+    assert offer.posted_date == "2026-12-24"
+    assert offer.easy_apply == "Yes"
+    assert "Junior Project Manager CDI in Vernon." in offer.description
+
+
+def test_antolin_blocker_preserves_partial(monkeypatch):
+    cfg = _sample_config()
+    cfg.scraper.concurrency = 1
+
+    def _handler(url: str) -> _FakeResponse:
+        if "/search/?" in url:
+            return _FakeResponse(
+                200,
+                """
+                <span class="paginationLabel">Results 1 – 2 of 2</span>
+                <table>
+                  <tr class="data-row">
+                    <td><a class="jobTitle-link" href="/job/Paris-PM/101/">Product Manager</a></td>
+                    <td><span class="jobLocation">Paris, FR</span></td>
+                    <td><span class="jobDate">Dec 24, 2026</span></td>
+                  </tr>
+                  <tr class="data-row">
+                    <td><a class="jobTitle-link" href="/job/Lyon-PM/102/">Project Manager</a></td>
+                    <td><span class="jobLocation">Lyon, FR</span></td>
+                    <td><span class="jobDate">Dec 24, 2026</span></td>
+                  </tr>
+                </table>
+                """,
+            )
+        if url.endswith("/101"):
+            return _FakeResponse(
+                200,
+                '<span class="jobdescription"><p>Junior Product Manager in Paris. English and French.</p></span>',
+            )
+        if url.endswith("/102"):
+            return _FakeResponse(429, "Too Many Requests")
+        raise AssertionError(url)
+
+    monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakeSession(_handler))
+    with pytest.raises(HumanInterventionRequiredError) as exc_info:
+        AntolinScraper().scrape_company(cfg)
+    assert len(exc_info.value.partial_offers) == 1
+    assert exc_info.value.partial_offers[0].job_id == "antolin-101"
