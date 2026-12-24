@@ -31,3 +31,51 @@ companies:
     enabled: true
   valeo:
     enabled: true
+  opmobility:
+    enabled: true
+  novares:
+    enabled: true
+  sogefi:
+    enabled: true
+  purflux:
+    enabled: true
+  magna:
+    enabled: true
+  lear:
+    enabled: true
+  schaeffler:
+    enabled: true
+  te_connectivity:
+    enabled: true
+  mahle:
+    enabled: true
+  tenneco:
+    enabled: true
+  borgwarner:
+    enabled: true
+  treves:
+    enabled: true
+  michelin:
+    enabled: true
+  renault:
+    enabled: true
+  delfingen:
+    enabled: true
+  nxp:
+    enabled: true
+  skf:
+    enabled: true
+  knorr_bremse:
+    enabled: true
+  constellium:
+    enabled: true
+  denso:
+    enabled: true
+  saint_gobain:
+    enabled: true
+  verkor:
+    enabled: true
+  astemo:
+    enabled: true
+  motherson:
+    enabled: true

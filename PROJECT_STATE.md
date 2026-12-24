@@ -6,7 +6,7 @@
 
 - **Branch:** `main`
 - **Last updated:** 2026-12-24
-- **Test baseline:** All 174 unit/integration tests passing (`python -m pytest -q`)
+- **Test baseline:** All 180 unit/integration tests passing (`python -m pytest -q`)
 - **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1` installed, SQLite WAL (`jobs.db`)
 
 ## Architecture Snapshot
@@ -14,7 +14,7 @@
 - **Sources (7):**
   - Part 1 (Job Boards): `hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`
   - Shared ATS APIs: `ats_boards` (Ashby, Greenhouse, Lever, SmartRecruiters)
-  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/`: `adient`, `antolin`, `aptiv`, `aumovio`, `autoliv`, `bosch`, `forvia`, `garrett`, `marelli`, `orange`, `phinia`, `valeo`, `zf`; reusable `adapters/`: `eightfold`, `oracle_cloud`, `phenom`, `smartrecruiters`, `successfactors`, `teamtailor`, `workday`)
+  - Part 2 (Direct Companies): `companies` (37 auto-discovered under `scrapers/companies/sites/`; reusable `adapters/`: `eightfold`, `lever`, `oracle_cloud`, `phenom`, `smartrecruiters`, `successfactors`, `teamtailor`, `workday`)
 - **Concurrency & Rate Limiting (`core/concurrency.py`, `scrapers/base.py`):**
   - Auto AIMD concurrency measuring **pure HTTP RTT** (`last_http_latency_sec`, never `polite_delay`).
   - Rolling latency baseline (`deque(maxlen=30)`), faster ramp-up, `latency_backoff=False` for heterogeneous `multi_host_api` pools.
@@ -88,6 +88,17 @@
     - Created reusable `scrapers/companies/adapters/teamtailor.py` (`TeamtailorCompanyScraper`: `/jobs` HTML pagination + JSON-LD `JobPosting` detail parsing) and `scrapers/companies/adapters/oracle_cloud.py` (`OracleCloudCompanyScraper`: `recruitingCEJobRequisitions` parallel REST pagination + `recruitingCEJobRequisitionDetails` detail fetch).
     - Created `autoliv.py` (Teamtailor), `garrett.py` (Oracle Cloud `CX_2001`), `phinia.py` (Workday `PHINIA_Careers`), and `valeo.py` (Workday `valeo_jobs`) under `scrapers/companies/sites/` and enabled all 4 in `companies.yaml`.
     - Added 4 unit/integration tests in `tests/test_company_scrapers.py` (174 total passing) and verified live concurrent dry-run (`autoliv: 5/1/1, 3.0s`; `garrett: 75/0/0, 5.0s`; `phinia: 6/1/0, 2.4s`; `valeo: 128/7/3, 10.3s`).
+14. **Added 12 Automotive Direct Company Scrapers (25 Total Enabled)**
+    - Minor adapter fixes: reset partial SuccessFactors `total_count < len(rows)` to `0` (`successfactors.py`), added `div.jobDisplay` fallback for custom SuccessFactors detail templates (`successfactors.py`), and added parent `<li>` lookup in `teamtailor.py` for SOGEFI's card layout.
+    - Added 10 adapter-backed scrapers (`opmobility`, `novares`, `lear`, `schaeffler`, `mahle`, `tenneco`, `te_connectivity`, `magna`, `borgwarner`, `sogefi`) and 2 bespoke HTML scrapers (`purflux` on Layan, `treves` on `treves-group.com`), all enabled in `companies.yaml`.
+    - Skipped **TESCA France** (`tescagroup.com/en/nous-rejoindre/`) — only hosts a spontaneous application form with no public job listings.
+    - Fixed TE Connectivity sitemap parsing (`te_connectivity.py`) to strip numeric postal codes before French-city matching (eliminating foreign postal-code false positives from `87` down to `2` genuine French roles) and parsed `Posting Start Date`.
+    - Added 3 unit/integration tests in `tests/test_company_scrapers.py` (177 total passing) and verified live dry-runs for all 12 scrapers (`status=ok` across the board).
+15. **Added 12 More Automotive/Industrial Direct Company Scrapers (37 Total Enabled) + Lever Adapter**
+    - Created reusable `scrapers/companies/adapters/lever.py` (`LeverCompanyScraper`: Lever JSON API with inline descriptions and title-first contract inference).
+    - Added 10 adapter-backed scrapers (`michelin`, `renault`, `delfingen`, `nxp` on Workday; `skf`, `knorr_bremse`, `constellium` on SuccessFactors; `denso`, `saint_gobain` on SmartRecruiters; `verkor` on Lever) and 2 bespoke scrapers (`astemo` HTML+JSON-LD, `motherson` Next.js `__NEXT_DATA__`), all enabled in `companies.yaml`.
+    - Skipped 4 portals that cannot be scraped cleanly without auth/TLS/WAF workarounds: **STMicroelectronics** (`403 Not authorized for PCSX` on Eightfold), **ACC** (`401 Unauthorized` on Taleez), **Harman** (TLS `curl (60)` missing local issuer cert), and **JTEKT** (no public job board).
+    - Added 3 unit/integration tests in `tests/test_company_scrapers.py` (180 total passing) and verified live dry-runs for all 12 new scrapers (`michelin`, `renault`, `delfingen`, `nxp`, `skf`, `knorr_bremse`, `constellium`, `denso`, `saint_gobain`, `verkor`, `astemo`, `motherson` — all clean `ok`).
 
 ## Key Decisions & Gotchas
 

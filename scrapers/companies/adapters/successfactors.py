@@ -247,6 +247,11 @@ def parse_successfactors_detail(html: str, meta: CompanyMeta) -> RawJobDetail:
     if desc_els:
         raw_html = str(desc_els[0].html_content or "")
         description = html_to_clean_text(raw_html, unescape=True)
+    if not description:
+        display_els = doc.css("div.jobDisplay, div.job")
+        if display_els:
+            raw_html = str(display_els[0].html_content or "")
+            description = html_to_clean_text(raw_html, unescape=True)
     if not description and jp and jp.get("description"):
         raw_html = str(jp["description"])
         description = html_to_clean_text(raw_html, unescape=True)
@@ -352,6 +357,8 @@ class SuccessFactorsCompanyScraper(BaseCompanyScraper):
         if not rows:
             return
         total_count = parse_successfactors_total(html)
+        if 0 < total_count < len(rows):
+            total_count = 0
 
         page += 1
         actual_step = len(rows)

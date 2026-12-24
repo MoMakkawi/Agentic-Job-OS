@@ -31,6 +31,11 @@ from scrapers.companies.adapters.eightfold import (
     parse_eightfold_detail,
     parse_eightfold_listing,
 )
+from scrapers.companies.adapters.lever import (
+    build_lever_list_url,
+    normalize_lever_contract,
+    parse_lever_listing,
+)
 from scrapers.companies.adapters.oracle_cloud import (
     build_oracle_detail_url,
     build_oracle_list_url,
@@ -80,14 +85,38 @@ from scrapers.companies.sites.adient import AdientScraper, clean_adient_location
 from scrapers.companies.sites.antolin import AntolinScraper
 from scrapers.companies.sites.aptiv import AptivScraper, clean_aptiv_location
 from scrapers.companies.sites.aumovio import AumovioScraper
+from scrapers.companies.sites.astemo import AstemoScraper, parse_astemo_detail, parse_astemo_listings
 from scrapers.companies.sites.autoliv import AutolivScraper
+from scrapers.companies.sites.borgwarner import BorgWarnerScraper
 from scrapers.companies.sites.bosch import BoschScraper
+from scrapers.companies.sites.constellium import ConstelliumScraper
+from scrapers.companies.sites.delfingen import DelfingenScraper
+from scrapers.companies.sites.denso import DensoScraper
 from scrapers.companies.sites.forvia import ForviaScraper, clean_forvia_location
 from scrapers.companies.sites.garrett import GarrettScraper
+from scrapers.companies.sites.knorr_bremse import KnorrBremseScraper
+from scrapers.companies.sites.lear import LearScraper
+from scrapers.companies.sites.magna import MagnaScraper
+from scrapers.companies.sites.mahle import MahleScraper
 from scrapers.companies.sites.marelli import MarelliScraper
+from scrapers.companies.sites.michelin import MichelinScraper
+from scrapers.companies.sites.motherson import MothersonScraper, parse_motherson_detail, parse_motherson_listings
+from scrapers.companies.sites.novares import NovaresScraper
+from scrapers.companies.sites.nxp import NxpScraper
+from scrapers.companies.sites.opmobility import OpmobilityScraper
 from scrapers.companies.sites.orange import OrangeScraper, clean_orange_location
 from scrapers.companies.sites.phinia import PhiniaScraper, clean_phinia_location
+from scrapers.companies.sites.purflux import PurfluxScraper, clean_purflux_location, parse_purflux_listings
+from scrapers.companies.sites.renault import RenaultScraper
+from scrapers.companies.sites.saint_gobain import SaintGobainScraper
+from scrapers.companies.sites.schaeffler import SchaefflerScraper
+from scrapers.companies.sites.skf import SkfScraper
+from scrapers.companies.sites.sogefi import SogefiScraper
+from scrapers.companies.sites.te_connectivity import TeConnectivityScraper, parse_te_sitemap_listings
+from scrapers.companies.sites.tenneco import TennecoScraper
+from scrapers.companies.sites.treves import TrevesScraper, parse_treves_listings
 from scrapers.companies.sites.valeo import ValeoScraper, clean_valeo_location
+from scrapers.companies.sites.verkor import VerkorScraper
 from scrapers.companies.sites.zf import ZfScraper
 
 
@@ -450,7 +479,9 @@ def test_eightfold_pagination_by_len_positions_and_resume_skip(monkeypatch):
 
 
 def test_eightfold_blocker_preserves_partial(monkeypatch):
-    cfg = _sample_config()
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
     cfg.scraper.concurrency = 1
 
     def _blocker_handler(url: str) -> _FakeResponse:
@@ -616,7 +647,9 @@ def test_runner_fault_isolation_and_health_table(monkeypatch):
         lambda: {"forvia": _GoodSite, "broken": _BrokenSite, "empty": _EmptySite},
     )
 
-    cfg = _sample_config()
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
     cfg.scraper.concurrency = 1
     logs: list[str] = []
     runner = CompanySitesScraper(logger=logs.append)
@@ -879,7 +912,9 @@ def test_clean_orange_location_real_formats(raw: str, expected: str):
 
 
 def test_orange_scrape_company_pagination_filters_and_easy_apply(monkeypatch):
-    cfg = _sample_config()
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
     cfg.scraper.concurrency = 1
     seen_payloads: list[dict[str, Any]] = []
 
@@ -1030,7 +1065,9 @@ def test_orange_scrape_company_pagination_filters_and_easy_apply(monkeypatch):
 
 
 def test_orange_blocker_preserves_partial(monkeypatch):
-    cfg = _sample_config()
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
     cfg.scraper.concurrency = 1
 
     def _handler(url: str, body: dict[str, Any], headers: Optional[dict[str, str]]) -> _FakeResponse:
@@ -1432,7 +1469,9 @@ def test_aptiv_scrape_company_facet_pagination_and_details(monkeypatch):
 
 
 def test_aptiv_blocker_preserves_partial(monkeypatch):
-    cfg = _sample_config()
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
     cfg.scraper.concurrency = 1
 
     def _post_handler(url: str, body: dict[str, Any], headers: Optional[dict[str, str]]) -> _FakeResponse:
@@ -1668,7 +1707,9 @@ def test_aumovio_scrape_company_pagination_filters_and_details(monkeypatch):
 
 
 def test_aumovio_blocker_preserves_partial(monkeypatch):
-    cfg = _sample_config()
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
     cfg.scraper.concurrency = 1
 
     def _handler(url: str) -> _FakeResponse:
@@ -1745,7 +1786,9 @@ def test_clean_adient_location_formats(raw: str, expected: str):
 
 
 def test_adient_scrape_company_no_france_match_and_france_match(monkeypatch):
-    cfg = _sample_config()
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
     cfg.scraper.concurrency = 1
 
     # Case A: Location_Country facet has no France -> exits cleanly after 1 probe POST
@@ -1922,7 +1965,9 @@ def test_successfactors_builders_and_parsers():
 
 
 def test_antolin_scrape_company_pagination_filters_and_details(monkeypatch):
-    cfg = _sample_config()
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
     cfg.scraper.concurrency = 1
     seen_urls: list[str] = []
 
@@ -1997,7 +2042,9 @@ def test_antolin_scrape_company_pagination_filters_and_details(monkeypatch):
 
 
 def test_antolin_blocker_preserves_partial(monkeypatch):
-    cfg = _sample_config()
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
     cfg.scraper.concurrency = 1
 
     def _handler(url: str) -> _FakeResponse:
@@ -2087,7 +2134,9 @@ def test_successfactors_tile_view_and_postal_fr_location():
 
 
 def test_marelli_scrape_company_tile_view_filters_and_detail(monkeypatch):
-    cfg = _sample_config()
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
     cfg.scraper.concurrency = 1
 
     def _handler(url: str) -> _FakeResponse:
@@ -2158,7 +2207,9 @@ def test_registry_auto_discovers_bosch_and_zf():
 
 
 def test_bosch_and_zf_scrape_company_end_to_end(monkeypatch):
-    cfg = _sample_config()
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
     cfg.scraper.concurrency = 1
 
     # 1. Bosch (SmartRecruiters)
@@ -2328,7 +2379,9 @@ def test_teamtailor_and_autoliv_scrape_company(monkeypatch):
         raise AssertionError(url)
 
     monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakeSession(_handler))
-    cfg = _sample_config()
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
     cfg.scraper.concurrency = 1
     offers, res = AutolivScraper().scrape_company(cfg)
     assert res.scanned == 1
@@ -2414,7 +2467,9 @@ def test_oracle_cloud_and_garrett_scrape_company(monkeypatch):
         raise AssertionError(url)
 
     monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakeSession(_handler))
-    cfg = _sample_config()
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
     cfg.scraper.concurrency = 1
     offers, res = GarrettScraper().scrape_company(cfg)
     assert res.scanned == 2
@@ -2434,7 +2489,9 @@ def test_phinia_and_valeo_location_cleanup_and_scrape(monkeypatch):
     assert clean_valeo_location("Munich") == "Munich"
     assert clean_valeo_location("Paris, France") == "Paris, France"
 
-    cfg = _sample_config()
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
     cfg.scraper.concurrency = 1
 
     # PHINIA Workday scrape
@@ -2538,3 +2595,283 @@ def test_phinia_and_valeo_location_cleanup_and_scrape(monkeypatch):
     assert v_res.collected == 1
     assert v_offers[0].job_id == "valeo-REQ2026099999"
     assert v_offers[0].location == "Étaples, France"
+
+
+# ---------------------------------------------------------------------------
+# Automotive batch (12 companies) tests
+# ---------------------------------------------------------------------------
+
+
+def test_registry_auto_discovers_automotive_batch():
+    discovered = discover_companies()
+    expected = {
+        "opmobility": OpmobilityScraper,
+        "novares": NovaresScraper,
+        "sogefi": SogefiScraper,
+        "purflux": PurfluxScraper,
+        "magna": MagnaScraper,
+        "lear": LearScraper,
+        "schaeffler": SchaefflerScraper,
+        "te_connectivity": TeConnectivityScraper,
+        "mahle": MahleScraper,
+        "tenneco": TennecoScraper,
+        "borgwarner": BorgWarnerScraper,
+        "treves": TrevesScraper,
+    }
+    for slug, cls in expected.items():
+        assert slug in discovered
+        assert get_company_class(slug) is cls
+
+
+def test_purflux_and_treves_parsers_and_scrape(monkeypatch):
+    assert clean_purflux_location("Vire") == "Vire, France"
+    assert clean_purflux_location("Marcillac-Vallon") == "Marcillac-Vallon, France"
+
+    purflux_list_html = """
+    <a href="/fr/offer-chef-de-projet-abc123">
+      <span>Production</span> | <span>Chef de projet Industriel (H/F)</span> | <span>04/01/2027</span> | <span>Vire</span> | <span>CDI</span>
+    </a>
+    """
+    p_rows = parse_purflux_listings(purflux_list_html, PurfluxScraper.meta)
+    assert len(p_rows) == 1
+    assert p_rows[0].contract_type == "CDI"
+    assert p_rows[0].location == "Vire"
+
+    treves_list_html = """
+    <a href="/offres-d-emploi/quality-manager-51">
+      Quality Manager | Přestanov 403 17 | REP. TCHEQUE | Qualité | CDI
+    </a>
+    <a href="/offres-d-emploi/chef-de-projet-136">
+      Chef de projet (CDD) | 56803 PLOERMEL CEDEX | FRANCE | Production | CDD
+    </a>
+    """
+    t_rows = parse_treves_listings(treves_list_html, TrevesScraper.meta)
+    assert len(t_rows) == 2
+    assert t_rows[1].external_id == "136"
+    assert t_rows[1].location == "56803 PLOERMEL CEDEX, France"
+
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
+    cfg.scraper.concurrency = 1
+
+    monkeypatch.setattr(
+        comp_base,
+        "FetcherSession",
+        lambda **kw: _FakeSession(
+            lambda u: _FakeResponse(200, purflux_list_html)
+            if u.endswith("/fr/")
+            else _FakeResponse(200, "<main><p>Junior Chef de projet CDI à Vire. Français et anglais.</p></main>")
+        ),
+    )
+    p_offers, p_res = PurfluxScraper().scrape_company(cfg)
+    assert p_res.collected == 1
+    assert p_offers[0].source == "company:purflux"
+    assert p_offers[0].easy_apply == "Yes"
+
+    monkeypatch.setattr(
+        comp_base,
+        "FetcherSession",
+        lambda **kw: _FakeSession(
+            lambda u: _FakeResponse(200, treves_list_html)
+            if u.endswith("/offres-d-emploi")
+            else _FakeResponse(200, "<main><p>Junior Chef de projet CDD à Ploermel. Français et anglais.</p></main>")
+        ),
+    )
+    t_offers, t_res = TrevesScraper().scrape_company(cfg)
+    assert t_res.scanned == 2
+    assert t_res.matched_listings == 1
+    assert t_res.collected == 1
+    assert t_offers[0].job_id == "treves-136"
+    assert t_offers[0].source == "company:treves"
+
+
+def test_te_connectivity_sitemap_and_schaeffler_location_fallback(monkeypatch):
+    xml = """
+    <urlset>
+      <url><loc>https://careers.te.com/job/CALW-CONTINUOUS-IMPROVEMENT-BW-75365/12345/</loc></url>
+      <url><loc>https://careers.te.com/job/PARIS-PRODUCT-MANAGER-75-75001/67890/</loc></url>
+    </urlset>
+    """
+    rows = parse_te_sitemap_listings(xml, TeConnectivityScraper.meta)
+    assert len(rows) == 2
+    assert "75365" not in rows[0].location
+    assert "France" not in rows[0].location
+    assert rows[1].external_id == "67890"
+    assert rows[1].location == "Paris, France"
+
+    # Schaeffler empty location falls back to "France" in Stage A and upgrades in Stage B.
+    assert SchaefflerScraper().normalize_location("") == "France"
+    cfg = _sample_config(
+        keywords=["Product", "Project Manager", "Chef de projet", "Digital Transformation", "Amélioration continue"]
+    )
+    cfg.scraper.concurrency = 1
+
+    def _sf_handler(url: str) -> _FakeResponse:
+        if "/search/?" in url:
+            return _FakeResponse(
+                200,
+                """
+                <span class="paginationLabel">Results 1 – 1 of 1</span>
+                <table>
+                  <tr class="data-row">
+                    <td><a class="jobTitle-link" href="/job/Haguenau-Product-Manager/555/">Product Manager</a></td>
+                    <td><span class="jobLocation"></span></td>
+                  </tr>
+                </table>
+                """,
+            )
+        if url.endswith("/555"):
+            return _FakeResponse(
+                200,
+                """
+                <span class="jobGeoLocation">Haguenau, FR</span>
+                <span class="jobdescription"><p>Junior Product Manager CDI in Haguenau. French and English.</p></span>
+                """,
+            )
+        raise AssertionError(url)
+
+    monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakeSession(_sf_handler))
+    s_offers, s_res = SchaefflerScraper().scrape_company(cfg)
+    assert s_res.collected == 1
+    assert s_offers[0].location == "Haguenau, France"
+
+
+# ---------------------------------------------------------------------------
+# Second automotive batch (12 companies) tests
+# ---------------------------------------------------------------------------
+
+
+def test_registry_auto_discovers_second_automotive_batch():
+    discovered = discover_companies()
+    expected = {
+        "michelin": MichelinScraper,
+        "renault": RenaultScraper,
+        "delfingen": DelfingenScraper,
+        "nxp": NxpScraper,
+        "skf": SkfScraper,
+        "knorr_bremse": KnorrBremseScraper,
+        "constellium": ConstelliumScraper,
+        "denso": DensoScraper,
+        "saint_gobain": SaintGobainScraper,
+        "verkor": VerkorScraper,
+        "astemo": AstemoScraper,
+        "motherson": MothersonScraper,
+    }
+    for slug, cls in expected.items():
+        assert slug in discovered
+        assert get_company_class(slug) is cls
+
+
+def test_lever_and_verkor_scrape_company(monkeypatch):
+    assert build_lever_list_url("verkor") == "https://api.lever.co/v0/postings/verkor?mode=json"
+    assert normalize_lever_contract("Full-time", "Product Manager - Stage") == "Stage"
+    assert normalize_lever_contract("Full-time", "Project Manager") == "CDI"
+
+    item = {
+        "id": "lev-1",
+        "text": "Project Manager Industrialization",
+        "hostedUrl": "https://jobs.lever.co/verkor/lev-1",
+        "applyUrl": "https://jobs.lever.co/verkor/lev-1/apply",
+        "country": "FR",
+        "createdAt": 1766000000000,
+        "categories": {"location": "Grenoble", "commitment": "Full-time", "team": "Ops"},
+        "descriptionPlain": "Junior Project Manager CDI in Grenoble. French and English.",
+        "lists": [{"text": "Missions", "content": "<li>Coordinate battery plant launch.</li>"}],
+    }
+    parsed = parse_lever_listing(item, VerkorScraper.meta)
+    assert parsed is not None
+    assert parsed.location == "Grenoble, France"
+    assert parsed.contract_type == "CDI"
+    assert "Coordinate battery plant launch." in parsed.description
+
+    cfg = _sample_config()
+    cfg.scraper.concurrency = 1
+    monkeypatch.setattr(
+        comp_base,
+        "FetcherSession",
+        lambda **kw: _FakeSession(lambda u: _FakeResponse(200, [item])),
+    )
+    offers, res = VerkorScraper().scrape_company(cfg)
+    assert res.collected == 1
+    assert offers[0].job_id == "verkor-lev-1"
+    assert offers[0].source == "company:verkor"
+    assert offers[0].easy_apply == "Yes"
+
+
+def test_astemo_and_motherson_scrape_company(monkeypatch):
+    astemo_list = """
+    <a href="/fr/jobs/saved-jobs/">Saved</a>
+    <a href="/fr/jobs/j0051287/project-manager-angers/">Project Manager Angers</a>
+    """
+    astemo_detail = """
+    <html><head><script type="application/ld+json">
+    {
+      "@type": "JobPosting",
+      "datePosted": "2026-12-10",
+      "employmentType": "FULL_TIME",
+      "description": "<p>Junior Project Manager CDI in Angers. French and English.</p>",
+      "jobLocation": {"@type": "Place", "address": {"addressLocality": "Angers", "addressCountry": "FR"}}
+    }
+    </script></head><body></body></html>
+    """
+    a_rows, a_next = parse_astemo_listings(astemo_list, AstemoScraper.meta)
+    assert len(a_rows) == 1
+    assert a_next is False
+    assert a_rows[0].external_id == "J0051287"
+
+    cfg = _sample_config()
+    cfg.scraper.concurrency = 1
+    monkeypatch.setattr(
+        comp_base,
+        "FetcherSession",
+        lambda **kw: _FakeSession(
+            lambda u: _FakeResponse(200, astemo_list)
+            if "/fr/jobs/?" in u or u.endswith("/fr/jobs/")
+            else _FakeResponse(200, astemo_detail)
+        ),
+    )
+    a_offers, a_res = AstemoScraper().scrape_company(cfg)
+    assert a_res.collected == 1
+    assert a_offers[0].job_id == "astemo-J0051287"
+    assert a_offers[0].location == "Angers, France"
+
+    motherson_list = """
+    <script id="__NEXT_DATA__" type="application/json">
+    {"props":{"pageProps":{"allJobs":[
+      {"id":"m1","title":"Project Manager","slug":"pm-brive","location":{"name":"Brive","country":{"name":"France"}}},
+      {"id":"m2","title":"Project Manager","slug":"pm-de","location":{"name":"Munich","country":{"name":"Germany"}}}
+    ]}}}
+    </script>
+    """
+    motherson_detail = """
+    <script id="__NEXT_DATA__" type="application/json">
+    {"props":{"pageProps":{"job":{
+      "introduction":"<p>Junior Project Manager in Brive.</p>",
+      "tasks":"<p>Lead projects.</p>",
+      "profile":"<p>French and English.</p>",
+      "location":{"name":"Brive","country":{"name":"France"}},
+      "applyUrl":"https://careers.motherson.com/apply/m1"
+    }}}}
+    </script>
+    """
+    m_rows = parse_motherson_listings(motherson_list, MothersonScraper.meta)
+    assert len(m_rows) == 2
+    m_det = parse_motherson_detail(motherson_detail)
+    assert "Lead projects." in m_det.description
+
+    monkeypatch.setattr(
+        comp_base,
+        "FetcherSession",
+        lambda **kw: _FakeSession(
+            lambda u: _FakeResponse(200, motherson_list)
+            if u.endswith("/en/jobs")
+            else _FakeResponse(200, motherson_detail)
+        ),
+    )
+    m_offers, m_res = MothersonScraper().scrape_company(cfg)
+    assert m_res.scanned == 2
+    assert m_res.matched_listings == 1
+    assert m_res.collected == 1
+    assert m_offers[0].job_id == "motherson-m1"
+    assert m_offers[0].location == "Brive, France"

@@ -1,0 +1,27 @@
+"""Lear Corporation direct career-site scraper (https://jobs.lear.com/, SuccessFactors RMK)."""
+
+from __future__ import annotations
+
+from typing import ClassVar
+
+from scrapers.companies.adapters.successfactors import SuccessFactorsCompanyScraper
+from scrapers.companies.models import CompanyMeta
+
+
+class LearScraper(SuccessFactorsCompanyScraper):
+    """Lear Corporation careers scraper inheriting the reusable SAP SuccessFactors RMK adapter."""
+
+    meta: ClassVar[CompanyMeta] = CompanyMeta(
+        slug="lear",
+        name="Lear Corporation",
+        careers_url="https://jobs.lear.com/go/France_FR/4354701/",
+        adapter="successfactors",
+        base_url="https://jobs.lear.com",
+        domain="lear.com",
+        default_location="France",
+        detail_profile="single_host_html",
+        request_headers="browser",
+    )
+
+    page_size: int = 25
+    locale: str = "fr_FR"

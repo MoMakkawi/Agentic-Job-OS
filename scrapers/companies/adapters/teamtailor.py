@@ -78,6 +78,19 @@ def parse_teamtailor_listings(
             continue
 
         title = segments[0]
+        if len(segments) == 1:
+            parent = anchor.parent
+            for _ in range(2):
+                if parent is None:
+                    break
+                if str(getattr(parent, "tag", "") or "").lower() == "li":
+                    p_text = str(parent.get_all_text(separator="|", strip=True) or "").strip()
+                    p_segs = [s.strip() for s in p_text.split("|") if s.strip() and s.strip() != "·"]
+                    if len(p_segs) > 1:
+                        segments = p_segs
+                    break
+                parent = getattr(parent, "parent", None)
+
         department = segments[1] if len(segments) > 1 else ""
         location = ""
         work_mode = ""
