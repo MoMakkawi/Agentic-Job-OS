@@ -578,6 +578,7 @@ def load_sitemap_entries(
     delay = delay_fn or BaseScraper.polite_delay
     log = log_fn or (lambda msg: print(msg))
     use_session = fetcher is _REAL_FETCHER
+    sitemap_timeout = max(timeout_sec, 45.0)
     use_host_pacer = (
         rate_limiter is not None
         and delay is BaseScraper.polite_delay
@@ -587,26 +588,75 @@ def load_sitemap_entries(
     def _fetch_xml_with(client: Any, target_url: str) -> ET.Element:
         if use_session:
             recovered = 0
-            while True:
-                if network_guard is not None and not network_guard.wait_if_offline():
-                    raise NetworkOfflineError(reason="Internet connection lost", url=target_url)
-                try:
-                    resp = client.get(target_url)
-                    break
-                except (HumanInterventionRequiredError, ScrapingCancelledError, NetworkOfflineError):
-                    raise
-                except Exception as exc:
-                    if network_guard is not None:
-                        action = network_guard.handle_connection_error(exc, source_label)
-                        if action == "offline_timeout":
-                            raise NetworkOfflineError(
-                                reason="Internet connection lost while fetching sitemap",
-                                url=target_url,
-                            ) from exc
-                        if action == "recovered" and recovered < 5:
-                            recovered += 1
-                            continue
-                    raise
+            attempt = 0
+            max_retries = 3
+            active_client = client
+            temp_cm: Any = None
+            try:
+                while True:
+                    if stop_event is not None and stop_event.is_set():
+                        raise ScrapingCancelledError("Stopped by user")
+                    if network_guard is not None and not network_guard.wait_if_offline():
+                        raise NetworkOfflineError(reason="Internet connection lost", url=target_url)
+                    try:
+                        resp = active_client.get(target_url)
+                        break
+                    except (HumanInterventionRequiredError, ScrapingCancelledError, NetworkOfflineError):
+                        raise
+                    except Exception as exc:
+                        if stop_event is not None and stop_event.is_set():
+                            raise ScrapingCancelledError("Stopped by user") from exc
+                        if network_guard is not None:
+                            action = network_guard.handle_connection_error(exc, source_label)
+                            if action == "offline_timeout":
+                                raise NetworkOfflineError(
+                                    reason="Internet connection lost while fetching sitemap",
+                                    url=target_url,
+                                ) from exc
+                            if action == "recovered" and recovered < 5:
+                                recovered += 1
+                                if temp_cm is not None:
+                                    try:
+                                        temp_cm.__exit__(None, None, None)
+                                    except Exception:
+                                        pass
+                                temp_cm = _REAL_FETCHER_SESSION(
+                                    headers=active_headers,
+                                    stealthy_headers=False,
+                                    timeout=sitemap_timeout,
+                                    retries=1,
+                                )
+                                active_client = temp_cm.__enter__()
+                                continue
+                        if attempt >= max_retries:
+                            raise
+                        attempt += 1
+                        backoff = 2.0 * attempt
+                        log(
+                            f"[{source_label}] Sitemap fetch interrupted ({exc.__class__.__name__}), "
+                            f"retrying {attempt}/{max_retries}..."
+                        )
+                        _interruptible_delay(delay, backoff, backoff + 1.0, stop_event)
+                        if stop_event is not None and stop_event.is_set():
+                            raise ScrapingCancelledError("Stopped by user") from exc
+                        if temp_cm is not None:
+                            try:
+                                temp_cm.__exit__(None, None, None)
+                            except Exception:
+                                pass
+                        temp_cm = _REAL_FETCHER_SESSION(
+                            headers=active_headers,
+                            stealthy_headers=False,
+                            timeout=sitemap_timeout,
+                            retries=1,
+                        )
+                        active_client = temp_cm.__enter__()
+            finally:
+                if temp_cm is not None:
+                    try:
+                        temp_cm.__exit__(None, None, None)
+                    except Exception:
+                        pass
             status_code = int(getattr(resp, "status", 0) or 0)
             reason = detect_http_blocker(status_code, response_html(resp), target_url)
             if reason:
@@ -629,7 +679,7 @@ def load_sitemap_entries(
             target_url,
             fetcher=fetcher,
             headers=active_headers,
-            timeout_sec=timeout_sec,
+            timeout_sec=sitemap_timeout,
             source_label=source_label,
             reject_empty_202=reject_empty_202,
             network_guard=network_guard,
@@ -652,7 +702,7 @@ def load_sitemap_entries(
         with _REAL_FETCHER_SESSION(
             headers=active_headers,
             stealthy_headers=False,
-            timeout=timeout_sec,
+            timeout=sitemap_timeout,
             retries=1,
         ) as idx_session:
             index_root = _fetch_xml_with(idx_session, index_url)
@@ -698,7 +748,7 @@ def load_sitemap_entries(
             with _REAL_FETCHER_SESSION(
                 headers=active_headers,
                 stealthy_headers=False,
-                timeout=timeout_sec,
+                timeout=sitemap_timeout,
                 retries=1,
             ) as seq_session:
                 for idx, shard_url in enumerate(selected_shards, start=1):
@@ -713,6 +763,14 @@ def load_sitemap_entries(
                     except HumanInterventionRequiredError as exc:
                         partial_error = exc
                         break
+                    except (NetworkOfflineError, ScrapingCancelledError):
+                        raise
+                    except Exception as exc:
+                        log(
+                            f"[{source_label}] Warning: skipping shard {idx}/{len(selected_shards)} "
+                            f"after retries ({exc})."
+                        )
+                        continue
                     entries = _parse_shard(shard_root)
                     raw_entries.extend(entries)
                     log(f"[{source_label}] Loaded {len(entries)} URLs from shard {idx}")
@@ -729,6 +787,14 @@ def load_sitemap_entries(
                 except HumanInterventionRequiredError as exc:
                     partial_error = exc
                     break
+                except (NetworkOfflineError, ScrapingCancelledError):
+                    raise
+                except Exception as exc:
+                    log(
+                        f"[{source_label}] Warning: skipping shard {idx}/{len(selected_shards)} "
+                        f"after retries ({exc})."
+                    )
+                    continue
                 entries = _parse_shard(shard_root)
                 raw_entries.extend(entries)
                 log(f"[{source_label}] Loaded {len(entries)} URLs from shard {idx}")
@@ -749,7 +815,7 @@ def load_sitemap_entries(
             with _REAL_FETCHER_SESSION(
                 headers=active_headers,
                 stealthy_headers=False,
-                timeout=timeout_sec,
+                timeout=sitemap_timeout,
                 retries=1,
             ) as worker_session:
                 while True:
@@ -772,6 +838,14 @@ def load_sitemap_entries(
                                 partial_error = exc
                             local_stop.set()
                         return
+                    except (NetworkOfflineError, ScrapingCancelledError):
+                        raise
+                    except Exception as exc:
+                        log(
+                            f"[{source_label}] Warning: skipping shard {idx + 1}/{len(selected_shards)} "
+                            f"after retries ({exc})."
+                        )
+                        continue
                     entries = _parse_shard(shard_root)
                     with lock:
                         shard_results[idx] = entries
@@ -797,6 +871,14 @@ def load_sitemap_entries(
                             partial_error = exc
                         local_stop.set()
                     return
+                except (NetworkOfflineError, ScrapingCancelledError):
+                    raise
+                except Exception as exc:
+                    log(
+                        f"[{source_label}] Warning: skipping shard {idx + 1}/{len(selected_shards)} "
+                        f"after retries ({exc})."
+                    )
+                    continue
                 entries = _parse_shard(shard_root)
                 with lock:
                     shard_results[idx] = entries

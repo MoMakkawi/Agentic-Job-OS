@@ -29,6 +29,8 @@ from core.filters import (
 )
 from core.geo import (
     extract_french_location,
+    fold_and_slugify,
+    has_foreign_marker,
     infer_contract_from_text,
     is_explicit_junior_title,
 )
@@ -332,6 +334,21 @@ def parse_jobteaser_sitemap_url(url: str, lastmod: str = "") -> Optional[dict[st
     }
 
 
+def _preserve_city_over_region(raw_location: str, filtered_location: str) -> str:
+    """Keep the city name when `extract_french_location` picks a multi-word region over it."""
+    raw = (raw_location or "").strip()
+    filtered = (filtered_location or "").strip()
+    if "," in raw:
+        city, rest = [p.strip() for p in raw.split(",", 1)]
+        if city and (
+            not filtered
+            or filtered.lower() == "france"
+            or fold_and_slugify(filtered) == fold_and_slugify(rest)
+        ):
+            return city
+    return filtered or raw
+
+
 def filter_jobteaser_sitemap_entries(
     raw_entries: list[tuple[str, str]],
     config: SearchConfig,
@@ -342,7 +359,7 @@ def filter_jobteaser_sitemap_entries(
     filters = filters_from_config(config)
     fetched_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
-    matched: list[tuple[int, str, dict[str, str]]] = []
+    matched: list[tuple[int, int, str, dict[str, str]]] = []
     seen_urls: set[str] = set()
 
     for url, lastmod in raw_entries:
@@ -350,11 +367,19 @@ def filter_jobteaser_sitemap_entries(
         if not parsed or parsed["url"] in seen_urls or not parsed["slug"]:
             continue
 
+        defer_geo_to_detail = bool(
+            filters.france_only
+            and parsed["language"] == "fr"
+            and not parsed["location"]
+            and not has_foreign_marker(parsed["slug"], strict_short_codes=False)
+        )
+        extra_loc = f"{parsed['slug']} france" if defer_geo_to_detail else parsed["slug"]
+
         decision = filter_listing_candidate(
             title=parsed["slug"],
             keyword_text=parsed["slug"],
             location=parsed["location"],
-            extra_location_text=parsed["slug"],
+            extra_location_text=extra_loc,
             contract_type=parsed["contract_type"],
             posted_date=parsed["posted_date"],
             language=parsed["language"],
@@ -363,13 +388,15 @@ def filter_jobteaser_sitemap_entries(
         )
         if not decision.keep:
             continue
-        parsed["location"] = decision.location or parsed["location"]
+        if not defer_geo_to_detail:
+            parsed["location"] = decision.location or parsed["location"]
 
         seen_urls.add(parsed["url"])
+        has_explicit_loc = 1 if parsed["location"] else 0
         junior_rank = 1 if is_explicit_junior_title(parsed["slug"]) else 0
-        matched.append((junior_rank, parsed["posted_date"], parsed))
+        matched.append((has_explicit_loc, junior_rank, parsed["posted_date"], parsed))
 
-    matched.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    matched.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
     if max_jobs and max_jobs > 0:
         matched = matched[:max_jobs]
 
@@ -389,7 +416,7 @@ def filter_jobteaser_sitemap_entries(
             content_hash="",
             status=JobStatus.NEW.value,
         )
-        for _, _, parsed in matched
+        for _, _, _, parsed in matched
     ]
 
 
@@ -581,8 +608,9 @@ class JobTeaserScraper(BaseScraper):
                 if checkpoint is not None:
                     checkpoint.mark_candidate(self.source_name, canon_url, "SKIPPED")
                 return None
-            if detail_decision.location:
-                parsed["location"] = detail_decision.location
+            parsed["location"] = _preserve_city_over_region(
+                parsed["location"], detail_decision.location
+            )
 
             if checkpoint is not None:
                 checkpoint.mark_candidate(self.source_name, canon_url, "DONE")

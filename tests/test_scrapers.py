@@ -22,6 +22,7 @@ from scrapers.hellowork import (
     parse_search_page,
 )
 from scrapers.jobteaser import (
+    _preserve_city_over_region,
     filter_jobteaser_sitemap_entries,
     parse_jobteaser_sitemap_url,
 )
@@ -133,6 +134,35 @@ def test_jobteaser_sitemap_parsing_and_filtering():
     assert len(offers) == 1
     assert offers[0].job_id == "1c62f5a1-d217-4bc2-81f2-80a3f31eb980"
     assert offers[0].location == "Paris"
+
+
+def test_jobteaser_keeps_unlocated_fr_slugs_and_drops_foreign_or_unlocated_en():
+    config = SearchConfig(
+        keywords=["Digital Transformation", "Product Manager", "Project Manager"],
+        contract_types=["CDI", "CDD"],
+        france_only=True,
+        entry_level_only=True,
+        exclude_title_terms=["senior", "lead", "director", "confirme"],
+    )
+    raw = [
+        # Keep (deferred to Stage B JSON-LD): /fr/ slug with no city and no foreign marker
+        ("https://www.jobteaser.com/fr/job-offers/49720f03-35ea-4383-aa7b-b9931511c9e5-ey-consultant-debutant-digital-transformation-f-h", "2026-12-20T10:00:00+01:00"),
+        # Drop: /fr/ slug with explicit foreign city (Bruxelles)
+        ("https://www.jobteaser.com/fr/job-offers/55555555-35ea-4383-aa7b-b9931511c9e5-acme-product-manager-bruxelles", "2026-12-20T10:00:00+01:00"),
+        # Drop: /en/ slug with no city evidence
+        ("https://www.jobteaser.com/en/job-offers/44444444-d217-4bc2-81f2-80a3f31eb980-wordappeal-editorial-project-manager", "2026-12-05T02:18:18+01:00"),
+    ]
+    offers = filter_jobteaser_sitemap_entries(raw, config)
+    assert len(offers) == 1
+    assert offers[0].job_id == "49720f03-35ea-4383-aa7b-b9931511c9e5"
+    assert offers[0].location == ""
+
+
+def test_jobteaser_preserves_city_over_region():
+    assert _preserve_city_over_region("Bordeaux, Nouvelle-Aquitaine", "Nouvelle-Aquitaine") == "Bordeaux"
+    assert _preserve_city_over_region("Laval, Pays-de-la-Loire", "Pays-de-la-Loire") == "Laval"
+    assert _preserve_city_over_region("Paris, Île-de-France", "Paris") == "Paris"
+    assert _preserve_city_over_region("Rouen, Normandie", "France") == "Rouen"
 
 
 
@@ -2479,4 +2509,77 @@ def test_stationf_scraper_end_to_end_incremental_filtering_and_blocker(monkeypat
     with pytest.raises(HumanInterventionRequiredError) as exc_info:
         StationFScraper(logger=lambda _: None).scrape(cfg, max_pages=1)
     assert "429" in exc_info.value.reason
+
+
+def test_load_sitemap_entries_retries_transient_timeout(monkeypatch):
+    from scrapers import base as base_mod
+
+    index_xml = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        b'<sitemap><loc>https://example.test/job_ads_sitemap1.xml</loc></sitemap>'
+        b'<sitemap><loc>https://example.test/job_ads_sitemap2.xml</loc></sitemap>'
+        b'</sitemapindex>'
+    )
+    shard1_xml = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        b'<url><loc>https://example.test/job/1</loc><lastmod>2026-12-24</lastmod></url>'
+        b'</urlset>'
+    )
+    shard2_xml = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        b'<url><loc>https://example.test/job/2</loc><lastmod>2026-12-24</lastmod></url>'
+        b'</urlset>'
+    )
+
+    class _Resp:
+        def __init__(self, status: int, body: bytes):
+            self.status = status
+            self.body = body
+            self.html_content = body.decode("utf-8", errors="replace")
+
+    attempts: dict[str, int] = {}
+
+    class _FakeSession:
+        def __init__(self, **kw):
+            self.timeout = kw.get("timeout", 0)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def get(self, url: str):
+            attempts[url] = attempts.get(url, 0) + 1
+            assert self.timeout >= 45.0
+            if url.endswith("sitemap.xml"):
+                return _Resp(200, index_xml)
+            if url.endswith("sitemap1.xml"):
+                if attempts[url] == 1:
+                    raise TimeoutError("curl: (28) Operation timed out after 25009 ms")
+                return _Resp(200, shard1_xml)
+            if url.endswith("sitemap2.xml"):
+                return _Resp(200, shard2_xml)
+            raise AssertionError(url)
+
+    monkeypatch.setattr(base_mod, "_REAL_FETCHER_SESSION", _FakeSession)
+    entries, err = base_mod.load_sitemap_entries(
+        "https://example.test/sitemap.xml",
+        fetcher=base_mod._REAL_FETCHER,
+        shard_filter="job_ads_sitemap",
+        source_label="test",
+        timeout_sec=25.0,
+        concurrency=1,
+        delay_fn=lambda *a, **kw: 0.0,
+        log_fn=lambda _: None,
+    )
+    assert err is None
+    assert sorted(u for u, _ in entries) == [
+        "https://example.test/job/1",
+        "https://example.test/job/2",
+    ]
+    assert attempts["https://example.test/job_ads_sitemap1.xml"] == 2
 

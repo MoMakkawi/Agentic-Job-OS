@@ -6,7 +6,7 @@
 
 - **Branch:** `main`
 - **Last updated:** 2026-12-24
-- **Test baseline:** All 180 unit/integration tests passing (`python -m pytest -q`)
+- **Test baseline:** All 183 unit/integration tests passing (`python -m pytest -q`)
 - **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1` installed, SQLite WAL (`jobs.db`)
 
 ## Architecture Snapshot
@@ -99,6 +99,14 @@
     - Added 10 adapter-backed scrapers (`michelin`, `renault`, `delfingen`, `nxp` on Workday; `skf`, `knorr_bremse`, `constellium` on SuccessFactors; `denso`, `saint_gobain` on SmartRecruiters; `verkor` on Lever) and 2 bespoke scrapers (`astemo` HTML+JSON-LD, `motherson` Next.js `__NEXT_DATA__`), all enabled in `companies.yaml`.
     - Skipped 4 portals that cannot be scraped cleanly without auth/TLS/WAF workarounds: **STMicroelectronics** (`403 Not authorized for PCSX` on Eightfold), **ACC** (`401 Unauthorized` on Taleez), **Harman** (TLS `curl (60)` missing local issuer cert), and **JTEKT** (no public job board).
     - Added 3 unit/integration tests in `tests/test_company_scrapers.py` (180 total passing) and verified live dry-runs for all 12 new scrapers (`michelin`, `renault`, `delfingen`, `nxp`, `skf`, `knorr_bremse`, `constellium`, `denso`, `saint_gobain`, `verkor`, `astemo`, `motherson` — all clean `ok`).
+16. **Fixed JobTeaser Stage A Recall Bug & City-vs-Region Location Overwrite**
+    - In `scrapers/jobteaser.py` (`filter_jobteaser_sitemap_entries`), unlocated `/fr/` sitemap slugs with no foreign marker now defer `france_only` validation to Stage B JSON-LD (`addressCountry` + `jobLocation`), while still dropping foreign `/fr/` slugs and unlocated `/en/` slugs. Explicit-city slugs are sorted ahead of unlocated `/fr/` slugs.
+    - Added `_preserve_city_over_region` in `scrapers/jobteaser.py` so Stage B keeps `Lille`, `Bordeaux`, `Laval`, `Puteaux`, etc. instead of replacing them with multi-word region names (`Hauts-de-France`, `Nouvelle-Aquitaine`, `Pays-de-la-Loire`).
+    - Added 2 regression tests in `tests/test_scrapers.py` (182 total passing) and verified live dry-run: Stage A matches jumped **143 → 510 (+257%)** with clean city names.
+17. **Hardened Sitemap Shard Timeout & Retry Handling (`scrapers/base.py`)**
+    - Increased sitemap session timeout floor to `max(timeout_sec, 45.0)` inside `load_sitemap_entries`.
+    - Added 3 retries with interruptible backoff and fresh `_REAL_FETCHER_SESSION` handles in `_fetch_xml_with`, plus graceful per-shard skip logging if a single shard still fails after retries (preserving `HumanInterventionRequiredError`, `NetworkOfflineError`, and `ScrapingCancelledError` propagation).
+    - Added `test_load_sitemap_entries_retries_transient_timeout` in `tests/test_scrapers.py` (183 total passing).
 
 ## Key Decisions & Gotchas
 
