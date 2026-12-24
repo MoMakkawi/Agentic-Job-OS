@@ -6,7 +6,7 @@
 
 - **Branch:** `main`
 - **Last updated:** 2026-12-24
-- **Test baseline:** All 149 unit/integration tests passing (`python -m pytest -q`)
+- **Test baseline:** All 153 unit/integration tests passing (`python -m pytest -q`)
 - **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1` installed, SQLite WAL (`jobs.db`)
 
 ## Architecture Snapshot
@@ -14,7 +14,7 @@
 - **Sources (7):**
   - Part 1 (Job Boards): `hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`
   - Shared ATS APIs: `ats_boards` (Ashby, Greenhouse, Lever, SmartRecruiters)
-  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/`: `aptiv`, `forvia`, `orange`; reusable `adapters/`: `eightfold`, `phenom`, `workday`)
+  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/`: `aptiv`, `aumovio`, `forvia`, `orange`; reusable `adapters/`: `eightfold`, `phenom`, `smartrecruiters`, `workday`)
 - **Concurrency & Rate Limiting (`core/concurrency.py`, `scrapers/base.py`):**
   - Auto AIMD concurrency measuring **pure HTTP RTT** (`last_http_latency_sec`, never `polite_delay`).
   - Rolling latency baseline (`deque(maxlen=30)`), faster ramp-up, `latency_backoff=False` for heterogeneous `multi_host_api` pools.
@@ -63,6 +63,10 @@
    - Created reusable Workday CXS adapter `scrapers/companies/adapters/workday.py` (`WorkdayCompanyScraper`: dynamic country/location facet resolution including nested `locationHierarchy`, `limit<=20` clamping, page-1-only `total` capture because Workday returns `total: 0` on `offset > 0`, parallel pagination fan-out, relative `postedOn` parsing, multi-location `externalPath` fallback, and CXS `GET` detail fetch).
    - Created `scrapers/companies/sites/aptiv.py` (`AptivScraper`, `aptiv.wd5.myworkdayjobs.com`, tenant `aptiv`, site `APTIV_CAREERS`, location normalization for `FRA ... - WR/MFG` formats, `aptiv-<jobReqId>` job IDs) and enabled `aptiv` in `companies.yaml`.
    - Added 9 new unit/integration tests in `tests/test_company_scrapers.py` (149 total passing) and verified live dry-run (`scanned=13, matched=1, kept=0` in `2.9s` — the single matched role *Responsable de la transformation numérique (H/F)* requires `5 years`, filtered out by `max_years_required: 3`).
+8. **Added AUMOVIO (Continental SCR) Direct Company Scraper & Reusable SmartRecruiters Company Adapter**
+   - Created reusable SmartRecruiters company adapter `scrapers/companies/adapters/smartrecruiters.py` (`SmartRecruitersCompanyScraper`: `country` query filter, `limit<=100`, parallel pagination fan-out, title-first contract inference so `Stage`/`Alternance` postings labeled `Full-time` are not misclassified as `CDI`, multi-section `jobAd.sections` detail extraction).
+   - Created `scrapers/companies/sites/aumovio.py` (`AumovioScraper`, `sr_slug="Aumovio"`, `aumovio-<refNumber>` job IDs) and enabled `aumovio` in `companies.yaml` (not duplicated in `config.yaml` `ats_boards`).
+   - Added 4 new unit/integration tests in `tests/test_company_scrapers.py` (153 total passing) and verified live dry-run (`scanned=14, matched=0, kept=0` in `0.4s` — 12 of 14 live France postings are `Stage`/`Alternance`, and the remaining 2 are `Control Export Coordinator` and `Business Development & Sales Manager - Defense & Security`).
 
 ## Key Decisions & Gotchas
 

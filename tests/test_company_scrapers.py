@@ -39,6 +39,13 @@ from scrapers.companies.adapters.phenom import (
     parse_phenom_detail,
     parse_phenom_listing,
 )
+from scrapers.companies.adapters.smartrecruiters import (
+    build_smartrecruiters_detail_url,
+    build_smartrecruiters_list_url,
+    normalize_smartrecruiters_contract,
+    parse_smartrecruiters_detail,
+    parse_smartrecruiters_listing,
+)
 from scrapers.companies.adapters.workday import (
     build_workday_detail_url,
     build_workday_list_url,
@@ -50,6 +57,7 @@ from scrapers.companies.adapters.workday import (
     resolve_workday_location_facet,
 )
 from scrapers.companies.sites.aptiv import AptivScraper, clean_aptiv_location
+from scrapers.companies.sites.aumovio import AumovioScraper
 from scrapers.companies.sites.forvia import ForviaScraper, clean_forvia_location
 from scrapers.companies.sites.orange import OrangeScraper, clean_orange_location
 
@@ -625,6 +633,8 @@ def test_cli_list_companies_boards_and_company_filter(tmp_path: Path, monkeypatc
     assert "phenom" in out
     assert "aptiv" in out
     assert "workday" in out
+    assert "aumovio" in out
+    assert "smartrecruiters" in out
     assert not (tmp_path / "jobs.db").exists()
 
     # --source boards runs ONLY Part 1 job boards
@@ -1446,3 +1456,221 @@ def test_aptiv_blocker_preserves_partial(monkeypatch):
         AptivScraper().scrape_company(cfg)
     assert len(exc_info.value.partial_offers) == 1
     assert exc_info.value.partial_offers[0].job_id == "aptiv-J1"
+
+
+# ---------------------------------------------------------------------------
+# SmartRecruiters direct-company adapter & AUMOVIO scraper tests
+# ---------------------------------------------------------------------------
+
+
+def test_registry_auto_discovers_aumovio():
+    discovered = discover_companies()
+    assert "aumovio" in discovered
+    assert get_company_class("aumovio") is AumovioScraper
+    assert any(cls is AumovioScraper for cls in list_company_classes())
+
+
+def test_smartrecruiters_builders_and_parsers():
+    assert (
+        build_smartrecruiters_list_url("Aumovio", offset=100, limit=200, country="fr")
+        == "https://api.smartrecruiters.com/v1/companies/Aumovio/postings?limit=100&offset=100&country=fr"
+    )
+    assert (
+        build_smartrecruiters_detail_url("Aumovio", "744000167895469")
+        == "https://api.smartrecruiters.com/v1/companies/Aumovio/postings/744000167895469"
+    )
+
+    # Title cues must override SmartRecruiters' misleading "Full-time" label.
+    assert normalize_smartrecruiters_contract("Full-time", "UI/UX Designer (H/F) - Stage") == "Stage"
+    assert normalize_smartrecruiters_contract("Full-time", "Chargé ADV (H/F) - Alternance") == "Alternance"
+    assert normalize_smartrecruiters_contract("Full-time", "Business Development Manager") == "CDI"
+    assert normalize_smartrecruiters_contract("Contract", "Project Coordinator") == "CDD"
+
+    listing = parse_smartrecruiters_listing(
+        {
+            "id": "744000167895469",
+            "refNumber": "REF82271H",
+            "name": "Business Development & Sales Manager - Defense & Security (H/F)",
+            "location": {"city": "Toulouse", "country": "fr"},
+            "typeOfEmployment": {"id": "permanent", "label": "Full-time"},
+            "releasedDate": "2026-12-18T14:15:20.482Z",
+            "department": {"label": "Sales"},
+            "company": {"name": "Aumovio"},
+        },
+        AumovioScraper.meta,
+        sr_slug="Aumovio",
+    )
+    assert listing is not None
+    assert listing.description == ""
+    assert listing.location == "Toulouse, France"
+    assert listing.contract_type == "CDI"
+    assert listing.posted_date == "2026-12-18"
+    assert listing.url == "https://jobs.smartrecruiters.com/Aumovio/744000167895469"
+    assert listing.extra["ref_number"] == "REF82271H"
+
+    detail = parse_smartrecruiters_detail(
+        {
+            "name": "Business Development Manager",
+            "typeOfEmployment": {"label": "Full-time"},
+            "releasedDate": "2026-12-18T14:15:20.482Z",
+            "applyUrl": "https://jobs.smartrecruiters.com/Aumovio/744000167895469?oga=true",
+            "jobAd": {
+                "sections": {
+                    "companyDescription": {"title": "Company", "text": "<p>AUMOVIO mobility.</p>"},
+                    "jobDescription": {"title": "Role", "text": "<p>Lead sales &amp; growth.</p>"},
+                    "qualifications": {"title": "Profile", "text": "<p>French &amp; English.</p>"},
+                    "additionalInformation": {"title": "Extra", "text": "<p>Hybrid Toulouse.</p>"},
+                }
+            },
+        }
+    )
+    assert "Company\nAUMOVIO mobility." in detail.description
+    assert "Role\nLead sales & growth." in detail.description
+    assert "Profile\nFrench & English." in detail.description
+    assert "Extra\nHybrid Toulouse." in detail.description
+    assert detail.posted_date == "2026-12-18"
+    assert detail.apply_url == "https://jobs.smartrecruiters.com/Aumovio/744000167895469?oga=true"
+
+
+def test_aumovio_scrape_company_pagination_filters_and_details(monkeypatch):
+    cfg = _sample_config(
+        keywords=["Product", "Business Developer", "Project Manager", "Business Development"]
+    )
+    cfg.scraper.concurrency = 1
+    seen_urls: list[str] = []
+
+    def _handler(url: str) -> _FakeResponse:
+        seen_urls.append(url)
+        if "/postings?" in url and "offset=0" in url:
+            assert "country=fr" in url
+            return _FakeResponse(
+                200,
+                {
+                    "totalFound": 3,
+                    "content": [
+                        {
+                            "id": "744000167895469",
+                            "refNumber": "REF82271H",
+                            "name": "Business Development & Sales Manager (H/F)",
+                            "location": {"city": "Toulouse", "country": "fr"},
+                            "typeOfEmployment": {"label": "Full-time"},
+                            "releasedDate": "2026-12-18T14:15:20.482Z",
+                        },
+                        {
+                            "id": "744000163877339",
+                            "refNumber": "REF82420R",
+                            "name": "Product Manager (H/F) - Stage",
+                            "location": {"city": "Rambouillet", "country": "fr"},
+                            "typeOfEmployment": {"label": "Full-time"},
+                            "releasedDate": "2026-11-26T13:48:34.145Z",
+                        },
+                    ],
+                },
+            )
+        if "/postings?" in url and "offset=2" in url:
+            return _FakeResponse(
+                200,
+                {
+                    "totalFound": 3,
+                    "content": [
+                        {
+                            "id": "744000999999999",
+                            "refNumber": "REF99999Z",
+                            "name": "Product Manager (H/F)",
+                            "location": {"city": "Toulouse", "country": "fr"},
+                            "typeOfEmployment": {"label": "Full-time"},
+                            "releasedDate": "2026-12-19T10:00:00.000Z",
+                        }
+                    ],
+                },
+            )
+        if url.endswith("/postings/744000167895469"):
+            return _FakeResponse(
+                200,
+                {
+                    "releasedDate": "2026-12-18T14:15:20.482Z",
+                    "applyUrl": "https://jobs.smartrecruiters.com/Aumovio/744000167895469?oga=true",
+                    "typeOfEmployment": {"label": "Full-time"},
+                    "jobAd": {
+                        "sections": {
+                            "companyDescription": {"title": "Entreprise", "text": "<p>AUMOVIO France.</p>"},
+                            "jobDescription": {"title": "Poste", "text": "<p>CDI Business Development à Toulouse.</p>"},
+                            "qualifications": {"title": "Profil", "text": "<p>Français et anglais. 2 ans d'expérience.</p>"},
+                        }
+                    },
+                },
+            )
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakeSession(_handler))
+
+    offers, res = AumovioScraper().scrape_company(
+        cfg,
+        known_described_urls={"https://jobs.smartrecruiters.com/Aumovio/744000999999999"},
+    )
+    assert res.scanned == 3
+    assert res.matched_listings == 2
+    assert res.skipped_known == 1
+    assert res.collected == 1
+    assert res.status == "ok"
+    assert any("offset=2" in u for u in seen_urls)
+    assert not any("/postings/744000999999999" in u for u in seen_urls)
+
+    offer = offers[0]
+    assert offer.job_id == "aumovio-REF82271H"
+    assert offer.source == "company:aumovio"
+    assert offer.company == "AUMOVIO"
+    assert offer.location == "Toulouse"
+    assert offer.easy_apply == "Yes"
+    assert "Entreprise\nAUMOVIO France." in offer.description
+    assert "Profil\nFrançais et anglais." in offer.description
+
+
+def test_aumovio_blocker_preserves_partial(monkeypatch):
+    cfg = _sample_config()
+    cfg.scraper.concurrency = 1
+
+    def _handler(url: str) -> _FakeResponse:
+        if "/postings?" in url:
+            return _FakeResponse(
+                200,
+                {
+                    "totalFound": 2,
+                    "content": [
+                        {
+                            "id": "101",
+                            "refNumber": "REF1",
+                            "name": "Product Manager",
+                            "location": {"city": "Toulouse", "country": "fr"},
+                            "typeOfEmployment": {"label": "Full-time"},
+                        },
+                        {
+                            "id": "102",
+                            "refNumber": "REF2",
+                            "name": "Project Manager",
+                            "location": {"city": "Toulouse", "country": "fr"},
+                            "typeOfEmployment": {"label": "Full-time"},
+                        },
+                    ],
+                },
+            )
+        if url.endswith("/postings/101"):
+            return _FakeResponse(
+                200,
+                {
+                    "jobAd": {
+                        "sections": {
+                            "jobDescription": {"title": "Job", "text": "<p>Junior Product Manager in Toulouse. English and French.</p>"}
+                        }
+                    }
+                },
+            )
+        if url.endswith("/postings/102"):
+            return _FakeResponse(429, "Too Many Requests")
+        raise AssertionError(url)
+
+    monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakeSession(_handler))
+    with pytest.raises(HumanInterventionRequiredError) as exc_info:
+        AumovioScraper().scrape_company(cfg)
+    assert len(exc_info.value.partial_offers) == 1
+    assert exc_info.value.partial_offers[0].job_id == "aumovio-REF1"
