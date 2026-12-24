@@ -6,7 +6,7 @@
 
 - **Branch:** `main`
 - **Last updated:** 2026-12-24
-- **Test baseline:** All 140 unit/integration tests passing (`python -m pytest -q`)
+- **Test baseline:** All 149 unit/integration tests passing (`python -m pytest -q`)
 - **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1` installed, SQLite WAL (`jobs.db`)
 
 ## Architecture Snapshot
@@ -14,7 +14,7 @@
 - **Sources (7):**
   - Part 1 (Job Boards): `hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`
   - Shared ATS APIs: `ats_boards` (Ashby, Greenhouse, Lever, SmartRecruiters)
-  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/`: `forvia`, `orange`; reusable `adapters/`: `eightfold`, `phenom`)
+  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/`: `aptiv`, `forvia`, `orange`; reusable `adapters/`: `eightfold`, `phenom`, `workday`)
 - **Concurrency & Rate Limiting (`core/concurrency.py`, `scrapers/base.py`):**
   - Auto AIMD concurrency measuring **pure HTTP RTT** (`last_http_latency_sec`, never `polite_delay`).
   - Rolling latency baseline (`deque(maxlen=30)`), faster ramp-up, `latency_backoff=False` for heterogeneous `multi_host_api` pools.
@@ -59,6 +59,10 @@
    - Created reusable Phenom People adapter `scrapers/companies/adapters/phenom.py` (`PhenomCompanyScraper`, `refineSearch` pagination with parallel fan-out, and `jobDetail` fetch keyed by `jobSeqNo`).
    - Created `scrapers/companies/sites/orange.py` (`OrangeScraper`, tenant `OYVOCZGB`, `https://orange.jobs/fr/fr`, French location cleanup, `orange-<reqId>` job IDs) and enabled `orange` in `companies.yaml`.
    - Added 14 new unit/integration tests in `tests/test_company_scrapers.py` (140 total passing) and verified live dry-run (`scanned=375, matched=23, kept=3` in `2.6s`).
+7. **Added Aptiv Direct Company Scraper & Reusable Workday CXS Adapter**
+   - Created reusable Workday CXS adapter `scrapers/companies/adapters/workday.py` (`WorkdayCompanyScraper`: dynamic country/location facet resolution including nested `locationHierarchy`, `limit<=20` clamping, page-1-only `total` capture because Workday returns `total: 0` on `offset > 0`, parallel pagination fan-out, relative `postedOn` parsing, multi-location `externalPath` fallback, and CXS `GET` detail fetch).
+   - Created `scrapers/companies/sites/aptiv.py` (`AptivScraper`, `aptiv.wd5.myworkdayjobs.com`, tenant `aptiv`, site `APTIV_CAREERS`, location normalization for `FRA ... - WR/MFG` formats, `aptiv-<jobReqId>` job IDs) and enabled `aptiv` in `companies.yaml`.
+   - Added 9 new unit/integration tests in `tests/test_company_scrapers.py` (149 total passing) and verified live dry-run (`scanned=13, matched=1, kept=0` in `2.9s` — the single matched role *Responsable de la transformation numérique (H/F)* requires `5 years`, filtered out by `max_years_required: 3`).
 
 ## Key Decisions & Gotchas
 

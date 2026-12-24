@@ -39,6 +39,17 @@ from scrapers.companies.adapters.phenom import (
     parse_phenom_detail,
     parse_phenom_listing,
 )
+from scrapers.companies.adapters.workday import (
+    build_workday_detail_url,
+    build_workday_list_url,
+    build_workday_public_url,
+    build_workday_search_payload,
+    parse_workday_detail,
+    parse_workday_listing,
+    parse_workday_posted_on,
+    resolve_workday_location_facet,
+)
+from scrapers.companies.sites.aptiv import AptivScraper, clean_aptiv_location
 from scrapers.companies.sites.forvia import ForviaScraper, clean_forvia_location
 from scrapers.companies.sites.orange import OrangeScraper, clean_orange_location
 
@@ -612,6 +623,8 @@ def test_cli_list_companies_boards_and_company_filter(tmp_path: Path, monkeypatc
     assert "eightfold" in out
     assert "orange" in out
     assert "phenom" in out
+    assert "aptiv" in out
+    assert "workday" in out
     assert not (tmp_path / "jobs.db").exists()
 
     # --source boards runs ONLY Part 1 job boards
@@ -1021,3 +1034,415 @@ def test_orange_blocker_preserves_partial(monkeypatch):
         OrangeScraper().scrape_company(cfg)
     assert len(exc_info.value.partial_offers) == 1
     assert exc_info.value.partial_offers[0].job_id == "orange-CTS-1"
+
+
+# ---------------------------------------------------------------------------
+# Workday CXS adapter & Aptiv direct company scraper tests
+# ---------------------------------------------------------------------------
+
+
+class _FakeMixedSession:
+    def __init__(self, get_handler, post_handler) -> None:
+        self._get_handler = get_handler
+        self._post_handler = post_handler
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def get(self, url: str) -> _FakeResponse:
+        return self._get_handler(url)
+
+    def post(
+        self,
+        url: str,
+        json: Any = None,
+        headers: Optional[dict[str, str]] = None,
+    ) -> _FakeResponse:
+        return self._post_handler(url, json, headers)
+
+
+def test_registry_auto_discovers_aptiv():
+    discovered = discover_companies()
+    assert "aptiv" in discovered
+    assert get_company_class("aptiv") is AptivScraper
+    assert any(cls is AptivScraper for cls in list_company_classes())
+
+
+def test_workday_builders_facets_and_parsers():
+    from datetime import date
+
+    assert (
+        build_workday_list_url("https://aptiv.wd5.myworkdayjobs.com/", "aptiv", "APTIV_CAREERS")
+        == "https://aptiv.wd5.myworkdayjobs.com/wday/cxs/aptiv/APTIV_CAREERS/jobs"
+    )
+    assert (
+        build_workday_detail_url(
+            "https://aptiv.wd5.myworkdayjobs.com/",
+            "aptiv",
+            "APTIV_CAREERS",
+            "/job/Epernon-France/IT-Manager_J000679065",
+        )
+        == "https://aptiv.wd5.myworkdayjobs.com/wday/cxs/aptiv/APTIV_CAREERS/job/Epernon-France/IT-Manager_J000679065"
+    )
+    assert (
+        build_workday_public_url(
+            "https://aptiv.wd5.myworkdayjobs.com/",
+            "APTIV_CAREERS",
+            "/job/Epernon-France/IT-Manager_J000679065",
+        )
+        == "https://aptiv.wd5.myworkdayjobs.com/APTIV_CAREERS/job/Epernon-France/IT-Manager_J000679065"
+    )
+
+    body = build_workday_search_payload(offset=20, limit=100, applied_facets={"Country": ["fr-id"]})
+    assert body == {
+        "appliedFacets": {"Country": ["fr-id"]},
+        "limit": 20,
+        "offset": 20,
+        "searchText": "",
+    }
+
+    ref = date(2026, 12, 24)
+    assert parse_workday_posted_on("Posted Today", today=ref) == "2026-12-24"
+    assert parse_workday_posted_on("Posted Yesterday", today=ref) == "2026-12-23"
+    assert parse_workday_posted_on("Posted 10 Days Ago", today=ref) == "2026-12-14"
+    assert parse_workday_posted_on("Posted 30+ Days Ago", today=ref) == ""
+
+    # Top-level Country facet match
+    status, resolved = resolve_workday_location_facet(
+        [
+            {
+                "facetParameter": "Country",
+                "descriptor": "Country",
+                "values": [
+                    {"id": "us-id", "descriptor": "United States"},
+                    {"id": "fr-id", "descriptor": "France"},
+                ],
+            }
+        ],
+        "France",
+    )
+    assert (status, resolved) == ("matched", {"Country": ["fr-id"]})
+
+    # Nested locationHierarchy -> locationCountry facet match
+    status, resolved = resolve_workday_location_facet(
+        [
+            {
+                "facetParameter": "locationHierarchy",
+                "descriptor": "Locations",
+                "values": [
+                    {
+                        "facetParameter": "locationCountry",
+                        "descriptor": "Country",
+                        "values": [{"id": "nested-fr", "descriptor": "France"}],
+                    }
+                ],
+            }
+        ],
+        "France",
+    )
+    assert (status, resolved) == ("matched", {"locationCountry": ["nested-fr"]})
+
+    # City match in Location facet
+    status, resolved = resolve_workday_location_facet(
+        [
+            {
+                "facetParameter": "Location",
+                "descriptor": "Location",
+                "values": [
+                    {"id": "ep-id", "descriptor": "Epernon, France"},
+                    {"id": "vil-id", "descriptor": "Villepinte, France"},
+                    {"id": "bl-id", "descriptor": "Bangalore, India"},
+                ],
+            }
+        ],
+        "France",
+    )
+    assert (status, resolved) == ("matched", {"Location": ["ep-id", "vil-id"]})
+
+    # Facet exists but no match -> no_match
+    status, resolved = resolve_workday_location_facet(
+        [
+            {
+                "facetParameter": "Country",
+                "descriptor": "Country",
+                "values": [{"id": "us-id", "descriptor": "United States"}],
+            }
+        ],
+        "France",
+    )
+    assert (status, resolved) == ("no_match", {})
+
+    # No country/location facets -> fallback_search
+    status, resolved = resolve_workday_location_facet(
+        [{"facetParameter": "workerSubType", "descriptor": "Job Type", "values": []}],
+        "France",
+    )
+    assert (status, resolved) == ("fallback_search", {})
+
+    # Normal listing
+    l_norm = parse_workday_listing(
+        {
+            "title": "Responsable de la transformation numérique (H/F)",
+            "externalPath": "/job/Epernon-France/IT-Manager_J000679065",
+            "locationsText": "Epernon, France",
+            "postedOn": "Posted 30+ Days Ago",
+            "bulletFields": ["J000679065"],
+        },
+        AptivScraper.meta,
+        site="APTIV_CAREERS",
+        applied_location="France",
+    )
+    assert l_norm is not None
+    assert l_norm.external_id == "J000679065"
+    assert l_norm.description == ""
+    assert l_norm.posted_date == ""
+    assert l_norm.location == "Epernon, France"
+    assert l_norm.url == "https://aptiv.wd5.myworkdayjobs.com/APTIV_CAREERS/job/Epernon-France/IT-Manager_J000679065"
+
+    # Multi-location "2 Locations" fallback from externalPath
+    l_multi = parse_workday_listing(
+        {
+            "title": "Product Manager",
+            "externalPath": "/job/Epernon-France/Product-Manager_J000700001",
+            "locationsText": "2 Locations",
+            "postedOn": "Posted 5 Days Ago",
+        },
+        AptivScraper.meta,
+        site="APTIV_CAREERS",
+        applied_location="France",
+    )
+    assert l_multi is not None
+    assert l_multi.external_id == "J000700001"
+    assert l_multi.location == "Epernon France"
+    assert l_multi.all_locations == ("France",)
+
+    # Detail parsing
+    detail = parse_workday_detail(
+        {
+            "jobPostingInfo": {
+                "jobDescription": "<p>CDI mission &amp; roadmap.</p>",
+                "startDate": "2026-03-20",
+                "location": "Epernon, France",
+                "externalUrl": "https://aptiv.wd5.myworkdayjobs.com/APTIV_CAREERS/job/Epernon-France/IT-Manager_J000679065",
+                "remoteType": "Hybrid",
+            }
+        }
+    )
+    assert detail.description == "CDI mission & roadmap."
+    assert detail.posted_date == "2026-03-20"
+    assert detail.work_mode == "Hybrid"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Epernon, France", "Epernon, France"),
+        ("Villepinte, France", "Villepinte, France"),
+        ("FRA France Home Office - WR", "France (Home Office)"),
+        ("FRA Epernon - MFG", "Epernon, France"),
+        ("Bangalore, India", "Bangalore, India"),
+    ],
+)
+def test_clean_aptiv_location_real_formats(raw: str, expected: str):
+    assert clean_aptiv_location(raw) == expected
+
+
+def test_aptiv_scrape_company_facet_pagination_and_details(monkeypatch):
+    cfg = _sample_config(
+        keywords=[
+            "Product",
+            "Project Manager",
+            "Digital Transformation",
+            "Transformation numérique",
+            "Amélioration continue",
+        ]
+    )
+    cfg.scraper.concurrency = 1
+    post_calls: list[dict[str, Any]] = []
+    get_calls: list[str] = []
+
+    def _post_handler(url: str, body: dict[str, Any], headers: Optional[dict[str, str]]) -> _FakeResponse:
+        assert url == "https://aptiv.wd5.myworkdayjobs.com/wday/cxs/aptiv/APTIV_CAREERS/jobs"
+        post_calls.append(body)
+        if body["limit"] == 1 and not body["appliedFacets"]:
+            return _FakeResponse(
+                200,
+                {
+                    "total": 817,
+                    "jobPostings": [],
+                    "facets": [
+                        {
+                            "facetParameter": "Country",
+                            "descriptor": "Country",
+                            "values": [
+                                {"id": "us-id", "descriptor": "United States", "count": 200},
+                                {"id": "54c5b6971ffb4bf0b116fe7651ec789a", "descriptor": "France", "count": 4},
+                            ],
+                        }
+                    ],
+                },
+            )
+        assert body["appliedFacets"] == {"Country": ["54c5b6971ffb4bf0b116fe7651ec789a"]}
+        if body["offset"] == 0:
+            return _FakeResponse(
+                200,
+                {
+                    "total": 4,
+                    "jobPostings": [
+                        {
+                            "title": "Responsable de la transformation numérique (H/F)",
+                            "externalPath": "/job/Epernon-France/IT-Manager_J000679065",
+                            "locationsText": "Epernon, France",
+                            "postedOn": "Posted 30+ Days Ago",
+                            "bulletFields": ["J000679065"],
+                        },
+                        {
+                            "title": "Apprentice Product Manager",
+                            "externalPath": "/job/Epernon-France/Apprentice-PM_J000698710",
+                            "locationsText": "Epernon, France",
+                            "postedOn": "Posted 30+ Days Ago",
+                            "bulletFields": ["J000698710"],
+                        },
+                    ],
+                },
+            )
+        if body["offset"] == 2:
+            # Simulate Workday returning total=0 on offset > 0!
+            return _FakeResponse(
+                200,
+                {
+                    "total": 0,
+                    "jobPostings": [
+                        {
+                            "title": "Senior Product Manager",
+                            "externalPath": "/job/Villepinte-France/Senior-PM_J000700001",
+                            "locationsText": "Villepinte, France",
+                            "postedOn": "Posted 10 Days Ago",
+                            "bulletFields": ["J000700001"],
+                        },
+                        {
+                            "title": "Product Manager",
+                            "externalPath": "/job/Villepinte-France/Product-Manager_J000705053",
+                            "locationsText": "Villepinte, France",
+                            "postedOn": "Posted 10 Days Ago",
+                            "bulletFields": ["J000705053"],
+                        },
+                    ],
+                },
+            )
+        raise AssertionError(f"Unexpected body: {body}")
+
+    def _get_handler(url: str) -> _FakeResponse:
+        get_calls.append(url)
+        if url.endswith("/job/Epernon-France/IT-Manager_J000679065"):
+            return _FakeResponse(
+                200,
+                {
+                    "jobPostingInfo": {
+                        "jobDescription": "<p>CDI transformation numérique à Epernon. Français et anglais.</p>",
+                        "startDate": "2026-03-20",
+                        "location": "Epernon, France",
+                        "externalUrl": "https://aptiv.wd5.myworkdayjobs.com/APTIV_CAREERS/job/Epernon-France/IT-Manager_J000679065",
+                    }
+                },
+            )
+        raise AssertionError(f"Unexpected GET: {url}")
+
+    monkeypatch.setattr(
+        comp_base,
+        "FetcherSession",
+        lambda **kw: _FakeMixedSession(_get_handler, _post_handler),
+    )
+
+    scraper = AptivScraper()
+    offers, res = scraper.scrape_company(
+        cfg,
+        known_described_urls={
+            "https://aptiv.wd5.myworkdayjobs.com/APTIV_CAREERS/job/Villepinte-France/Product-Manager_J000705053"
+        },
+    )
+    assert res.scanned == 4
+    assert res.matched_listings == 2
+    assert res.skipped_known == 1
+    assert res.collected == 1
+    assert res.status == "ok"
+    assert [c["offset"] for c in post_calls[1:]] == [0, 2]
+    assert len(get_calls) == 1
+
+    offer = offers[0]
+    assert offer.job_id == "aptiv-J000679065"
+    assert offer.source == "company:aptiv"
+    assert offer.posted_date == "2026-03-20"
+    assert offer.easy_apply == "Yes"
+    assert offer.location == "Epernon, France"
+
+
+def test_aptiv_blocker_preserves_partial(monkeypatch):
+    cfg = _sample_config()
+    cfg.scraper.concurrency = 1
+
+    def _post_handler(url: str, body: dict[str, Any], headers: Optional[dict[str, str]]) -> _FakeResponse:
+        if body["limit"] == 1:
+            return _FakeResponse(
+                200,
+                {
+                    "total": 2,
+                    "jobPostings": [],
+                    "facets": [
+                        {
+                            "facetParameter": "Country",
+                            "descriptor": "Country",
+                            "values": [{"id": "fr-id", "descriptor": "France"}],
+                        }
+                    ],
+                },
+            )
+        return _FakeResponse(
+            200,
+            {
+                "total": 2,
+                "jobPostings": [
+                    {
+                        "title": "Product Manager",
+                        "externalPath": "/job/Epernon-France/PM-1_J1",
+                        "locationsText": "Epernon, France",
+                        "bulletFields": ["J1"],
+                    },
+                    {
+                        "title": "Project Manager",
+                        "externalPath": "/job/Epernon-France/PM-2_J2",
+                        "locationsText": "Epernon, France",
+                        "bulletFields": ["J2"],
+                    },
+                ],
+            },
+        )
+
+    def _get_handler(url: str) -> _FakeResponse:
+        if url.endswith("_J1"):
+            return _FakeResponse(
+                200,
+                {
+                    "jobPostingInfo": {
+                        "jobDescription": "<p>Junior Product Manager in Epernon. English and French.</p>",
+                        "startDate": "2026-12-14",
+                    }
+                },
+            )
+        if url.endswith("_J2"):
+            return _FakeResponse(429, "Too Many Requests")
+        raise AssertionError(url)
+
+    monkeypatch.setattr(
+        comp_base,
+        "FetcherSession",
+        lambda **kw: _FakeMixedSession(_get_handler, _post_handler),
+    )
+
+    with pytest.raises(HumanInterventionRequiredError) as exc_info:
+        AptivScraper().scrape_company(cfg)
+    assert len(exc_info.value.partial_offers) == 1
+    assert exc_info.value.partial_offers[0].job_id == "aptiv-J1"

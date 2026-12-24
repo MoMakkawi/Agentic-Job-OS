@@ -12,3 +12,8 @@ companies:
     # location: "FRANCE"
     # max_pages: 0
     # max_jobs: 0
+  aptiv:
+    enabled: true
+    # location: "France"
+    # max_pages: 0
+    # max_jobs: 0
