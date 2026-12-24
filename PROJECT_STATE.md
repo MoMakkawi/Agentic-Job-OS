@@ -6,7 +6,7 @@
 
 - **Branch:** `main`
 - **Last updated:** 2026-12-24
-- **Test baseline:** All 168 unit/integration tests passing (`python -m pytest -q`)
+- **Test baseline:** All 170 unit/integration tests passing (`python -m pytest -q`)
 - **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1` installed, SQLite WAL (`jobs.db`)
 
 ## Architecture Snapshot
@@ -14,7 +14,7 @@
 - **Sources (7):**
   - Part 1 (Job Boards): `hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`
   - Shared ATS APIs: `ats_boards` (Ashby, Greenhouse, Lever, SmartRecruiters)
-  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/`: `adient`, `antolin`, `aptiv`, `aumovio`, `forvia`, `marelli`, `orange`; reusable `adapters/`: `eightfold`, `phenom`, `smartrecruiters`, `successfactors`, `workday`)
+  - Part 2 (Direct Companies): `companies` (auto-discovered under `scrapers/companies/sites/`: `adient`, `antolin`, `aptiv`, `aumovio`, `bosch`, `forvia`, `marelli`, `orange`, `zf`; reusable `adapters/`: `eightfold`, `phenom`, `smartrecruiters`, `successfactors`, `workday`)
 - **Concurrency & Rate Limiting (`core/concurrency.py`, `scrapers/base.py`):**
   - Auto AIMD concurrency measuring **pure HTTP RTT** (`last_http_latency_sec`, never `polite_delay`).
   - Rolling latency baseline (`deque(maxlen=30)`), faster ramp-up, `latency_backoff=False` for heterogeneous `multi_host_api` pools.
@@ -79,6 +79,10 @@
     - Extended `scrapers/companies/adapters/successfactors.py` to support **Tile View** (`li.job-tile` scoped to `div.sub-section-desktop`, `#tile-search-results-label` including `"Showing 1 Job"` single-result label) and `, FR, <postal>` -> `, France` location cleanup.
     - Created `scrapers/companies/sites/marelli.py` (`MarelliScraper`, `https://jobs.marelli.com`, `page_size=15`, `locale="en_US"`) and enabled `marelli` in `companies.yaml`.
     - Added 3 new unit/integration tests in `tests/test_company_scrapers.py` (168 total passing) and verified live dry-run (`scanned=1, matched=0, kept=0` in `5.2s` — Tile View parsed the single `optionsFacetsDD_country=FR` hit and filtered out the London/GB job cleanly).
+12. **Added Robert Bosch France & ZF Direct Company Scrapers (Reused SmartRecruiters & SuccessFactors Adapters)**
+    - Promoted Bosch from `config.yaml`'s `ats_boards` to `scrapers/companies/sites/bosch.py` (`BoschScraper`, `sr_slug="BoschGroup"`, `bosch-<refNumber>` job IDs) to avoid duplicate scraping during `--source all`.
+    - Created `scrapers/companies/sites/zf.py` (`ZfScraper`, `https://jobs.zf.com`, Table View, `locale="en_US"`).
+    - Enabled `bosch` and `zf` in `companies.yaml`, added 2 end-to-end tests in `tests/test_company_scrapers.py` (170 total passing), and verified live concurrent dry-run (`bosch: scanned=24, matched=1, kept=0, 1.1s`; `zf: scanned=7, matched=0, kept=0, 1.2s`).
 
 ## Key Decisions & Gotchas
 

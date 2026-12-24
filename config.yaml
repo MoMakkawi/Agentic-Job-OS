@@ -38,7 +38,7 @@ ats_boards:
   - {provider: "smartrecruiters", slug: "Sodexo", company: "Sodexo"}
   - {provider: "smartrecruiters", slug: "Ubisoft2", company: "Ubisoft"}
   - {provider: "smartrecruiters", slug: "LVMH", company: "LVMH"}
-  - {provider: "smartrecruiters", slug: "BoschGroup", company: "Bosch"}
+  # Bosch promoted to direct company scraper (`scrapers/companies/sites/bosch.py` + `companies.yaml`) to avoid duplicate scraping.
 
 # Search Parameters (Edit before running)
 jobteaser_sitemap_url: "https://assets-cf.jobteaser.com/sitemaps/sitemap.xml"

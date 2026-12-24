@@ -68,9 +68,11 @@ from scrapers.companies.sites.adient import AdientScraper, clean_adient_location
 from scrapers.companies.sites.antolin import AntolinScraper
 from scrapers.companies.sites.aptiv import AptivScraper, clean_aptiv_location
 from scrapers.companies.sites.aumovio import AumovioScraper
+from scrapers.companies.sites.bosch import BoschScraper
 from scrapers.companies.sites.forvia import ForviaScraper, clean_forvia_location
 from scrapers.companies.sites.marelli import MarelliScraper
 from scrapers.companies.sites.orange import OrangeScraper, clean_orange_location
+from scrapers.companies.sites.zf import ZfScraper
 
 
 class _FakeResponse:
@@ -641,6 +643,8 @@ def test_cli_list_companies_boards_and_company_filter(tmp_path: Path, monkeypatc
     assert "forvia" in out
     assert "eightfold" in out
     assert "marelli" in out
+    assert "bosch" in out
+    assert "zf" in out
     assert "orange" in out
     assert "phenom" in out
     assert "adient" in out
@@ -2113,3 +2117,111 @@ def test_marelli_scrape_company_tile_view_filters_and_detail(monkeypatch):
     assert offer.posted_date == "2026-12-16"
     assert offer.easy_apply == "Yes"
     assert "Junior Project Manager CDI in Saint-Julien-du-Sault." in offer.description
+
+
+# ---------------------------------------------------------------------------
+# Robert Bosch France & ZF direct-company scraper tests
+# ---------------------------------------------------------------------------
+
+
+def test_registry_auto_discovers_bosch_and_zf():
+    discovered = discover_companies()
+    assert "bosch" in discovered
+    assert "zf" in discovered
+    assert get_company_class("bosch") is BoschScraper
+    assert get_company_class("zf") is ZfScraper
+    classes = list_company_classes()
+    assert any(cls is BoschScraper for cls in classes)
+    assert any(cls is ZfScraper for cls in classes)
+
+
+def test_bosch_and_zf_scrape_company_end_to_end(monkeypatch):
+    cfg = _sample_config()
+    cfg.scraper.concurrency = 1
+
+    # 1. Bosch (SmartRecruiters)
+    def _bosch_handler(url: str) -> _FakeResponse:
+        if "/v1/companies/BoschGroup/postings?" in url:
+            assert "country=fr" in url
+            return _FakeResponse(
+                200,
+                {
+                    "totalFound": 1,
+                    "content": [
+                        {
+                            "id": "744000165762736",
+                            "refNumber": "REF302568R",
+                            "name": "Product Manager Power Tools France",
+                            "location": {"city": "Saint-Ouen-sur-Seine", "country": "fr"},
+                            "typeOfEmployment": {"label": "Full-time"},
+                            "releasedDate": "2026-12-15T09:00:00.000Z",
+                        }
+                    ],
+                },
+            )
+        if url.endswith("/v1/companies/BoschGroup/postings/744000165762736"):
+            return _FakeResponse(
+                200,
+                {
+                    "releasedDate": "2026-12-15T09:00:00.000Z",
+                    "applyUrl": "https://jobs.smartrecruiters.com/BoschGroup/744000165762736?oga=true",
+                    "typeOfEmployment": {"label": "Full-time"},
+                    "jobAd": {
+                        "sections": {
+                            "jobDescription": {
+                                "title": "Job",
+                                "text": "<p>Junior Product Manager CDI in Saint-Ouen-sur-Seine. French and English.</p>",
+                            }
+                        }
+                    },
+                },
+            )
+        raise AssertionError(f"Unexpected Bosch URL: {url}")
+
+    monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakeSession(_bosch_handler))
+    bosch_offers, bosch_res = BoschScraper().scrape_company(cfg)
+    assert bosch_res.scanned == 1
+    assert bosch_res.collected == 1
+    assert bosch_res.status == "ok"
+    assert bosch_offers[0].job_id == "bosch-REF302568R"
+    assert bosch_offers[0].source == "company:bosch"
+    assert bosch_offers[0].location == "Saint-Ouen-sur-Seine"
+    assert bosch_offers[0].easy_apply == "Yes"
+
+    # 2. ZF (SuccessFactors RMK Table View)
+    def _zf_handler(url: str) -> _FakeResponse:
+        if "/search/?" in url:
+            return _FakeResponse(
+                200,
+                """
+                <span class="paginationLabel">Results 1 – 1 of 1</span>
+                <table>
+                  <tr class="data-row">
+                    <td><a class="jobTitle-link" href="/job/Puteaux-Product-Manager/1459296833/">Product Manager ADAS</a></td>
+                    <td><span class="jobLocation">Puteaux, 92, FR, 92800</span></td>
+                    <td><span class="jobDate"></span></td>
+                  </tr>
+                </table>
+                """,
+            )
+        if url.endswith("/1459296833"):
+            return _FakeResponse(
+                200,
+                """
+                <meta itemprop="datePosted" content="Sat Dec 19 00:00:00 UTC 2026">
+                <a class="apply" href="/talentcommunity/apply/1459296833/?locale=en_US">Apply now</a>
+                <span class="jobdescription"><p>Junior Product Manager CDI in Puteaux. French and English.</p></span>
+                """,
+            )
+        raise AssertionError(f"Unexpected ZF URL: {url}")
+
+    monkeypatch.setattr(comp_base, "FetcherSession", lambda **kw: _FakeSession(_zf_handler))
+    zf_offers, zf_res = ZfScraper().scrape_company(cfg)
+    assert zf_res.scanned == 1
+    assert zf_res.collected == 1
+    assert zf_res.status == "ok"
+    assert zf_offers[0].job_id == "zf-1459296833"
+    assert zf_offers[0].source == "company:zf"
+    assert zf_offers[0].location == "Puteaux"
+    assert zf_offers[0].posted_date == "2026-12-19"
+    assert zf_offers[0].easy_apply == "Yes"

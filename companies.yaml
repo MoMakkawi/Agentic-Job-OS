@@ -9,31 +9,17 @@ companies:
     # max_jobs: 0
   orange:
     enabled: true
-    # location: "FRANCE"
-    # max_pages: 0
-    # max_jobs: 0
   aptiv:
     enabled: true
-    # location: "France"
-    # max_pages: 0
-    # max_jobs: 0
   aumovio:
     enabled: true
-    # location: "France"
-    # max_pages: 0
-    # max_jobs: 0
   adient:
     enabled: true
-    # location: "France"
-    # max_pages: 0
-    # max_jobs: 0
   antolin:
     enabled: true
-    # location: "France"
-    # max_pages: 0
-    # max_jobs: 0
   marelli:
     enabled: true
-    # location: "France"
-    # max_pages: 0
-    # max_jobs: 0
+  bosch:
+    enabled: true
+  zf:
+    enabled: true
