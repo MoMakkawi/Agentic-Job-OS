@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 from conftest import make_job as _make_job
-from core.dedup import canonicalize_url, check_duplicate
-from core.geo import is_in_france
-from core.models import JobOffer, SearchConfig
-from scrapers.ats_boards import (
+from layers.scraping.utils.dedup import canonicalize_url, check_duplicate
+from layers.scraping.utils.geo import is_in_france
+from shared.models import JobOffer, SearchConfig
+from layers.scraping.boards.ats_boards import (
     extract_smartrecruiters_description,
     parse_ashby_jobs,
     parse_greenhouse_jobs,
     parse_lever_jobs,
     parse_smartrecruiters_list,
 )
-from scrapers.hellowork import (
+from layers.scraping.boards.hellowork import (
     HelloWorkScraper,
     build_search_url,
     extract_hellowork_job_id,
@@ -21,12 +21,12 @@ from scrapers.hellowork import (
     parse_relative_fr_date,
     parse_search_page,
 )
-from scrapers.jobteaser import (
+from layers.scraping.boards.jobteaser import (
     _preserve_city_over_region,
     filter_jobteaser_sitemap_entries,
     parse_jobteaser_sitemap_url,
 )
-from scrapers.welcometothejungle import filter_sitemap_entries, parse_wttj_url
+from layers.scraping.boards.welcometothejungle import filter_sitemap_entries, parse_wttj_url
 
 
 def test_canonicalize_url_wttj():
@@ -402,8 +402,8 @@ def test_hellowork_parse_detail_page_direct_apply_and_external():
 
 
 def test_hellowork_scraper_filters_dedups_and_handles_403(monkeypatch):
-    from scrapers.base import HumanInterventionRequiredError
-    import scrapers.hellowork as hw_mod
+    from layers.scraping.base import HumanInterventionRequiredError
+    import layers.scraping.boards.hellowork as hw_mod
 
     search_html_p1 = """
     <ul>
@@ -533,7 +533,7 @@ def test_hellowork_cross_source_layer2_dedup():
 
 
 def test_hellowork_retries_on_remote_disconnected_with_fresh_session(monkeypatch):
-    import scrapers.hellowork as hw_mod
+    import layers.scraping.boards.hellowork as hw_mod
 
     search_p1 = """
     <ul>
@@ -596,7 +596,7 @@ def test_hellowork_retries_on_remote_disconnected_with_fresh_session(monkeypatch
     monkeypatch.setattr(hw_mod, "FetcherSession", _FakeSessionCM)
     monkeypatch.setattr(HelloWorkScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
 
-    from core.models import ScraperSettings
+    from shared.models import ScraperSettings
 
     cfg = SearchConfig(
         keywords=["PMO"],
@@ -614,7 +614,7 @@ def test_hellowork_retries_on_remote_disconnected_with_fresh_session(monkeypatch
 
 
 def test_hellowork_exhausted_search_retries_preserves_prior_seeds(monkeypatch):
-    import scrapers.hellowork as hw_mod
+    import layers.scraping.boards.hellowork as hw_mod
 
     search_p1 = """
     <ul>
@@ -672,7 +672,7 @@ def test_hellowork_exhausted_search_retries_preserves_prior_seeds(monkeypatch):
 
 
 def test_hellowork_incremental_skips_known_and_streams_new(monkeypatch):
-    import scrapers.hellowork as hw_mod
+    import layers.scraping.boards.hellowork as hw_mod
 
     search_html = """
     <ul>
@@ -743,7 +743,7 @@ def test_hellowork_incremental_skips_known_and_streams_new(monkeypatch):
 
 
 def test_jobteaser_parse_detail_page_jsonld_and_metadata():
-    from scrapers.jobteaser import parse_jobteaser_detail_page
+    from layers.scraping.boards.jobteaser import parse_jobteaser_detail_page
 
     url = "https://www.jobteaser.com/fr/job-offers/aaaaaaaa-1111-2222-3333-444444444444-deloitte-product-owner-cdi-paris"
     html = """
@@ -781,7 +781,7 @@ def test_jobteaser_parse_detail_page_jsonld_and_metadata():
 
 
 def test_jobteaser_parse_detail_page_html_fallback():
-    from scrapers.jobteaser import parse_jobteaser_detail_page
+    from layers.scraping.boards.jobteaser import parse_jobteaser_detail_page
 
     url = "https://www.jobteaser.com/fr/job-offers/bbbbbbbb-1111-2222-3333-444444444444-acme-chef-de-projet-paris"
     html = """
@@ -811,8 +811,8 @@ def test_jobteaser_parse_detail_page_html_fallback():
 
 
 def test_jobteaser_scraper_fetch_details_success_and_incremental(monkeypatch):
-    import scrapers.jobteaser as jt_mod
-    from scrapers.jobteaser import JobTeaserScraper
+    import layers.scraping.boards.jobteaser as jt_mod
+    from layers.scraping.boards.jobteaser import JobTeaserScraper
 
     sitemap_index = b"""<?xml version="1.0" encoding="UTF-8"?>
     <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -904,9 +904,9 @@ def test_jobteaser_scraper_fetch_details_success_and_incremental(monkeypatch):
 
 def test_jobteaser_scraper_stops_cleanly_on_turnstile_blocker(monkeypatch):
     import pytest
-    import scrapers.jobteaser as jt_mod
-    from scrapers.base import HumanInterventionRequiredError
-    from scrapers.jobteaser import JobTeaserScraper
+    import layers.scraping.boards.jobteaser as jt_mod
+    from layers.scraping.base import HumanInterventionRequiredError
+    from layers.scraping.boards.jobteaser import JobTeaserScraper
 
     sitemap_index = b"""<?xml version="1.0" encoding="UTF-8"?>
     <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -984,8 +984,8 @@ def test_jobteaser_scraper_stops_cleanly_on_turnstile_blocker(monkeypatch):
 
 
 def test_jobteaser_france_full_country_name_and_contract_testid(monkeypatch):
-    import scrapers.jobteaser as jt_mod
-    from scrapers.jobteaser import JobTeaserScraper, parse_jobteaser_detail_page
+    import layers.scraping.boards.jobteaser as jt_mod
+    from layers.scraping.boards.jobteaser import JobTeaserScraper, parse_jobteaser_detail_page
 
     url = "https://www.jobteaser.com/fr/job-offers/66666666-6666-6666-6666-666666666666-theodo-product-manager-paris"
     html = """
@@ -1075,7 +1075,7 @@ def test_jobteaser_france_full_country_name_and_contract_testid(monkeypatch):
 
 def test_scrapling_http_client_retries_and_raises_on_blocker():
     import pytest
-    from scrapers.base import HumanInterventionRequiredError, ScraplingHttpClient
+    from layers.scraping.base import HumanInterventionRequiredError, ScraplingHttpClient
 
     class _Resp:
         def __init__(self, status: int, body: str):
@@ -1132,7 +1132,7 @@ def test_scrapling_http_client_retries_and_raises_on_blocker():
 
 
 def test_wttj_build_api_url_preserves_case():
-    from scrapers.welcometothejungle import build_wttj_api_url
+    from layers.scraping.boards.welcometothejungle import build_wttj_api_url
 
     url = (
         "http://www.welcometothejungle.com/fr/companies/societe-generale/jobs/"
@@ -1146,7 +1146,7 @@ def test_wttj_build_api_url_preserves_case():
 
 
 def test_wttj_parse_detail_payload_and_metadata():
-    from scrapers.welcometothejungle import (
+    from layers.scraping.boards.welcometothejungle import (
         _extract_wttj_direct_apply,
         _format_wttj_experience_level,
         _normalize_wttj_contract_type,
@@ -1237,8 +1237,8 @@ def test_wttj_parse_detail_payload_and_metadata():
 
 def test_wttj_scraper_fetch_details_incremental_and_filtering(monkeypatch):
     import json
-    import scrapers.welcometothejungle as wttj_mod
-    from scrapers.welcometothejungle import WelcomeToTheJungleScraper
+    import layers.scraping.boards.welcometothejungle as wttj_mod
+    from layers.scraping.boards.welcometothejungle import WelcomeToTheJungleScraper
 
     sitemap_index = b"""<?xml version="1.0" encoding="UTF-8"?>
     <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -1363,9 +1363,9 @@ def test_wttj_scraper_fetch_details_incremental_and_filtering(monkeypatch):
 def test_wttj_scraper_stops_cleanly_on_blocker(monkeypatch):
     import json
     import pytest
-    import scrapers.welcometothejungle as wttj_mod
-    from scrapers.base import HumanInterventionRequiredError
-    from scrapers.welcometothejungle import WelcomeToTheJungleScraper
+    import layers.scraping.boards.welcometothejungle as wttj_mod
+    from layers.scraping.base import HumanInterventionRequiredError
+    from layers.scraping.boards.welcometothejungle import WelcomeToTheJungleScraper
 
     sitemap_index = b"""<?xml version="1.0" encoding="UTF-8"?>
     <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -1447,7 +1447,7 @@ def test_wttj_scraper_stops_cleanly_on_blocker(monkeypatch):
 def test_load_sitemap_entries_parallel_preserves_order_and_stops_on_blocker():
     import threading
     import time
-    from scrapers.base import HumanInterventionRequiredError, load_sitemap_entries
+    from layers.scraping.base import HumanInterventionRequiredError, load_sitemap_entries
 
     index_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
     <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -1535,7 +1535,7 @@ def test_run_parallel_detail_fetch_concurrency_limit_and_blocker_preservation():
     import threading
     import time
     import pytest
-    from scrapers.base import HumanInterventionRequiredError, run_parallel_detail_fetch
+    from layers.scraping.base import HumanInterventionRequiredError, run_parallel_detail_fetch
 
     class _DummyClient:
         def __enter__(self):
@@ -1609,10 +1609,10 @@ def test_ats_boards_parallel_fetch_and_429_stop(monkeypatch):
     import threading
     import time
     import pytest
-    import scrapers.ats_boards as ats_mod
-    from core.models import ATSBoardConfig, ScraperSettings
-    from scrapers.ats_boards import ATSBoardsScraper
-    from scrapers.base import HumanInterventionRequiredError
+    import layers.scraping.boards.ats_boards as ats_mod
+    from shared.models import ATSBoardConfig, ScraperSettings
+    from layers.scraping.boards.ats_boards import ATSBoardsScraper
+    from layers.scraping.base import HumanInterventionRequiredError
 
     boards = [
         ATSBoardConfig(provider="greenhouse", slug=f"co{i}", company=f"Co{i}")
@@ -1688,8 +1688,8 @@ def test_ats_boards_parallel_fetch_and_429_stop(monkeypatch):
 def test_hellowork_parallel_stage_a_and_stage_b(monkeypatch):
     import threading
     import time
-    import scrapers.hellowork as hw_mod
-    from core.models import ScraperSettings
+    import layers.scraping.boards.hellowork as hw_mod
+    from shared.models import ScraperSettings
 
     class _Resp:
         def __init__(self, status: int, html_content: str):
@@ -1765,7 +1765,7 @@ def test_hellowork_parallel_stage_a_and_stage_b(monkeypatch):
 def test_polite_delay_wakes_immediately_on_stop_event():
     import threading
     import time
-    from scrapers.base import BaseScraper
+    from layers.scraping.base import BaseScraper
 
     ev = threading.Event()
     timer = threading.Timer(0.05, ev.set)
@@ -1781,7 +1781,7 @@ def test_polite_delay_wakes_immediately_on_stop_event():
 
 def test_run_parallel_detail_fetch_stops_gracefully_on_stop_event():
     import threading
-    from scrapers.base import run_parallel_detail_fetch
+    from layers.scraping.base import run_parallel_detail_fetch
 
     class _DummyClient:
         def __enter__(self):
@@ -1824,12 +1824,12 @@ def test_run_parallel_detail_fetch_stops_gracefully_on_stop_event():
 def test_scrapers_respect_stop_event(monkeypatch):
     import json
     import threading
-    import scrapers.ats_boards as ats_mod
-    import scrapers.hellowork as hw_mod
-    import scrapers.welcometothejungle as wttj_mod
-    from core.models import ATSBoardConfig, ScraperSettings
-    from scrapers.ats_boards import ATSBoardsScraper
-    from scrapers.welcometothejungle import WelcomeToTheJungleScraper
+    import layers.scraping.boards.ats_boards as ats_mod
+    import layers.scraping.boards.hellowork as hw_mod
+    import layers.scraping.boards.welcometothejungle as wttj_mod
+    from shared.models import ATSBoardConfig, ScraperSettings
+    from layers.scraping.boards.ats_boards import ATSBoardsScraper
+    from layers.scraping.boards.welcometothejungle import WelcomeToTheJungleScraper
 
     # 1. HelloWork stops after first detail when stop_event is set
     hw_search = """<ul>
@@ -1949,7 +1949,7 @@ def test_scrapers_respect_stop_event(monkeypatch):
 
 
 def test_canonicalize_url_startupmap():
-    from scrapers.startupmap import extract_startupmap_job_id
+    from layers.scraping.boards.startupmap import extract_startupmap_job_id
 
     dirty = "http://www.startupmap.one/job/product-manager-mistral-ai-t3edtmsfbd?utm_source=digest#apply"
     clean = canonicalize_url(dirty)
@@ -1960,8 +1960,8 @@ def test_canonicalize_url_startupmap():
 
 
 def test_startupmap_select_hub_urls():
-    from core.filters import JobFilters
-    from scrapers.startupmap import select_startupmap_hub_urls
+    from layers.cleaning.filters import JobFilters
+    from layers.scraping.boards.startupmap import select_startupmap_hub_urls
 
     locs = [
         "https://startupmap.one/",
@@ -2012,7 +2012,7 @@ def test_startupmap_select_hub_urls():
 
 
 def test_startupmap_parse_hub_page():
-    from scrapers.startupmap import parse_startupmap_hub_page
+    from layers.scraping.boards.startupmap import parse_startupmap_hub_page
 
     html = """
     <html>
@@ -2046,7 +2046,7 @@ def test_startupmap_parse_hub_page():
 
 
 def test_startupmap_parse_detail_page_jsonld():
-    from scrapers.startupmap import parse_startupmap_detail_page
+    from layers.scraping.boards.startupmap import parse_startupmap_detail_page
 
     url = "https://startupmap.one/job/junior-product-manager-mistral-ai-t3edtmsfbd"
     html = """
@@ -2092,10 +2092,10 @@ def test_startupmap_parse_detail_page_jsonld():
 def test_startupmap_scraper_end_to_end_incremental_filtering_and_blocker(monkeypatch):
     import threading
     import pytest
-    import scrapers.startupmap as sm_mod
-    from core.models import ScraperSettings
-    from scrapers.base import HumanInterventionRequiredError
-    from scrapers.startupmap import StartupMapScraper
+    import layers.scraping.boards.startupmap as sm_mod
+    from shared.models import ScraperSettings
+    from layers.scraping.base import HumanInterventionRequiredError
+    from layers.scraping.boards.startupmap import StartupMapScraper
 
     sitemap_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
     <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -2214,7 +2214,7 @@ def test_startupmap_scraper_end_to_end_incremental_filtering_and_blocker(monkeyp
 
 
 def test_canonicalize_url_stationf():
-    from core.dedup import canonicalize_url
+    from layers.scraping.utils.dedup import canonicalize_url
 
     assert (
         canonicalize_url(
@@ -2226,7 +2226,7 @@ def test_canonicalize_url_stationf():
 
 def test_stationf_extract_algolia_config_and_parse_hit():
     import pytest
-    from scrapers.stationf import extract_stationf_algolia_config, parse_stationf_hit
+    from layers.scraping.boards.stationf import extract_stationf_algolia_config, parse_stationf_hit
 
     search_html = """
     <html><body>
@@ -2294,7 +2294,7 @@ def test_stationf_extract_algolia_config_and_parse_hit():
 
 
 def test_stationf_parse_detail_page_fr_and_en_easy_apply():
-    from scrapers.stationf import parse_stationf_detail_page
+    from layers.scraping.boards.stationf import parse_stationf_detail_page
 
     url = "https://jobs.stationf.co/companies/acme/jobs/junior-pm"
     fr_html = """
@@ -2350,10 +2350,10 @@ def test_stationf_scraper_end_to_end_incremental_filtering_and_blocker(monkeypat
     import json
     import threading
     import pytest
-    import scrapers.stationf as sf_mod
-    from core.models import ScraperSettings
-    from scrapers.base import HumanInterventionRequiredError
-    from scrapers.stationf import StationFScraper
+    import layers.scraping.boards.stationf as sf_mod
+    from shared.models import ScraperSettings
+    from layers.scraping.base import HumanInterventionRequiredError
+    from layers.scraping.boards.stationf import StationFScraper
 
     search_html = """
     <html><body>
@@ -2512,7 +2512,7 @@ def test_stationf_scraper_end_to_end_incremental_filtering_and_blocker(monkeypat
 
 
 def test_load_sitemap_entries_retries_transient_timeout(monkeypatch):
-    from scrapers import base as base_mod
+    from layers.scraping import base as base_mod
 
     index_xml = (
         b'<?xml version="1.0" encoding="UTF-8"?>'

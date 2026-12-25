@@ -5,17 +5,18 @@ from __future__ import annotations
 from pathlib import Path
 
 from conftest import make_job as _make_job
-from core.extractor import (
+from layers.scraping.utils.extractor import (
     extract_easy_apply,
     extract_languages_and_levels,
     extract_years_required,
 )
-from core.geo import is_entry_level_title, is_in_france
-from core.matcher import build_letter_prompt, heuristic_score_job
-from core.models import SearchConfig
-from scrapers.ats_boards import parse_greenhouse_jobs
-from scrapers.jobteaser import filter_jobteaser_sitemap_entries
-from scrapers.welcometothejungle import filter_sitemap_entries
+from layers.scraping.utils.geo import is_entry_level_title, is_in_france
+from layers.application.letters import build_letter_prompt
+from layers.scoring.heuristic import heuristic_score_job
+from shared.models import SearchConfig
+from layers.scraping.boards.ats_boards import parse_greenhouse_jobs
+from layers.scraping.boards.jobteaser import filter_jobteaser_sitemap_entries
+from layers.scraping.boards.welcometothejungle import filter_sitemap_entries
 
 
 def test_heuristic_scoring_and_letter_prompt():
@@ -136,7 +137,7 @@ def test_extract_languages_and_levels():
 
 def test_load_config_loads_shared_filters_yaml_and_cli_override(tmp_path):
     import yaml
-    from core.models import load_config
+    from shared.models import load_config
 
     filters_a = tmp_path / "filters_a.yaml"
     filters_a.write_text(
@@ -198,7 +199,7 @@ def test_load_config_loads_shared_filters_yaml_and_cli_override(tmp_path):
     assert cfg_b.easy_apply_only is False
 
     # Verify the actual repository config.yaml + filters.yaml pair loads cleanly
-    repo_cfg = load_config(Path(__file__).resolve().parent.parent / "config.yaml")
+    repo_cfg = load_config(Path(__file__).resolve().parent.parent / "config" / "app.yaml")
     assert Path(repo_cfg.filters_path).name == "filters.yaml"
     assert len(repo_cfg.keywords) > 0
     assert len(repo_cfg.contract_types) > 0
@@ -210,7 +211,7 @@ def test_load_config_loads_shared_filters_yaml_and_cli_override(tmp_path):
 
 def test_shared_filters_apply_consistently_across_all_scrapers():
     from datetime import datetime, timezone
-    from core.filters import filter_detailed_offer, filters_from_config
+    from layers.cleaning.filters import filter_detailed_offer, filters_from_config
 
     cfg = SearchConfig(
         keywords=["Product Manager"],

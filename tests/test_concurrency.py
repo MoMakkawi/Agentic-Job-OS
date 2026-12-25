@@ -10,14 +10,14 @@ import pytest
 import yaml
 
 from conftest import make_job as _make_job
-from core.concurrency import (
+from layers.scraping.utils.concurrency import (
     AdaptiveConcurrencyController,
     compute_concurrency_plan,
     parse_concurrency_setting,
 )
-from core.models import JobStatus, load_config
-from core.storage import JobStorage
-from scrapers.base import run_parallel_detail_fetch
+from shared.models import JobStatus, load_config
+from shared.db import JobStorage
+from layers.scraping.base import run_parallel_detail_fetch
 
 
 def test_parse_concurrency_setting():
@@ -232,7 +232,7 @@ def test_run_parallel_detail_fetch_with_adaptive_controller():
 def test_load_config_and_cli_auto_concurrency(tmp_path: Path, monkeypatch):
     import main as main_mod
 
-    repo_cfg = load_config(Path(__file__).resolve().parent.parent / "config.yaml")
+    repo_cfg = load_config(Path(__file__).resolve().parent.parent / "config" / "app.yaml")
     assert repo_cfg.scraper.concurrency == "auto"
 
     db_path = tmp_path / "jobs.db"
@@ -293,7 +293,7 @@ def test_load_config_and_cli_auto_concurrency(tmp_path: Path, monkeypatch):
 
 def test_aimd_ignores_polite_delay_and_scales_up():
     """Regression test: ScraplingHttpClient polite sleep must NOT trigger latency-spike backoff."""
-    from scrapers.base import ScraplingHttpClient
+    from layers.scraping.base import ScraplingHttpClient
 
     class _Resp:
         status = 200
@@ -371,7 +371,7 @@ def test_aimd_ignores_polite_delay_and_scales_up():
 
 
 def test_host_rate_limiter_and_registry():
-    from core.concurrency import HostRateLimiter, HostRateLimiterRegistry
+    from layers.scraping.utils.concurrency import HostRateLimiter, HostRateLimiterRegistry
 
     # Zero interval returns immediately
     noop = HostRateLimiter(0.0)
@@ -431,8 +431,8 @@ def test_host_rate_limiter_and_registry():
 
 
 def test_compiled_filters_parity_and_mutation_safety():
-    from core.filters import JobFilters, filter_listing_candidate
-    from core.geo import is_entry_level_title, keyword_matches_text
+    from layers.cleaning.filters import JobFilters, filter_listing_candidate
+    from layers.scraping.utils.geo import is_entry_level_title, keyword_matches_text
 
     filters = JobFilters(
         keywords=["Product Manager", "Chef de projet", "PMO", "Transformation digitale"],
@@ -470,7 +470,7 @@ def test_compiled_filters_parity_and_mutation_safety():
 
 
 def test_dedup_index_uses_rapidfuzz_and_prenormalized_storage():
-    from core.dedup import DedupIndex, _rapidfuzz_fuzz
+    from layers.scraping.utils.dedup import DedupIndex, _rapidfuzz_fuzz
 
     assert _rapidfuzz_fuzz is not None
     desc = "Join our Paris Product team to own roadmap discovery, SQL metrics, and Agile sprints."
@@ -573,9 +573,9 @@ def test_main_async_writer_and_optional_export_flags(tmp_path: Path, monkeypatch
 
 
 def test_hellowork_streaming_stops_stage_a_early_on_max_jobs(monkeypatch):
-    import scrapers.hellowork as hw_mod
-    from core.models import ScraperSettings, SearchConfig
-    from scrapers.hellowork import HelloWorkScraper
+    import layers.scraping.boards.hellowork as hw_mod
+    from shared.models import ScraperSettings, SearchConfig
+    from layers.scraping.boards.hellowork import HelloWorkScraper
 
     class _Resp:
         def __init__(self, status: int, body: str):
@@ -636,11 +636,11 @@ def test_hellowork_streaming_stops_stage_a_early_on_max_jobs(monkeypatch):
 
 def test_parallel_stationf_algolia_and_eightfold_pagination(monkeypatch):
     import json
-    import scrapers.stationf as sf_mod
-    from core.models import ScraperSettings, SearchConfig
-    from scrapers.companies.adapters.eightfold import EightfoldCompanyScraper
-    from scrapers.companies.models import CompanyMeta
-    from scrapers.stationf import StationFScraper
+    import layers.scraping.boards.stationf as sf_mod
+    from shared.models import ScraperSettings, SearchConfig
+    from layers.scraping.companies.adapters.eightfold import EightfoldCompanyScraper
+    from layers.scraping.companies.models import CompanyMeta
+    from layers.scraping.boards.stationf import StationFScraper
 
     # 1. Station F parallel Algolia pagination across 4 pages
     search_html = (
@@ -786,7 +786,7 @@ def test_parallel_stationf_algolia_and_eightfold_pagination(monkeypatch):
 
 def test_parallel_run_scoring(tmp_path: Path, monkeypatch):
     import main as main_mod
-    from core.models import RunStats, SearchConfig, ScraperSettings
+    from shared.models import RunStats, SearchConfig, ScraperSettings
 
     db_path = tmp_path / "jobs.db"
     cv_path = tmp_path / "cv.md"
@@ -814,7 +814,9 @@ def test_parallel_run_scoring(tmp_path: Path, monkeypatch):
             active["cur"] -= 1
         return 80, "Strong match. Minor gap."
 
-    monkeypatch.setattr(main_mod, "resolve_llm_provider", lambda cfg: "gemini")
+    import layers.scoring.service as scoring_svc_mod
+
+    monkeypatch.setattr(scoring_svc_mod, "resolve_llm_provider", lambda cfg: "gemini")
     monkeypatch.setattr(main_mod, "score_job", _fake_score)
 
     cfg = SearchConfig(

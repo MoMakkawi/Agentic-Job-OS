@@ -5,16 +5,21 @@
 ## Current Status
 
 - **Branch:** `main`
-- **Last updated:** 2026-12-24
-- **Test baseline:** All 183 unit/integration tests passing (`python -m pytest -q`)
-- **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1` installed, SQLite WAL (`jobs.db`)
+- **Last updated:** 2026-12-25
+- **Test baseline:** All 209 unit/integration tests passing (`python -m pytest -q`)
+- **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1`, `scikit-learn 1.6.1`, `ollama 0.6.0`, SQLite WAL (`data/jobs.db`)
 
-## Architecture Snapshot
+## Architecture Snapshot (Extensible Modular Layered Layout)
 
-- **Sources (7):**
-  - Part 1 (Job Boards): `hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`
-  - Shared ATS APIs: `ats_boards` (Ashby, Greenhouse, Lever, SmartRecruiters)
-  - Part 2 (Direct Companies): `companies` (37 auto-discovered under `scrapers/companies/sites/`; reusable `adapters/`: `eightfold`, `lever`, `oracle_cloud`, `phenom`, `smartrecruiters`, `successfactors`, `teamtailor`, `workday`)
+- **Root:** thin `main.py` (~33 lines), `config/` (`app.yaml`, `filters.yaml`, `companies.yaml`, `scoring.yaml`, `cv_profile.yaml`), `data/` (`jobs.db`, `cv/`, `exports/`, `letters/` — gitignored).
+- **Shared Foundation (`shared/`):** `models.py` (data models + `load_config`), `db.py` (`JobStorage`), `logging.py` (standard `jobos.<layer>` console + JSONL logging to `data/logs/pipeline.jsonl`), `llm.py` (cached SDK clients + retries + provider resolution), `text.py` (`fold_accents`, `norm`, `segments`, `is_optional`, `sha1_of`). Strict rule: `shared/` never imports from `layers/`.
+- **Layer 1 — Scraping (`layers/scraping/`):** `service.py` (`SCRAPERS`, `run_scrape_pipeline`, `persist_or_enrich_offer`, `print_companies_table`), `base.py`, `boards/` (`hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`, `ats_boards`), `companies/` (37 auto-discovered direct company sites + adapters; registry scans `layers.scraping.companies.sites`), `utils/` (`concurrency`, `checkpoint`, `dedup`, `geo`, `extractor`).
+- **Layer 2a — Cleaning (`layers/cleaning/`):** `service.py` (`CleaningService`, `run_clean`), `filters.py`, `gate.py`, `languages.py`, `workmode.py`.
+- **Layer 2b — Scoring (`layers/scoring/`):** `service.py` (`ScoringService`, `run_score`, `run_init_profile`, `run_legacy_scoring`, `print_top_jobs`, `format_explain_job`), `config.py`, `profile.py`, `skills.py`, `prescore.py`, `judge.py`, `aggregate.py`, `heuristic.py`.
+- **Layer 3 — Application Prep (`layers/application/`):** `service.py` (`ApplicationService`), `letters.py` (grounded motivation letters).
+- **Layer 4 — Tracking & Exports (`layers/tracking/`):** `service.py` (`TrackingService`, `print_status`, `run_standalone_excel_export`).
+- **CLI (`cli/`):** `app.py` (subcommand router + legacy flat-flag compatibility), `common.py`, `commands/` (`scrape.py`, `clean.py`, `score.py`, `draft.py`, `track.py`).
+- **Sources (7):** `hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`, `ats_boards`, `companies` (37 enabled under `layers/scraping/companies/sites/`).
 - **Concurrency & Rate Limiting (`core/concurrency.py`, `scrapers/base.py`):**
   - Auto AIMD concurrency measuring **pure HTTP RTT** (`last_http_latency_sec`, never `polite_delay`).
   - Rolling latency baseline (`deque(maxlen=30)`), faster ramp-up, `latency_backoff=False` for heterogeneous `multi_host_api` pools.
@@ -32,6 +37,12 @@
   - Unit-level resume across every scraper: completed sources, Stage A bypass (`stage_a_done` + `pending_candidates`) on sitemap/Algolia sources, per-keyword resume on HelloWork, per-board resume on ATS (plus pending SmartRecruiters seeds), and per-company resume on direct companies.
 - **LLM Stage (`core/matcher.py`, `main.py`):**
   - Cached SDK clients per `(provider, api_key)`, exponential backoff retries, parallel `llm_api` scoring/drafting (capped at 2 for `ollama`).
+- **Layer 2 Cleaning & Professional CV Scoring (`core/layer2/`, `scoring.yaml`, `cv_profile.yaml`):**
+  - **2a Hard-filter gate (`gate.py`, `languages.py`, `workmode.py`)**: source-aware France geo (trusts French boards & `company:*` unless explicit foreign marker; fixed `"La Hague"` vs `"The Hague"` collision in `core/geo.py`), configurable `experience_range_policy` (`min` / `mid` / `max`), language detection vs `cv_profile.yaml` (`fr: B1`, `en: C1`, `ar: Native`) ignoring non-language context and nice-to-have mentions, work-mode detection rejecting 100% remote while protecting hybrid & negated/temporary-perk mentions, `gate_version` hash caching, soft `FILTERED_OUT` status (never hard-deletes), and `--restore-filtered`.
+  - **CV Profile (`profile.py`, `skills.py`)**: supports `.pdf`, `.tex` (LaTeX stripped), `.md`, `.txt` via `--init-profile` (deterministic bilingual skill extraction + optional `--with-llm` enrichment). User-editable `cv_profile.yaml` is the ground truth.
+  - **Stage 1 Fast Pre-Score (`prescore.py`, `skills.py`)**: local offline TF-IDF cosine similarity (`scikit-learn`) + must-have/nice-to-have skill coverage + fuzzy title fit + experience fit + language fit + logistics fit. Runs on all `CLEANED` offers in seconds with zero API/LLM calls.
+  - **Stage 2 Deep Ollama Judge (`judge.py`, `aggregate.py`)**: local Ollama (`qwen3.8:27b`, `temperature=0`, `think=False`, `keep_alive="10m"`) grades 8 anchored 0–5 rubric dimensions with verbatim evidence quotes. Anti-hallucination validator strips quotes not found in CV/JD; pure deterministic aggregation computes weighted 0–100 score, knockout caps, Tier A/B/C/D, and recommendation. Each judged offer commits immediately (Ctrl+C safe).
+  - **SQLite tables (`core/storage.py`)**: `job_cleaning` and `job_evaluations`; new statuses `CLEANED`, `FILTERED_OUT`, `SCORED`; `export_tracker` appends `tier`, `recommendation`, `pre_score`, `work_mode`, `missing_keywords`, `filter_reason` (preserving existing column positions).
 
 ## Completed Milestones
 
@@ -107,6 +118,52 @@
     - Increased sitemap session timeout floor to `max(timeout_sec, 45.0)` inside `load_sitemap_entries`.
     - Added 3 retries with interruptible backoff and fresh `_REAL_FETCHER_SESSION` handles in `_fetch_xml_with`, plus graceful per-shard skip logging if a single shard still fails after retries (preserving `HumanInterventionRequiredError`, `NetworkOfflineError`, and `ScrapingCancelledError` propagation).
     - Added `test_load_sitemap_entries_retries_transient_timeout` in `tests/test_scrapers.py` (183 total passing).
+18. **Implemented Layer 2: Cleaning Gate & Hybrid CV-Based Scoring (`core/layer2/`, `scoring.yaml`, `cv_profile.yaml`)**
+    - Added `scoring.yaml` (gate rules, Stage 1 weights, Stage 2 Ollama rubric weights, knockout caps, tiers) and starter `cv_profile.yaml` (`fr: B1`, `en: C1`, `ar: Native`, `onsite`/`hybrid`, open to relocation, no visa sponsorship needed).
+    - Added `core/layer2/`: `config.py`, `workmode.py`, `gate.py`, `skills.py`, `prescore.py`, `aggregate.py`, `judge.py`, `pipeline.py` (reusing existing `text.py`, `profile.py`, `languages.py`).
+    - Extended `JobStatus` (`CLEANED`, `FILTERED_OUT`, `SCORED`), `SearchConfig` (`scoring_path`, `profile_path`), and `JobStorage` (`job_cleaning`, `job_evaluations`, restore/explain/stats helpers, Layer 2 columns appended to end of `TRACKER_COLUMNS`).
+    - Fixed `core/geo.py` `"hague"` -> `"the-hague", "den-haag", "la-haye"` (eliminated 5 ORANO `"La Hague, Normandie"` false rejects).
+    - Added CLI flags: `--clean`, `--force`, `--restore-filtered [CATEGORY]`, `--init-profile`, `--with-llm`, `--cv PATH`, `--score`, `--prescore-only`, `--top N`, `--show-top [N]`, `--explain ID`, `--llm-model NAME`, plus Layer 2 funnel in `--status`.
+    - Updated `config.yaml` (`scoring_path`, `profile_path`, `llm.provider: "ollama"`, `llm.models.ollama: "qwen3.8:27b"`, keeping `export_tracker: false`).
+    - Added 23 new tests in `tests/test_layer2.py` (**206 total passing**).
+    - Verified read-only `python main.py --clean --dry-run` on live `jobs.db` (4,911 `NEW` → **4,760 `CLEANED`, 151 `FILTERED_OUT`**: 62 language, 45 experience, 25 keyword, 13 full_remote, 4 short_description, 2 missing_metadata, **0** false location rejects).
+
+19. **Refactored Repository into Clean 5-Layer Architecture (`shared/`, `layers/`, `cli/`, `config/`, `data/`)**
+    - Moved all YAML configs into `config/` (`app.yaml`, `filters.yaml`, `companies.yaml`, `scoring.yaml`, `cv_profile.yaml`) and runtime artifacts into `data/` (`jobs.db`, `cv/`, `exports/`, `letters/`) — verified zero data loss (`NEW=4911, DUPLICATE=956`).
+    - Created `shared/` (`models.py`, `db.py`, `llm.py`, `text.py` including `fold_accents` so `shared/` has zero imports from `layers/`).
+    - Reorganized all existing modules into `layers/{scraping,cleaning,scoring,application,tracking}/`, each with a clean `service.py` ready to power both CLI and a future Dashboard.
+    - Updated `layers/scraping/companies/registry.py` discovery package to `layers.scraping.companies.sites` (all 37 companies auto-discovered).
+    - Split the 1,385-line `main.py` into `cli/` (`app.py`, `common.py`, `commands/{scrape,clean,score,draft,track}.py`) and reduced `main.py` to 33 lines (preserving legacy flat-flag compatibility and test monkeypatch hooks).
+    - Deleted old `core/` and `scrapers/` directories and root YAML files; updated all imports across 80+ files.
+    - Added `tests/test_cli_subcommands.py` and verified **`python -m pytest -q`: 207 passed in 6.72s**.
+20. **Wired Bilingual LaTeX CVs (`en` + `fr`) & Grounded `config/cv_profile.yaml`**
+    - Pointed `config/app.yaml` to `data/latex CVs/MAKKAWI_Mohamad_CV_{en,fr}/main.tex` via `cv_path` + new `cv_paths` map; added `data/latex CVs/` to `.gitignore`.
+    - Added `SearchConfig.cv_paths` in `shared/models.py`.
+    - Upgraded `_latex_to_text` in `layers/scoring/profile.py` to strip layout macros (`\includegraphics`, `\color`, minipage args, `\hfill`, `\makebox`), preserve escaped symbols (`&`, `#`, `%`, `_`), and unwrap `\resumeSubheading`, `\resumeSubItem`, `\resumeItemNoTitle`, `\resumeItemSingle`, and `\href`.
+    - Added bilingual `cv_texts` / `cv_for_language()` to `CandidateProfile`, wired language-matched CV selection into `prescore.py` (per-language TF-IDF similarity + skills from both CVs), `judge.py`, `scoring/service.py`, `cleaning/service.py`, and `application/service.py` (French letters use FR CV; English letters use EN CV).
+    - Populated `config/cv_profile.yaml` with Mohamad's real details grounded in both LaTeX CVs (34 skills, 20 tools, 7 domains, 3 education entries, 3 experiences, 3 achievements, 3 certifications) while preserving confirmed preferences (`fr: B1`, `en: C1`, `ar: Native`, `onsite`/`hybrid`, open to relocation, no visa sponsorship).
+    - Added `test_latex_resume_macros_and_bilingual_cv_loading` in `tests/test_layer2.py` (**208 total passing**) and verified clean extraction on both real `.tex` files.
+
+21. **Promoted Fast Local Multi-Signal Scoring to Default `python main.py score` (No LLM by Default) + Live Progress Logging**
+    - Renamed `prescore:` to `scoring:` in `config/scoring.yaml` (keeping `llm_judge:` as optional opt-in via `--with-llm`). `layers/scoring/config.py` reads both new `scoring:`/`llm_judge:` and legacy `prescore:`/`judge:` keys.
+    - Renamed `[PreScore ...]` reasons to `[Score {tier} | {recommendation}]` in `layers/scoring/prescore.py`, added recommendation computation and bilingual TF-IDF progress log lines.
+    - Updated `layers/scoring/service.py` so `python main.py score` runs local scoring directly (`stage="scored"`, `model="local-scoring"`, promotes `>= shortlist_min_score` to `SHORTLISTED`, `D` to `REJECTED`, `C` to `SCORED`), logs config/CV/pool banner, progress every 250 offers (or per-offer with `--verbose`), `=== SCORING SUMMARY ===`, and a Top 5 preview.
+    - Updated `cli/commands/score.py` and `cli/app.py` (`--verbose` / `-v` added; `--with-llm` opt-in; `--prescore-only` kept hidden for backwards compat).
+    - Updated `tests/test_cli_subcommands.py` and `tests/test_layer2.py` (**208 passed in 8.68s**).
+
+22. **Removed LLM Judge Feature Completely, Fixed Scoring Calibration & Missing Title-Tool Caps, Cleaned Logging**
+    - Deleted `layers/scoring/judge.py` and removed `llm_judge:` from `config/scoring.yaml`, `JudgeConfig` from `layers/scoring/config.py`, and `--with-llm` / `--prescore-only` / `--llm-model` from `cli/commands/score.py` and `layers/scoring/service.py`.
+    - Removed `math.sqrt()` TF-IDF inflation (switched to linear `p98` scaling, floor `0.25`), added Bayesian smoothing + depth factor in `_skill_coverage`, tightened fuzzy title weight (`0.92` → `0.70`), and added `_SPECIALIZED_TITLE_TOOLS` missing title-tool penalty (`-35` title, `missing_title_tool` cap `58`) so specialist roles like *Salesforce Business Analyst* don't outrank CV-aligned matches.
+    - Added fast pre-filter pass in `extract_skills()` (`layers/scoring/skills.py`).
+    - Replaced repetitive progress logs with clean 500-offer checkpoints, `min/median/max` score range summary, and Top 10 preview with matched skills.
+    - Verified real DB distribution (`min=17, median=49.0, p90=58, p95=60, p98=62, p99=64, max=75`) and calibrated tiers in `config/scoring.yaml` (`A: 65, B: 60, C: 55, shortlist_min_score: 62`).
+    - Updated `tests/test_layer2.py` (added `test_missing_title_tool_cap_ranks_agentic_above_salesforce`), `README.md`, and verified **`python -m pytest -q`: 208 passed**.
+
+23. **Standard Structured Logging & Extensible Layered Naming**
+    - Created `shared/logging.py` (`configure_logging`, `get_logger`, `log_event`) with dynamic stdout handler (`HH:MM:SS | LEVEL | layer | message`, pytest `capsys`-safe) and Windows-safe JSONL handler writing `data/logs/pipeline.jsonl` (ignored in `.gitignore`) for future UI/Dashboard streaming.
+    - Wired standard logging into `cli/app.py`, `cli/common.py`, `cli/commands/{clean,draft}.py`, `layers/cleaning/service.py`, `layers/scoring/{prescore,service}.py`, `layers/application/service.py`, and `layers/tracking/service.py`.
+    - Removed hardcoded `"5-layer"` phrasing across `README.md`, `cli/app.py`, `cli/commands/*.py`, and `PROJECT_STATE.md` (now described as an extensible modular layered architecture).
+    - Added `tests/test_logging.py` (**209 passed**).
 
 ## Key Decisions & Gotchas
 
@@ -121,35 +178,32 @@
 ## Common Commands
 
 ```powershell
-# Inspect DB totals, URL cache, and paused session progress
-python main.py --status
+# Layer 1 — Scraping & dedup
+python main.py scrape --source all --catch-only
+python main.py scrape --resume --catch-only
+python main.py scrape --list-companies
 
-# Start/run fast scraping (no CSV/XLSX, caches rejected/404 URLs)
-python main.py --catch-only
+# Layer 2a — Cleaning (hard filters, languages, work mode, quality gate)
+python main.py clean --dry-run
+python main.py clean
+python main.py clean --restore language_requirement
 
-# Resume a paused or interrupted session exactly where it stopped
-python main.py --resume --catch-only
+# Layer 2b — Profile & CV-based local scoring (zero LLM calls by default)
+python main.py profile init --cv "data\latex CVs\MAKKAWI_Mohamad_CV_en\main.tex"
+python main.py score
+python main.py score --verbose
+python main.py score --force
+python main.py score --show-top 20
+python main.py score --explain <job_id_or_title>
 
-# Start a fresh session (abandoning any previous paused session)
-python main.py --fresh --catch-only
+# Layer 3 — Application prep (motivation letters)
+python main.py draft
 
-# Pause immediately if internet drops instead of waiting 300s
-python main.py --catch-only --offline-wait 0
+# Layer 4 — Tracking & exports
+python main.py track status
+python main.py track export
 
-# Force re-checking cached FILTERED/404 URLs
-python main.py --catch-only --ignore-cache
-
-# Export jobs.db to Excel (.xlsx) only — standalone after scraping (default path or custom)
-python main.py --export-excel
-python main.py --export-excel my_jobs.xlsx
-
-# Or scrape and export Excel once at the end
-python main.py --catch-only --export-excel
-
-# Opt-in Excel/CSV export
-python main.py --skip-scrape --catch-only --export-tracker
-
-# Run tests
+# Tests
 python -m pytest -q
 ```
 

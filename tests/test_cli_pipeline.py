@@ -5,15 +5,15 @@ from __future__ import annotations
 from pathlib import Path
 
 from conftest import make_job as _make_job
-from core.dedup import compute_content_hash
-from core.models import JobOffer, JobStatus
-from core.storage import JobStorage
+from layers.scraping.utils.dedup import compute_content_hash
+from shared.models import JobOffer, JobStatus
+from shared.db import JobStorage
 
 
 def test_main_preserves_partial_offers_and_continues_to_next_source(tmp_path: Path, monkeypatch):
     import yaml
     import main as cli_main
-    from scrapers.base import HumanInterventionRequiredError
+    from layers.scraping.base import HumanInterventionRequiredError
 
     cfg_path = tmp_path / "config.yaml"
     db_path = tmp_path / "jobs.db"

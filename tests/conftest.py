@@ -2,8 +2,16 @@
 
 from __future__ import annotations
 
-from core.dedup import compute_content_hash
-from core.models import JobOffer
+import pytest
+
+from layers.scraping.utils.dedup import compute_content_hash
+from shared.models import JobOffer
+
+
+@pytest.fixture(autouse=True)
+def _isolate_test_logs(monkeypatch):
+    """Prevent pytest runs from writing test events into the real data/logs/pipeline.jsonl."""
+    monkeypatch.setenv("JOBOS_LOG_FILE", "")
 
 
 def make_job(

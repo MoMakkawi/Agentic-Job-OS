@@ -1,7 +1,13 @@
 # Secrets & environment
 .env
 
-# Local databases & generated trackers
+# Local databases, runtime data & generated trackers
+data/jobs.db*
+data/exports/
+data/letters/
+data/logs/
+data/cv/
+data/latex CVs/
 *.db
 *.db-wal
 *.db-shm

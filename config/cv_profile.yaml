@@ -1,0 +1,144 @@
+# Candidate profile — grounded in data/latex CVs/MAKKAWI_Mohamad_CV_{en,fr}/main.tex
+# Review and edit freely; Layer 2 scoring treats this file as the ground truth.
+
+name: "Mohamad Faraj Makkawi"
+headline: "Hybrid Tech & Business — Product Excellence, Project Management & AI Transformation"
+summary: >-
+  Hybrid tech-and-business profile with experience in digital purchasing and operational excellence
+  at Forvia Faurecia and an MSc in IT from IMT Atlantique (expected 02/2027). Open to CDI/CDD roles
+  in industrial, supply chain, and digital projects focused on product management, project management,
+  AI transformation, standardization, and value creation.
+total_years_experience: 2.0
+
+target_roles:
+  - "Product Manager"
+  - "Product Owner"
+  - "Junior Product Manager"
+  - "Product Builder"
+  - "Product Excellence"
+  - "Project Manager"
+  - "Chef de projet"
+  - "Chef de projet digital"
+  - "Digital Transformation"
+  - "Transformation digitale"
+  - "Transformation numérique"
+  - "AI Transformation"
+  - "Business Analyst"
+  - "Analyste fonctionnel"
+  - "AMOA"
+  - "PMO"
+  - "Operations Analyst"
+  - "BizOps"
+  - "Solutions Consultant"
+  - "Implementation Consultant"
+  - "Change Management"
+
+# Confirmed spoken languages (CEFR: A1, A2, B1, B2, C1, C2, or Native).
+languages:
+  fr: "B1"       # French — intermediate / medium
+  en: "C1"       # English — advanced
+  ar: "Native"   # Arabic — native / fluent
+
+# Confirmed work-mode & mobility preferences.
+work_modes_accepted:
+  - "onsite"
+  - "hybrid"
+open_to_relocation: true
+needs_visa_sponsorship: false
+min_salary_eur: null
+
+preferred_industries:
+  - "Automotive"
+  - "Industrial"
+  - "Supply Chain"
+  - "FinTech"
+  - "B2B SaaS"
+  - "Consulting"
+avoid_domains: []
+
+skills:
+  - "Product Management"
+  - "Product Strategy"
+  - "Product Consulting"
+  - "Project Management"
+  - "Requirements Engineering"
+  - "Functional Specifications"
+  - "Data Model Standardization"
+  - "Data Management"
+  - "Agile"
+  - "Scrum"
+  - "Stakeholder Management"
+  - "Digital Transformation"
+  - "AI Transformation"
+  - "Generative AI"
+  - "LLMs"
+  - "RAG"
+  - "Prompt Engineering"
+  - "Agentic AI"
+  - "API Design & Documentation"
+  - "UX Optimization"
+  - "UI/UX"
+  - "SDLC"
+  - "UML"
+  - "Software Architecture"
+  - "Cybersecurity"
+  - "Python"
+  - "C#"
+  - "SQL"
+  - "IoT"
+  - "Spend & BOM Visibility"
+  - "Digital Purchasing Excellence"
+  - "Operational Excellence"
+  - "Business Analysis"
+  - "Technology Watch"
+
+tools:
+  - "Microsoft Azure"
+  - "SAP"
+  - "Palantir"
+  - "Power BI"
+  - "Microsoft 365 Copilot"
+  - "MS Project"
+  - "Jira"
+  - "Azure DevOps"
+  - "Docker"
+  - "DockerHub"
+  - "GitHub"
+  - "Hugging Face"
+  - "Claude Code"
+  - "PowerPoint"
+  - "Excel"
+  - "Adobe XD"
+  - "Miro"
+  - "Slack"
+  - "Notion"
+  - "Microsoft Teams"
+
+domains:
+  - "Automotive / Tier-1 Supplier"
+  - "Industrial Manufacturing"
+  - "Digital Purchasing & Supply Chain"
+  - "Operational Excellence"
+  - "AI Transformation"
+  - "FinTech"
+  - "IoT & Smart Cities"
+
+education:
+  - "MSc in IT — Architecture and Engineering for the Internet of Things, IMT Atlantique, Rennes (02/2025 – 02/2027)"
+  - "Computer Engineering Degree — AI & Software Engineering (Valedictorian, Top 9), University of Kalamoon, Damascus (08/2018 – 08/2023)"
+  - "Professional Certificate — Leadership (Excellence Scholarship), Cornell University / eCornell (02/2023 – 07/2023)"
+
+experiences:
+  - "Product Excellence Leader (Internship) — Forvia Faurecia, France (09/2026 – Present): Standardize Steel DB across Business Groups, steer end-to-end development alignment, represent BG Clean Mobility on TVO product, and scale TVO's existing AI agents with new data."
+  - "Product Builder — Moola Pay, Saudi Arabia / Remote (07/2024 – 02/2025): Scrum collaboration, FinTech tech watch, API design & documentation, and end-to-end feature delivery including testing and UX optimization."
+  - "Product Engineer — Freelance, International / Remote (08/2023 – 07/2024): Full SDLC delivery of scalable solutions and feature definition/prioritization with distributed agile teams."
+
+achievements:
+  - "Steel DB (Forvia Faurecia): Led product strategy, requirements engineering, and data model standardization across 5 Business Groups; led Azure-to-Palantir migration unifying BOM, supplier, and spend visibility across €1.25B in spend and 17.9k parts."
+  - "TVO Web (Forvia Faurecia): Product consulting and strategic alignment for BG Clean Mobility on the TVO Web AI platform, accelerating adoption among +2k users and automating productivity tracking across +75 plants."
+  - "Agentic Tracking System (IMT Atlantique): Architected and launched a 5-agent AI attendance and workflow analytics platform across 4 cohorts (+50 users) in a 6-month live trial."
+
+certifications:
+  - "AI Project Management (Microsoft & Coursera) — In progress"
+  - "Business Analyst (SAP & Coursera) — 2026"
+  - "Using ChatGPT and Generative AI in FinTech (LinkedIn Learning) — 2024"

@@ -1,0 +1,63 @@
+# Layer 2 configuration — Cleaning (hard-filter gate) and local CV-based scoring.
+# Tune weights, caps, and thresholds here without editing code.
+
+version: "2.0"
+
+gate:
+  # Reject offers whose description is too short to evaluate reliably.
+  min_description_chars: 300
+
+  # How to compare an experience range like "3-5 years" against filters.yaml max_years_required:
+  #   "min" -> keep if lower bound <= max_years_required (3 <= 3 -> keep)
+  #   "mid" -> keep if midpoint <= max_years_required (4.0 > 3 -> reject)
+  #   "max" -> keep if upper bound <= max_years_required (5 > 3 -> reject)
+  experience_range_policy: "min"
+
+  # Language policy (compared against config/cv_profile.yaml -> languages)
+  #   "reject" -> filter out offers requiring a language you don't list (e.g. German, Spanish, Dutch)
+  #   "flag"   -> keep offer, penalize and cap score instead
+  unknown_required_language_policy: "reject"
+  # Reject when a required level on a known language exceeds your level by >= this gap
+  # (scale: A1=1, A2=2, B1=3, B2=4, C1=5, C2=6, Native=7).
+  # Example: French B1 (3) vs C2/Native (6-7) -> gap 3-4 (rejected). B1 vs B2/C1 -> gap 1-2 (kept & penalized).
+  known_language_hard_reject_gap: 3
+
+  # Honors config/cv_profile.yaml -> work_modes_accepted (rejects 100% remote when remote isn't accepted).
+  reject_full_remote: true
+
+  # Sources known to list French jobs (plus any "company:*" source).
+  # Avoids false "outside France" rejections for smaller French towns/departments (e.g. Viroflay, Hauts-de-Seine)
+  # while still rejecting offers that carry an explicit foreign marker (e.g. Berlin, London, Belgium).
+  france_only_sources:
+    - "hellowork"
+    - "jobteaser"
+    - "welcometothejungle"
+    - "startupmap"
+    - "stationf"
+
+scoring:
+  # Fast local multi-signal scorer (runs on every CLEANED offer offline in seconds, zero LLM calls).
+  # Weights control each signal's share of the 0-100 score.
+  weights:
+    semantic: 0.35
+    skills: 0.35
+    title: 0.15
+    experience: 0.08
+    language: 0.04
+    logistics: 0.03
+
+  # Hard caps applied deterministically when a blocker or major gap is detected.
+  knockout_caps:
+    unknown_language: 35
+    language_gap_2: 55
+    missing_title_tool: 58
+    overqualified_experience: 50
+
+  # Tier thresholds calibrated on real DB distribution (D is anything below C).
+  tiers:
+    A: 65
+    B: 60
+    C: 55
+
+  # Offers scoring >= shortlist_min_score are promoted to SHORTLISTED (eligible for motivation letters).
+  shortlist_min_score: 62

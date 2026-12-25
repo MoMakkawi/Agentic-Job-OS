@@ -11,10 +11,10 @@ import pytest
 import yaml
 
 from conftest import make_job as _make_job
-from core.checkpoint import NetworkGuard, RunCheckpoint, is_network_exception
-from core.models import ATSBoardConfig, ScraperSettings, SearchConfig
-from core.storage import JobStorage
-from scrapers.base import NetworkOfflineError, ScraplingHttpClient
+from layers.scraping.utils.checkpoint import NetworkGuard, RunCheckpoint, is_network_exception
+from shared.models import ATSBoardConfig, ScraperSettings, SearchConfig
+from shared.db import JobStorage
+from layers.scraping.base import NetworkOfflineError, ScraplingHttpClient
 
 
 def test_url_cache_ttl_and_outcome_filtering(tmp_path: Path):
@@ -199,8 +199,8 @@ def test_scrapling_client_raises_network_offline_error_when_timeout():
 
 
 def test_jobteaser_resume_skips_stage_a_and_uses_url_cache(tmp_path: Path, monkeypatch):
-    import scrapers.jobteaser as jt_mod
-    from scrapers.jobteaser import JobTeaserScraper
+    import layers.scraping.boards.jobteaser as jt_mod
+    from layers.scraping.boards.jobteaser import JobTeaserScraper
 
     storage = JobStorage(tmp_path / "jobs.db")
     storage.create_scrape_session("sess-jt", ["jobteaser"])
@@ -326,8 +326,8 @@ def test_jobteaser_resume_skips_stage_a_and_uses_url_cache(tmp_path: Path, monke
 
 
 def test_hellowork_keyword_level_resume(tmp_path: Path, monkeypatch):
-    import scrapers.hellowork as hw_mod
-    from scrapers.hellowork import HelloWorkScraper
+    import layers.scraping.boards.hellowork as hw_mod
+    from layers.scraping.boards.hellowork import HelloWorkScraper
 
     storage = JobStorage(tmp_path / "jobs.db")
     storage.create_scrape_session("sess-hw", ["hellowork"])
@@ -395,9 +395,9 @@ def test_hellowork_keyword_level_resume(tmp_path: Path, monkeypatch):
 
 
 def test_ats_and_companies_unit_level_resume(tmp_path: Path, monkeypatch):
-    from scrapers.ats_boards import ATSBoardsScraper
-    from scrapers.companies import BaseCompanyScraper, CompanyMeta, CompanyRunResult, CompanySitesScraper
-    import scrapers.companies.runner as runner_mod
+    from layers.scraping.boards.ats_boards import ATSBoardsScraper
+    from layers.scraping.companies import BaseCompanyScraper, CompanyMeta, CompanyRunResult, CompanySitesScraper
+    import layers.scraping.companies.runner as runner_mod
 
     storage = JobStorage(tmp_path / "jobs.db")
     storage.create_scrape_session("sess-units", ["ats_boards", "companies"])

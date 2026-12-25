@@ -7,7 +7,7 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 from conftest import make_job as _make_job
-from core.dedup import (
+from layers.scraping.utils.dedup import (
     DedupIndex,
     canonicalize_url,
     check_duplicate,
@@ -16,10 +16,10 @@ from core.dedup import (
     detect_language,
     extract_city,
 )
-from core.geo import is_entry_level_title, is_in_france
-from core.matcher import sanitize_filename
-from core.models import JobOffer, JobStatus, RunStats
-from core.storage import JobStorage
+from layers.scraping.utils.geo import is_entry_level_title, is_in_france
+from layers.application.letters import sanitize_filename
+from shared.models import JobOffer, JobStatus, RunStats
+from shared.db import JobStorage
 
 
 def test_canonicalize_url_strips_tracking_and_fragments():
@@ -196,7 +196,7 @@ def test_cross_source_layer2_deduplication():
 
 def test_sqlite_migration_and_enrichment_exports_all_fields(tmp_path: Path):
     import sqlite3
-    from core.extractor import extract_offer_metadata
+    from layers.scraping.utils.extractor import extract_offer_metadata
 
     db_path = tmp_path / "legacy.db"
     # Simulate an older DB created before the 4 new columns existed.
@@ -276,7 +276,7 @@ def test_sqlite_migration_and_enrichment_exports_all_fields(tmp_path: Path):
 
 
 def test_dedup_index_url_composite_fuzzy_and_remove_url():
-    from core.dedup import DedupIndex
+    from layers.scraping.utils.dedup import DedupIndex
 
     base_desc = (
         "We are seeking a Junior Product Manager in Paris to lead discovery, write user stories, "
@@ -358,7 +358,7 @@ def test_storage_touch_seen(tmp_path: Path):
 
 
 def test_storage_export_tracker_atomic_lock_fallback(tmp_path: Path, monkeypatch):
-    import core.storage as storage_mod
+    import shared.db as storage_mod
 
     storage = JobStorage(tmp_path / "jobs.db")
     storage.insert_job(_make_job())

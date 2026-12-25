@@ -9,9 +9,9 @@ from typing import Any, ClassVar, Iterator, Optional
 import pytest
 import yaml
 
-from core.models import CompanyOverrideConfig, JobOffer, SearchConfig, load_config
-from scrapers.base import HumanInterventionRequiredError, ScraplingHttpClient
-from scrapers.companies import (
+from shared.models import CompanyOverrideConfig, JobOffer, SearchConfig, load_config
+from layers.scraping.base import HumanInterventionRequiredError, ScraplingHttpClient
+from layers.scraping.companies import (
     BaseCompanyScraper,
     CompanyMeta,
     CompanyRegistry,
@@ -24,26 +24,26 @@ from scrapers.companies import (
     get_company_class,
     list_company_classes,
 )
-from scrapers.companies import base as comp_base
-from scrapers.companies.adapters.eightfold import (
+from layers.scraping.companies import base as comp_base
+from layers.scraping.companies.adapters.eightfold import (
     build_eightfold_detail_url,
     build_eightfold_list_url,
     parse_eightfold_detail,
     parse_eightfold_listing,
 )
-from scrapers.companies.adapters.lever import (
+from layers.scraping.companies.adapters.lever import (
     build_lever_list_url,
     normalize_lever_contract,
     parse_lever_listing,
 )
-from scrapers.companies.adapters.oracle_cloud import (
+from layers.scraping.companies.adapters.oracle_cloud import (
     build_oracle_detail_url,
     build_oracle_list_url,
     build_oracle_public_url,
     parse_oracle_detail,
     parse_oracle_listing,
 )
-from scrapers.companies.adapters.phenom import (
+from layers.scraping.companies.adapters.phenom import (
     build_phenom_detail_payload,
     build_phenom_search_payload,
     build_phenom_widgets_url,
@@ -51,14 +51,14 @@ from scrapers.companies.adapters.phenom import (
     parse_phenom_detail,
     parse_phenom_listing,
 )
-from scrapers.companies.adapters.smartrecruiters import (
+from layers.scraping.companies.adapters.smartrecruiters import (
     build_smartrecruiters_detail_url,
     build_smartrecruiters_list_url,
     normalize_smartrecruiters_contract,
     parse_smartrecruiters_detail,
     parse_smartrecruiters_listing,
 )
-from scrapers.companies.adapters.successfactors import (
+from layers.scraping.companies.adapters.successfactors import (
     build_successfactors_search_url,
     clean_successfactors_location,
     parse_successfactors_date,
@@ -66,12 +66,12 @@ from scrapers.companies.adapters.successfactors import (
     parse_successfactors_listings,
     parse_successfactors_total,
 )
-from scrapers.companies.adapters.teamtailor import (
+from layers.scraping.companies.adapters.teamtailor import (
     build_teamtailor_list_url,
     parse_teamtailor_detail,
     parse_teamtailor_listings,
 )
-from scrapers.companies.adapters.workday import (
+from layers.scraping.companies.adapters.workday import (
     build_workday_detail_url,
     build_workday_list_url,
     build_workday_public_url,
@@ -81,43 +81,43 @@ from scrapers.companies.adapters.workday import (
     parse_workday_posted_on,
     resolve_workday_location_facet,
 )
-from scrapers.companies.sites.adient import AdientScraper, clean_adient_location
-from scrapers.companies.sites.antolin import AntolinScraper
-from scrapers.companies.sites.aptiv import AptivScraper, clean_aptiv_location
-from scrapers.companies.sites.aumovio import AumovioScraper
-from scrapers.companies.sites.astemo import AstemoScraper, parse_astemo_detail, parse_astemo_listings
-from scrapers.companies.sites.autoliv import AutolivScraper
-from scrapers.companies.sites.borgwarner import BorgWarnerScraper
-from scrapers.companies.sites.bosch import BoschScraper
-from scrapers.companies.sites.constellium import ConstelliumScraper
-from scrapers.companies.sites.delfingen import DelfingenScraper
-from scrapers.companies.sites.denso import DensoScraper
-from scrapers.companies.sites.forvia import ForviaScraper, clean_forvia_location
-from scrapers.companies.sites.garrett import GarrettScraper
-from scrapers.companies.sites.knorr_bremse import KnorrBremseScraper
-from scrapers.companies.sites.lear import LearScraper
-from scrapers.companies.sites.magna import MagnaScraper
-from scrapers.companies.sites.mahle import MahleScraper
-from scrapers.companies.sites.marelli import MarelliScraper
-from scrapers.companies.sites.michelin import MichelinScraper
-from scrapers.companies.sites.motherson import MothersonScraper, parse_motherson_detail, parse_motherson_listings
-from scrapers.companies.sites.novares import NovaresScraper
-from scrapers.companies.sites.nxp import NxpScraper
-from scrapers.companies.sites.opmobility import OpmobilityScraper
-from scrapers.companies.sites.orange import OrangeScraper, clean_orange_location
-from scrapers.companies.sites.phinia import PhiniaScraper, clean_phinia_location
-from scrapers.companies.sites.purflux import PurfluxScraper, clean_purflux_location, parse_purflux_listings
-from scrapers.companies.sites.renault import RenaultScraper
-from scrapers.companies.sites.saint_gobain import SaintGobainScraper
-from scrapers.companies.sites.schaeffler import SchaefflerScraper
-from scrapers.companies.sites.skf import SkfScraper
-from scrapers.companies.sites.sogefi import SogefiScraper
-from scrapers.companies.sites.te_connectivity import TeConnectivityScraper, parse_te_sitemap_listings
-from scrapers.companies.sites.tenneco import TennecoScraper
-from scrapers.companies.sites.treves import TrevesScraper, parse_treves_listings
-from scrapers.companies.sites.valeo import ValeoScraper, clean_valeo_location
-from scrapers.companies.sites.verkor import VerkorScraper
-from scrapers.companies.sites.zf import ZfScraper
+from layers.scraping.companies.sites.adient import AdientScraper, clean_adient_location
+from layers.scraping.companies.sites.antolin import AntolinScraper
+from layers.scraping.companies.sites.aptiv import AptivScraper, clean_aptiv_location
+from layers.scraping.companies.sites.aumovio import AumovioScraper
+from layers.scraping.companies.sites.astemo import AstemoScraper, parse_astemo_detail, parse_astemo_listings
+from layers.scraping.companies.sites.autoliv import AutolivScraper
+from layers.scraping.companies.sites.borgwarner import BorgWarnerScraper
+from layers.scraping.companies.sites.bosch import BoschScraper
+from layers.scraping.companies.sites.constellium import ConstelliumScraper
+from layers.scraping.companies.sites.delfingen import DelfingenScraper
+from layers.scraping.companies.sites.denso import DensoScraper
+from layers.scraping.companies.sites.forvia import ForviaScraper, clean_forvia_location
+from layers.scraping.companies.sites.garrett import GarrettScraper
+from layers.scraping.companies.sites.knorr_bremse import KnorrBremseScraper
+from layers.scraping.companies.sites.lear import LearScraper
+from layers.scraping.companies.sites.magna import MagnaScraper
+from layers.scraping.companies.sites.mahle import MahleScraper
+from layers.scraping.companies.sites.marelli import MarelliScraper
+from layers.scraping.companies.sites.michelin import MichelinScraper
+from layers.scraping.companies.sites.motherson import MothersonScraper, parse_motherson_detail, parse_motherson_listings
+from layers.scraping.companies.sites.novares import NovaresScraper
+from layers.scraping.companies.sites.nxp import NxpScraper
+from layers.scraping.companies.sites.opmobility import OpmobilityScraper
+from layers.scraping.companies.sites.orange import OrangeScraper, clean_orange_location
+from layers.scraping.companies.sites.phinia import PhiniaScraper, clean_phinia_location
+from layers.scraping.companies.sites.purflux import PurfluxScraper, clean_purflux_location, parse_purflux_listings
+from layers.scraping.companies.sites.renault import RenaultScraper
+from layers.scraping.companies.sites.saint_gobain import SaintGobainScraper
+from layers.scraping.companies.sites.schaeffler import SchaefflerScraper
+from layers.scraping.companies.sites.skf import SkfScraper
+from layers.scraping.companies.sites.sogefi import SogefiScraper
+from layers.scraping.companies.sites.te_connectivity import TeConnectivityScraper, parse_te_sitemap_listings
+from layers.scraping.companies.sites.tenneco import TennecoScraper
+from layers.scraping.companies.sites.treves import TrevesScraper, parse_treves_listings
+from layers.scraping.companies.sites.valeo import ValeoScraper, clean_valeo_location
+from layers.scraping.companies.sites.verkor import VerkorScraper
+from layers.scraping.companies.sites.zf import ZfScraper
 
 
 class _FakeResponse:
@@ -639,7 +639,7 @@ def test_runner_fault_isolation_and_health_table(monkeypatch):
         def scrape_company(self, config, **kwargs):
             return [], CompanyRunResult(slug="empty", company="Empty Co", adapter="custom", scanned=0)
 
-    import scrapers.companies.runner as runner_mod
+    import layers.scraping.companies.runner as runner_mod
 
     monkeypatch.setattr(
         runner_mod,
