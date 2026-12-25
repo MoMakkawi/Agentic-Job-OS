@@ -35,6 +35,11 @@ from layers.scraping.utils.dedup import (
     deduplicate_batch,
     detect_language,
 )
+from shared.control import (
+    get_active_controller,
+    is_windows_tty as _shared_is_windows_tty,
+    poll_stop_keypress as _shared_poll_stop_keypress,
+)
 from shared.db import JobStorage
 from shared.models import JobOffer, JobStatus, RunStats, SearchConfig
 
@@ -134,22 +139,11 @@ def print_dry_run_preview(deduped: list) -> None:
 
 
 def _is_windows_tty() -> bool:
-    return os.name == "nt" and sys.stdin is not None and sys.stdin.isatty()
+    return _shared_is_windows_tty()
 
 
-def _poll_stop_keypress() -> bool:
-    if not _is_windows_tty():
-        return False
-    try:
-        import msvcrt
-
-        while msvcrt.kbhit():
-            ch = msvcrt.getwch()
-            if ch in ("q", "Q"):
-                return True
-    except Exception:
-        return False
-    return False
+def _poll_stop_keypress() -> Optional[str]:
+    return _shared_poll_stop_keypress()
 
 
 def _record_dedup_stat(stats: RunStats, layer: Optional[str]) -> None:
@@ -395,7 +389,8 @@ def run_scrape_pipeline(
     stopped_reasons: list[str] = []
     streamed_urls: set[str] = set()
     persist_lock = threading.Lock()
-    stop_event = threading.Event()
+    ctrl = get_active_controller()
+    stop_event = ctrl.stop_event if ctrl is not None else threading.Event()
     stop_msg_lock = threading.Lock()
     eff_offline_wait = (
         max(0.0, float(offline_wait))
@@ -424,6 +419,9 @@ def run_scrape_pipeline(
     }
 
     def _request_stop(trigger: str) -> None:
+        if ctrl is not None:
+            ctrl.request_stop(trigger)
+            return
         with stop_msg_lock:
             if stop_event.is_set():
                 return
@@ -556,7 +554,8 @@ def run_scrape_pipeline(
         if not skip_scrape:
             prev_handlers: dict[int, object] = {}
             on_main_thread = threading.current_thread() is threading.main_thread()
-            if on_main_thread:
+            use_local_signals = on_main_thread and ctrl is None
+            if use_local_signals:
                 def _handle_stop_signal(signum: int, frame: object) -> None:
                     if not stop_event.is_set():
                         _request_stop("Ctrl+C")
@@ -574,10 +573,11 @@ def run_scrape_pipeline(
                     except (ValueError, OSError):
                         pass
 
-            if _is_windows_tty():
-                print("[info] Press 'q' or Ctrl+C anytime to stop scraping gracefully and save progress.")
-            else:
-                print("[info] Press Ctrl+C anytime to stop scraping gracefully and save progress.")
+            if ctrl is None:
+                if _is_windows_tty():
+                    print("[info] Press Ctrl+S, 'q', or Ctrl+C anytime to stop scraping gracefully and save progress.")
+                else:
+                    print("[info] Press Ctrl+C anytime to stop scraping gracefully and save progress.")
 
             if not dry_run and storage is not None:
                 writer_thread = threading.Thread(target=_db_writer_loop, name="db-writer", daemon=True)
@@ -607,9 +607,19 @@ def run_scrape_pipeline(
                     pending = set(futures.values())
                     while pending:
                         _, pending = wait(pending, timeout=0.2)
-                        if pending and not stop_event.is_set() and _poll_stop_keypress():
-                            _request_stop("key 'q'")
-                    ex.shutdown(wait=True)
+                        if ctrl is not None and ctrl.force_event.is_set():
+                            forced_quit = True
+                            for fut in futures.values():
+                                fut.cancel()
+                            ex.shutdown(wait=False, cancel_futures=True)
+                            stopped_reasons.append("Force-stopped by user (partial progress saved)")
+                            break
+                        if pending and not stop_event.is_set() and ctrl is None:
+                            trigger = _poll_stop_keypress()
+                            if trigger:
+                                _request_stop(trigger)
+                    if not forced_quit:
+                        ex.shutdown(wait=True)
                 except KeyboardInterrupt:
                     forced_quit = True
                     stop_event.set()
@@ -622,7 +632,7 @@ def run_scrape_pipeline(
                     if writer_thread is not None:
                         offer_queue.put(None)
                         writer_thread.join()
-                    if on_main_thread:
+                    if use_local_signals:
                         for sig, prev in prev_handlers.items():
                             try:
                                 signal.signal(sig, prev)  # type: ignore[arg-type]
@@ -648,7 +658,7 @@ def run_scrape_pipeline(
             if writer_thread is not None and not active_sources:
                 offer_queue.put(None)
                 writer_thread.join()
-                if on_main_thread:
+                if use_local_signals:
                     for sig, prev in prev_handlers.items():
                         try:
                             signal.signal(sig, prev)  # type: ignore[arg-type]

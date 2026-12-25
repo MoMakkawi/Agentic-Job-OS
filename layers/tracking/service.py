@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+from shared.control import check_stop
 from shared.db import JobStorage
 from shared.logging import get_logger, log_event
 from shared.models import SearchConfig
@@ -16,6 +17,7 @@ def print_status(storage: JobStorage) -> None:
     counts = storage.get_status_counts()
     l2 = storage.get_layer2_stats()
     cache_counts = storage.get_url_cache_counts()
+    artifact_counts = storage.get_agent_artifact_counts()
     print("\n=== PIPELINE STATUS ===")
     if counts:
         ordered = (
@@ -44,6 +46,9 @@ def print_status(storage: JobStorage) -> None:
     if l2.get("filter_categories"):
         f_parts = [f"{k}={v}" for k, v in l2["filter_categories"].items()]
         print(f"Filtered by:   {' | '.join(f_parts)}")
+    if artifact_counts:
+        a_parts = [f"{k}={artifact_counts[k]}" for k in sorted(artifact_counts)]
+        print(f"Artifacts:     {' | '.join(a_parts)}")
 
     if cache_counts:
         c_parts = [f"{k}={cache_counts[k]}" for k in sorted(cache_counts)]
@@ -83,6 +88,7 @@ def print_status(storage: JobStorage) -> None:
 
 
 def run_standalone_excel_export(db_path: Path, excel_path: Path) -> int:
+    check_stop("track.export")
     if not db_path.exists():
         logger.warning("No database found yet at %s", db_path)
         return 1
@@ -105,6 +111,7 @@ class TrackingService:
             "status_counts": self.storage.get_status_counts(),
             "layer2": self.storage.get_layer2_stats(),
             "url_cache": self.storage.get_url_cache_counts(),
+            "agent_artifacts": self.storage.get_agent_artifact_counts(),
             "last_session": self.storage.get_latest_session(),
         }
 

@@ -6,19 +6,20 @@
 
 - **Branch:** `main`
 - **Last updated:** 2026-12-25
-- **Test baseline:** All 209 unit/integration tests passing (`python -m pytest -q`)
-- **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1`, `scikit-learn 1.6.1`, `ollama 0.6.0`, SQLite WAL (`data/jobs.db`)
+- **Test baseline:** All 227 unit/integration tests passing (`python -m pytest -q`)
+- **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1`, `scikit-learn 1.6.1`, `ollama 0.6.0`, `python-docx 1.2.0`, SQLite WAL (`data/jobs.db`)
 
 ## Architecture Snapshot (Extensible Modular Layered Layout)
 
-- **Root:** thin `main.py` (~33 lines), `config/` (`app.yaml`, `filters.yaml`, `companies.yaml`, `scoring.yaml`, `cv_profile.yaml`), `data/` (`jobs.db`, `cv/`, `exports/`, `letters/` — gitignored).
-- **Shared Foundation (`shared/`):** `models.py` (data models + `load_config`), `db.py` (`JobStorage`), `logging.py` (standard `jobos.<layer>` console + JSONL logging to `data/logs/pipeline.jsonl`), `llm.py` (cached SDK clients + retries + provider resolution), `text.py` (`fold_accents`, `norm`, `segments`, `is_optional`, `sha1_of`). Strict rule: `shared/` never imports from `layers/`.
+- **Root:** thin `main.py` (~33 lines), `config/` (`app.yaml`, `filters.yaml`, `companies.yaml`, `scoring.yaml`, `cv_profile.yaml`, `agentic.yaml`), `data/` (`jobs.db`, `cv/`, `exports/`, `letters/` — gitignored).
+- **Shared Foundation (`shared/`):** `models.py` (data models + `load_config`), `db.py` (`JobStorage`), `logging.py` (standard `jobos.<layer>` console + JSONL logging to `data/logs/pipeline.jsonl`), `control.py` (universal `RunController`, `RunCancelledError`, Windows hotkeys `Ctrl+S`/`q`, OS signal handling `SIGINT`/`SIGTERM`/`SIGBREAK`, cancel hooks, external `python main.py stop` IPC via `data/runtime/`), `llm.py` (cached SDK clients + retries + provider resolution), `text.py` (`fold_accents`, `norm`, `segments`, `is_optional`, `sha1_of`). Strict rule: `shared/` never imports from `layers/`.
 - **Layer 1 — Scraping (`layers/scraping/`):** `service.py` (`SCRAPERS`, `run_scrape_pipeline`, `persist_or_enrich_offer`, `print_companies_table`), `base.py`, `boards/` (`hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`, `ats_boards`), `companies/` (37 auto-discovered direct company sites + adapters; registry scans `layers.scraping.companies.sites`), `utils/` (`concurrency`, `checkpoint`, `dedup`, `geo`, `extractor`).
 - **Layer 2a — Cleaning (`layers/cleaning/`):** `service.py` (`CleaningService`, `run_clean`), `filters.py`, `gate.py`, `languages.py`, `workmode.py`.
-- **Layer 2b — Scoring (`layers/scoring/`):** `service.py` (`ScoringService`, `run_score`, `run_init_profile`, `run_legacy_scoring`, `print_top_jobs`, `format_explain_job`), `config.py`, `profile.py`, `skills.py`, `prescore.py`, `judge.py`, `aggregate.py`, `heuristic.py`.
-- **Layer 3 — Application Prep (`layers/application/`):** `service.py` (`ApplicationService`), `letters.py` (grounded motivation letters).
+- **Layer 2b — Scoring (`layers/scoring/`):** `service.py` (`ScoringService`, `run_score`, `run_init_profile`, `run_legacy_scoring`, `print_top_jobs`, `format_explain_job`), `config.py`, `profile.py`, `skills.py`, `prescore.py`, `aggregate.py`, `heuristic.py`.
+- **Layer 3 — Application Prep (`layers/application/`):** `service.py` (`ApplicationService`), `letters.py` (legacy Markdown motivation letters).
+- **Agentic Layer (`layers/agentic/`):** `service.py` (`AgenticService`), `config.py` (`config/agentic.yaml`), `models.py`, `grounding.py` (contact extraction + deterministic numeric/language/placeholder/company checks), `providers/` (pluggable `ragarenn` default with dynamic `/models` discovery, model-cascade failover & non-blocking parallel pacing, `FailoverProvider` auto/notify-only fallback to local `ollama` with serialized VRAM lock, plus `openai`, `gemini`, `anthropic`), `renderers/` (atomic one-page A4 Word `.docx` renderer with 3 typography tiers + Windows-safe filenames), `agents/` (`MotivationLetterAgent` Plan → Draft → Verify/Critic/Revise → Render loop; `CVTailorAgent` stub for postponed LaTeX CV tailoring).
 - **Layer 4 — Tracking & Exports (`layers/tracking/`):** `service.py` (`TrackingService`, `print_status`, `run_standalone_excel_export`).
-- **CLI (`cli/`):** `app.py` (subcommand router + legacy flat-flag compatibility), `common.py`, `commands/` (`scrape.py`, `clean.py`, `score.py`, `draft.py`, `track.py`).
+- **CLI (`cli/`):** `app.py` (subcommand router + legacy flat-flag compatibility + global `RunController`), `common.py`, `commands/` (`scrape.py`, `clean.py`, `score.py`, `draft.py`, `track.py`, `agent.py`, `stop.py`).
 - **Sources (7):** `hellowork`, `jobteaser`, `welcometothejungle`, `startupmap`, `stationf`, `ats_boards`, `companies` (37 enabled under `layers/scraping/companies/sites/`).
 - **Concurrency & Rate Limiting (`core/concurrency.py`, `scrapers/base.py`):**
   - Auto AIMD concurrency measuring **pure HTTP RTT** (`last_http_latency_sec`, never `polite_delay`).
@@ -165,6 +166,38 @@
     - Removed hardcoded `"5-layer"` phrasing across `README.md`, `cli/app.py`, `cli/commands/*.py`, and `PROJECT_STATE.md` (now described as an extensible modular layered architecture).
     - Added `tests/test_logging.py` (**209 passed**).
 
+24. **Added Extensible Agentic Layer (`layers/agentic/`) with One-Page A4 Word (`.docx`) Motivation Letters**
+    - Added `python-docx>=1.1.0` to `requirements.txt` (installed `1.2.0`), created `config/agentic.yaml`, wired `agentic_path` in `config/app.yaml` and `shared/models.py`.
+    - Added idempotent `agent_artifacts` table + helpers (`save_agent_artifact`, `get_agent_artifacts`, `get_agent_artifact_counts`) to `shared/db.py`, and surfaced artifact counts in `layers/tracking/service.py` when present.
+    - Created `layers/agentic/`:
+      - `config.py` / `models.py` / `grounding.py` (dynamic contact extraction from overrides → `cv_profile.yaml` → LaTeX CV headers, EN/FR detection, numeric grounding with EN/FR decimal normalization, placeholder/markdown/company/page-fit checks).
+      - `providers/` (`BaseLLMProvider`, registry/factory, `OllamaProvider` with `think=False`, `<think>` stripping, fallback for non-thinking models, health check; plus `OpenAIProvider`, `GeminiProvider`, `AnthropicProvider`).
+      - `renderers/` (atomic A4 Word `.docx` renderer matching the LaTeX CV palette, 3 adaptive typography tiers, localized EN/FR date & subject, Windows-safe filenames).
+      - `agents/` (`BaseAgent`, `MotivationLetterAgent` Plan → Draft → Verify/Critic/Revise → Render loop, and `CVTailorAgent` stub for postponed LaTeX CV tailoring).
+      - `service.py` (`AgenticService` with dry-run, single-job lookup, tier/score/status filtering, sequential Ollama safety, artifact persistence, `DRAFTED` status promotion).
+    - Added CLI subcommand `python main.py agent {letter,status}` (`cli/commands/agent.py`, registered in `cli/app.py`), keeping legacy `layers/application/` and `draft` untouched.
+    - Verified live: `agent status --check-health` confirms Ollama + `qwen3.8:27b` ready; `agent letter --limit 3 --dry-run` selects top 3 `SHORTLISTED` offers with language-matched EN/FR CVs.
+    - Added `tests/test_agentic.py` (7 comprehensive tests; **216 total passing**).
+
+25. **Added RAGaRenn LLM Provider with Dynamic Model Discovery, Parallel Execution & Ollama Failover**
+    - Created `layers/agentic/providers/ragarenn.py` (`RAGaRennProvider`, OpenAI-compatible Open WebUI API at `https://sso-chat.ragarenn.univ-rennes.fr/api`): TTL-cached `GET /models` discovery, non-chat exclusion filter, ordered preference selection, mid-run `404`/`503`/`429` cascade to next live model, prompt-only JSON fallback on `response_format` `400`/`422`, fast fail on `401`/`403`/network errors, and non-blocking start-stagger pacing (`min_delay_sec=0.3`) so parallel workers run HTTP calls concurrently.
+    - Created `layers/agentic/providers/failover.py` (`FailoverProvider`) wrapping primary + fallback with one-time alert banner, `"auto"` (default, records `fallback_from` provenance in SQLite `agent_artifacts`) and `"notify_only"` (`--no-fallback`) modes, and combined dual health checks.
+    - Added thread-safe `_infer_lock` and `list_models()` to `OllamaProvider` so concurrent failover calls serialize cleanly without GPU VRAM thrashing.
+    - Updated `config/agentic.yaml` (`provider: "ragarenn"`, `fallback_provider: "ollama"`, `fallback_mode: "notify_only"`, `max_workers: 3`), `.env.example` (`RAGARENN_API_KEY`), `layers/agentic/config.py`, `layers/agentic/agents/motivation_letter.py` (actual provider/model/`fallback_from` provenance), `layers/agentic/service.py` (parallel `ThreadPoolExecutor` for remote providers, sequential for Ollama, `print_models()`), and `cli/commands/agent.py` (`--workers`, `--no-fallback`, `--auto-fallback`, `agent models`).
+    - Added 3 new tests in `tests/test_agentic.py` (**219 total passing**).
+
+26. **Fixed Clickable Word Hyperlinks, Table-Free Executive A4 Redesign & Salutation Language Guard**
+    - Fixed `layers/agentic/renderers/word_letter.py`: replaced plain blue contact text with real clickable OOXML `<w:hyperlink r:id="..." w:history="1">` external relationships (`mailto:`, `https://www.linkedin.com/in/...`, `https://github.com/...`).
+    - Replaced all 3 adjacent Word tables (which caused merged-table border bugs, misaligned subject box edges, and visible table handles) with a **100% table-free** LaTeX-grade **`Cambria`** A4 executive layout matching the candidate's CV palette (`#1A365D`, `#1F2937`, `#2B6CB0`, `#4A5568`, `22mm/24mm` margins, `10.5pt`, `1.18` spacing): clean 2-line letterhead with edge-to-edge `0.75pt` navy rule, native right-aligned tab stop for recipient/formal localized date (`le 25 décembre 2026` in FR), crisp subject line with `#CBD5E1` hairline divider, zero empty spacer paragraphs, and `_sanitize_salutation_and_signoff()` guard.
+    - Updated `layers/agentic/grounding.py` (clean `\href{...}{display}` casing + deterministic salutation/sign-off language leak check) and `layers/agentic/agents/motivation_letter.py` (strict EN/FR salutation/sign-off & concise subject instructions).
+    - Updated `tests/test_agentic.py` (`len(doc.tables) == 0`, hyperlink targets, zero empty spacers, mixed-language salutation/sign-off guard, FR formal date).
+
+27. **Added Universal Cooperative Stop/Cancellation Across All Pipeline Layers**
+    - Created `shared/control.py`: `RunController`, `RunCancelledError`, active-controller registry (`get_stop_event`, `is_stop_requested`, `check_stop`, `interruptible_sleep`, `register_cancel_hook`), Windows TTY hotkey polling (`Ctrl+S`, `'q'`/`'Q'`, ignoring extended arrow keys), OS signal handling (`SIGINT`, `SIGTERM`, `SIGBREAK`) with exact handler restoration, cross-platform PID checks/termination, and per-run IPC files in `data/runtime/` (gitignored).
+    - Created `cli/commands/stop.py` (`python main.py stop [--force] [--list] [--wait SEC] [--no-wait]`), registered `"stop"` in `cli/app.py` (plus legacy `--stop`), wrapped CLI command execution in `RunController.activate(...)`, and added non-daemon thread `os._exit(130)` fallback in `main.py`'s `__main__` block for stuck force-quit exits.
+    - Wired stop checks, interruptible sleeps, future cancellation, and client-close cancel hooks into Layer 1 scraping (`layers/scraping/{base,service,utils/concurrency}.py`), Agentic layer (`layers/agentic/{models,service,agents/motivation_letter,providers/*}.py`), Layer 2a cleaning (`layers/cleaning/service.py`), Layer 2b scoring (`layers/scoring/{prescore,service}.py`), Layer 3 drafting (`layers/application/service.py`), Layer 4 tracking (`layers/tracking/service.py`), and `shared/llm.py`. `FailoverProvider` never alerts or switches to Ollama on user cancellation.
+    - Added 8 tests in `tests/test_run_control.py` (**227 total passing**).
+
 ## Key Decisions & Gotchas
 
 - **CSV/XLSX exports:** User does not want `.csv`/`.xlsx` files generated during normal runs; `config.yaml` sets `export_tracker: false`. Code default in `StorageSettings` remains `True` so existing CLI tests stay compatible.
@@ -196,12 +229,25 @@ python main.py score --force
 python main.py score --show-top 20
 python main.py score --explain <job_id_or_title>
 
-# Layer 3 — Application prep (motivation letters)
+# Layer 3 — Application prep (legacy Markdown motivation letters)
 python main.py draft
+
+# Agentic Layer — One-page A4 Word (.docx) motivation letters (RAGaRenn default, parallel, Ollama failover)
+python main.py agent status --check-health
+python main.py agent models
+python main.py agent letter --limit 3 --workers 3 --dry-run
+python main.py agent letter --job <id_or_company_or_title>
+python main.py agent letter --tier A --limit 6 --workers 3
+python main.py agent letter --provider ollama --limit 3
 
 # Layer 4 — Tracking & exports
 python main.py track status
 python main.py track export
+
+# Stop any running command (from another terminal)
+python main.py stop --list
+python main.py stop
+python main.py stop --force
 
 # Tests
 python -m pytest -q

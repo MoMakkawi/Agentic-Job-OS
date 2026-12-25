@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import threading
 from typing import Optional
 
 import numpy as np
@@ -18,6 +19,7 @@ from layers.scoring.config import ScoringConfig
 from layers.scoring.profile import CandidateProfile, profile_evidence_text
 from layers.scoring.skills import extract_skills
 from layers.scraping.utils.geo import fold_accents
+from shared.control import RunCancelledError, is_stop_requested
 from shared.logging import get_logger, log_event
 from shared.models import JobOffer, SearchConfig
 from shared.text import norm
@@ -247,6 +249,7 @@ def prescore_batch(
     scoring_cfg: ScoringConfig,
     *,
     verbose: bool = False,
+    stop_event: Optional[threading.Event] = None,
 ) -> list[PreScoreResult]:
     """Fast local multi-signal CV scoring across a batch of offers."""
     if not jobs:
@@ -283,6 +286,8 @@ def prescore_batch(
             en_offers=len(en_idxs),
         )
         for lang_group, idxs in (("fr", fr_idxs), ("en", en_idxs)):
+            if is_stop_requested(stop_event):
+                raise RunCancelledError("Stopped by user")
             if not idxs:
                 continue
             group_jobs = [jobs[i] for i in idxs]
@@ -303,6 +308,8 @@ def prescore_batch(
 
     results: list[PreScoreResult] = []
     for job, sem in zip(jobs, sem_scores):
+        if is_stop_requested(stop_event):
+            raise RunCancelledError("Stopped by user")
         desc = job.description or ""
         title = job.title or ""
         wm = detect_work_mode(title=title, location=job.location or "", description=desc)

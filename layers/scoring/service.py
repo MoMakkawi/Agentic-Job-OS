@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 import statistics
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import CancelledError, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
@@ -16,6 +17,12 @@ from layers.scoring.prescore import score_batch
 from layers.scoring.profile import CandidateProfile, load_cv_text, load_profile, save_profile
 from layers.scoring.skills import extract_profile_from_cv_text
 from layers.scraping.utils.concurrency import compute_concurrency_plan
+from shared.control import (
+    RunCancelledError,
+    check_stop,
+    is_force_stop_requested,
+    is_stop_requested,
+)
 from shared.db import JobStorage
 from shared.llm import resolve_llm_provider
 from shared.logging import get_logger, log_event
@@ -31,6 +38,7 @@ class ScoreReport:
     skipped_cached: int = 0
     errors: int = 0
     tiers: dict[str, int] = field(default_factory=dict)
+    stopped: bool = False
 
     @property
     def prescored(self) -> int:
@@ -46,6 +54,7 @@ def run_init_profile(
     llm_model: Optional[str] = None,
 ) -> Path:
     """Parse CV(s) (.pdf, .tex, .md, .txt) into config/cv_profile.yaml, keeping user preferences."""
+    check_stop("profile.init")
     ppath = Path(profile_path)
     existing = load_profile(ppath, cv_path=None) if ppath.exists() else CandidateProfile()
     sources: list[Path] = []
@@ -58,10 +67,13 @@ def run_init_profile(
     cv_text = "\n\n".join(load_cv_text(s) for s in sources)
     cpath = ", ".join(str(s) for s in sources)
 
+    check_stop("profile.extract")
     model = llm_model if use_llm else None
     if use_llm and not model:
         model = config.llm.models.get("ollama", "qwen3.8:27b")
     updated = extract_profile_from_cv_text(cv_text, existing=existing, llm_model=model)
+
+    check_stop("profile.save")
 
     header = (
         "# Candidate profile — generated/updated by `python main.py profile init`.\n"
@@ -91,6 +103,7 @@ def run_score(
     *,
     rescore: bool = False,
     verbose: bool = False,
+    stop_event: Optional[threading.Event] = None,
 ) -> ScoreReport:
     """Run fast local multi-signal CV scoring across all CLEANED offers (zero LLM calls)."""
     report = ScoreReport()
@@ -177,77 +190,93 @@ def run_score(
 
     if to_score:
         t0 = time.time()
-        all_results = score_batch(pool, profile, config, scoring_cfg, verbose=verbose)
+        all_results = []
+        try:
+            all_results = score_batch(pool, profile, config, scoring_cfg, verbose=verbose, stop_event=stop_event)
+        except RunCancelledError:
+            report.stopped = True
+            logger.info("[stop] Scoring cancelled before saving results.")
         score_urls = {j.url for j in to_score}
-        to_save = [r for r in all_results if r.url in score_urls]
+        to_save = [] if report.stopped else [r for r in all_results if r.url in score_urls]
         total_save = len(to_save)
         log_every = 1 if (verbose or total_save <= 25) else 500
         save_start_t = time.time()
+        chunk_size = 500
+        idx = 0
 
-        with storage.session():
-            with storage.batch_transaction():
-                for idx, res in enumerate(to_save, start=1):
-                    job = job_by_url[res.url]
-                    rec = res.recommendation or "Stretch / Review"
-                    new_status = (
-                        JobStatus.SHORTLISTED.value
-                        if res.pre_score >= shortlist_min
-                        else (JobStatus.REJECTED.value if res.tier == "D" else JobStatus.SCORED.value)
-                    )
-                    if new_status == JobStatus.SHORTLISTED.value:
-                        report.shortlisted += 1
+        if to_save:
+            with storage.session():
+                for start in range(0, total_save, chunk_size):
+                    if is_stop_requested(stop_event):
+                        report.stopped = True
+                        logger.info("[stop] Stopped saving scores at %d/%d row(s).", start, total_save)
+                        break
+                    chunk = to_save[start : start + chunk_size]
+                    with storage.batch_transaction():
+                        for res in chunk:
+                            idx += 1
+                            job = job_by_url[res.url]
+                            rec = res.recommendation or "Stretch / Review"
+                            new_status = (
+                                JobStatus.SHORTLISTED.value
+                                if res.pre_score >= shortlist_min
+                                else (JobStatus.REJECTED.value if res.tier == "D" else JobStatus.SCORED.value)
+                            )
+                            if new_status == JobStatus.SHORTLISTED.value:
+                                report.shortlisted += 1
 
-                    batch_tiers[res.tier] = batch_tiers.get(res.tier, 0) + 1
-                    batch_scores.append(res.pre_score)
-                    top_preview.append((res.pre_score, res.tier, job, res.matched_skills))
+                            batch_tiers[res.tier] = batch_tiers.get(res.tier, 0) + 1
+                            batch_scores.append(res.pre_score)
+                            top_preview.append((res.pre_score, res.tier, job, res.matched_skills))
 
-                    eval_dict = {
-                        "profile_version": prof_ver,
-                        "scoring_version": scoring_ver,
-                        "stage": "scored",
-                        "pre_score": res.pre_score,
-                        "final_score": res.pre_score,
-                        "tier": res.tier,
-                        "recommendation": rec,
-                        "confidence": 0.75,
-                        "subscores": res.subscores,
-                        "strengths": [f"Matched skill: {s}" for s in res.matched_skills[:4]],
-                        "gaps": [
-                            *[g for g in res.language_gaps[:2]],
-                            *[f"Missing skill: {s}" for s in res.missing_skills[:3]],
-                        ],
-                        "missing_keywords": res.missing_skills[:8],
-                        "evidence": [],
-                        "caps": res.caps_applied,
-                        "model": "local-scoring",
-                    }
-                    storage.save_evaluation(
-                        url=res.url,
-                        eval_dict=eval_dict,
-                        new_status=new_status,
-                        match_score=res.pre_score,
-                        match_reason=res.reason,
-                    )
-                    report.scored += 1
+                            eval_dict = {
+                                "profile_version": prof_ver,
+                                "scoring_version": scoring_ver,
+                                "stage": "scored",
+                                "pre_score": res.pre_score,
+                                "final_score": res.pre_score,
+                                "tier": res.tier,
+                                "recommendation": rec,
+                                "confidence": 0.75,
+                                "subscores": res.subscores,
+                                "strengths": [f"Matched skill: {s}" for s in res.matched_skills[:4]],
+                                "gaps": [
+                                    *[g for g in res.language_gaps[:2]],
+                                    *[f"Missing skill: {s}" for s in res.missing_skills[:3]],
+                                ],
+                                "missing_keywords": res.missing_skills[:8],
+                                "evidence": [],
+                                "caps": res.caps_applied,
+                                "model": "local-scoring",
+                            }
+                            storage.save_evaluation(
+                                url=res.url,
+                                eval_dict=eval_dict,
+                                new_status=new_status,
+                                match_score=res.pre_score,
+                                match_reason=res.reason,
+                            )
+                            report.scored += 1
 
-                    if log_every == 1:
-                        logger.info(
-                            "[%d/%d] %3d/100 Tier %s (%-11s) | %s — %s",
-                            idx, total_save, res.pre_score, res.tier, new_status,
-                            (job.company or "")[:22], (job.title or "")[:46],
-                        )
-                    elif idx % log_every == 0 or idx == total_save:
-                        pct = int(round((idx / max(1, total_save)) * 100))
-                        avg = sum(batch_scores) / max(1, len(batch_scores))
-                        rate = idx / max(0.01, time.time() - save_start_t)
-                        log_event(
-                            logger,
-                            logging.INFO,
-                            f"Saving {idx}/{total_save} ({pct}%) | A={batch_tiers['A']} B={batch_tiers['B']} C={batch_tiers['C']} D={batch_tiers['D']} | avg={avg:.1f} | {rate:.0f} rows/s",
-                            done=idx, total=total_save, pct=pct, tiers=dict(batch_tiers), avg=round(avg, 1),
-                        )
+                            if log_every == 1:
+                                logger.info(
+                                    "[%d/%d] %3d/100 Tier %s (%-11s) | %s — %s",
+                                    idx, total_save, res.pre_score, res.tier, new_status,
+                                    (job.company or "")[:22], (job.title or "")[:46],
+                                )
+                            elif idx % log_every == 0 or idx == total_save:
+                                pct = int(round((idx / max(1, total_save)) * 100))
+                                avg = sum(batch_scores) / max(1, len(batch_scores))
+                                rate = idx / max(0.01, time.time() - save_start_t)
+                                log_event(
+                                    logger,
+                                    logging.INFO,
+                                    f"Saving {idx}/{total_save} ({pct}%) | A={batch_tiers['A']} B={batch_tiers['B']} C={batch_tiers['C']} D={batch_tiers['D']} | avg={avg:.1f} | {rate:.0f} rows/s",
+                                    done=idx, total=total_save, pct=pct, tiers=dict(batch_tiers), avg=round(avg, 1),
+                                )
         elapsed_save = time.time() - t0
-        log_event(logger, logging.INFO, f"Scored & saved {report.scored} offer(s) in {elapsed_save:.1f}s", scored=report.scored, elapsed_sec=round(elapsed_save, 2))
+        if not report.stopped:
+            log_event(logger, logging.INFO, f"Scored & saved {report.scored} offer(s) in {elapsed_save:.1f}s", scored=report.scored, elapsed_sec=round(elapsed_save, 2))
     else:
         logger.info("All %d eligible offer(s) already up to date (use --force to rescore).", report.skipped_cached)
 
@@ -265,6 +294,8 @@ def run_score(
         elapsed_sec=round(elapsed, 2),
     )
     print("\n=== SCORING SUMMARY ===")
+    if report.stopped:
+        print("Stopped:             YES (partial progress preserved where saved)")
     print(f"Scored:              {report.scored}")
     print(f"Skipped (cached):    {report.skipped_cached}")
     print(f"Shortlisted (>={shortlist_min}):  {report.shortlisted}")
@@ -297,6 +328,7 @@ def run_legacy_scoring(
     stats: RunStats,
     *,
     scorer: Optional[Callable[[JobOffer, str, SearchConfig], tuple[int, str]]] = None,
+    stop_event: Optional[threading.Event] = None,
 ) -> None:
     """Legacy single-pass scoring on NEW offers (used by scrape pipeline unless --catch-only)."""
     score_fn = scorer or score_job
@@ -324,6 +356,9 @@ def run_legacy_scoring(
     if provider == "heuristic":
         with storage.batch_transaction():
             for job in scoreable_jobs:
+                if is_stop_requested(stop_event):
+                    print("[stop] Stopped legacy scoring early.")
+                    break
                 score, reason = score_fn(job, cv_text, config)
                 new_status = (
                     JobStatus.SHORTLISTED.value
@@ -352,7 +387,14 @@ def run_legacy_scoring(
 
     if workers <= 1:
         for job in scoreable_jobs:
-            score, reason = score_fn(job, cv_text, config)
+            if is_stop_requested(stop_event):
+                print("[stop] Stopped legacy scoring early.")
+                break
+            try:
+                score, reason = score_fn(job, cv_text, config)
+            except RunCancelledError:
+                print("[stop] Stopped legacy scoring early.")
+                break
             new_status = (
                 JobStatus.SHORTLISTED.value
                 if score >= config.min_match_score
@@ -367,26 +409,53 @@ def run_legacy_scoring(
         return
 
     print(f"[score] Running {len(scoreable_jobs)} scoring call(s) across {workers} worker(s)...")
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        fut_to_job = {ex.submit(score_fn, job, cv_text, config): job for job in scoreable_jobs}
-        for fut in as_completed(fut_to_job):
-            job = fut_to_job[fut]
-            try:
-                score, reason = fut.result()
-            except Exception as exc:
-                print(f"  - [error] {job.company} — {job.title}: {exc}")
-                continue
-            new_status = (
-                JobStatus.SHORTLISTED.value
-                if score >= config.min_match_score
-                else JobStatus.REJECTED.value
-            )
-            storage.update_score(job.url, score, reason, new_status)
-            if new_status == JobStatus.SHORTLISTED.value:
-                stats.shortlisted += 1
-            else:
-                stats.rejected += 1
-            print(f"  - [{score:>3}/100] {new_status:<11} | {job.company} — {job.title}")
+    ex = ThreadPoolExecutor(max_workers=workers)
+    fut_to_job = {ex.submit(score_fn, job, cv_text, config): job for job in scoreable_jobs}
+    pending = set(fut_to_job.keys())
+    aborted_early = False
+    stopped = False
+    stop_deadline: Optional[float] = None
+    try:
+        while pending:
+            finished, pending = wait(pending, timeout=0.2)
+            for fut in finished:
+                job = fut_to_job[fut]
+                try:
+                    score, reason = fut.result()
+                except (RunCancelledError, CancelledError):
+                    stopped = True
+                    continue
+                except Exception as exc:
+                    if is_stop_requested(stop_event):
+                        stopped = True
+                        continue
+                    print(f"  - [error] {job.company} — {job.title}: {exc}")
+                    continue
+                new_status = (
+                    JobStatus.SHORTLISTED.value
+                    if score >= config.min_match_score
+                    else JobStatus.REJECTED.value
+                )
+                storage.update_score(job.url, score, reason, new_status)
+                if new_status == JobStatus.SHORTLISTED.value:
+                    stats.shortlisted += 1
+                else:
+                    stats.rejected += 1
+                print(f"  - [{score:>3}/100] {new_status:<11} | {job.company} — {job.title}")
+            if pending and is_stop_requested(stop_event):
+                stopped = True
+                for fut in list(pending):
+                    fut.cancel()
+                if is_force_stop_requested():
+                    aborted_early = True
+                    break
+                if stop_deadline is None:
+                    stop_deadline = time.monotonic() + 3.0
+                elif time.monotonic() >= stop_deadline:
+                    aborted_early = True
+                    break
+    finally:
+        ex.shutdown(wait=not aborted_early and not stopped, cancel_futures=True)
 
 
 def print_top_jobs(storage: JobStorage, n: int = 20) -> None:
@@ -509,7 +578,13 @@ class ScoringService:
             llm_model=llm_model,
         )
 
-    def run(self, *, rescore: bool = False, verbose: bool = False) -> ScoreReport:
+    def run(
+        self,
+        *,
+        rescore: bool = False,
+        verbose: bool = False,
+        stop_event: Optional[threading.Event] = None,
+    ) -> ScoreReport:
         scoring_cfg = load_scoring_config(self.config.scoring_path)
         profile = load_profile(
             self.config.profile_path,
@@ -523,6 +598,7 @@ class ScoringService:
             profile,
             rescore=rescore,
             verbose=verbose,
+            stop_event=stop_event,
         )
 
     def show_top(self, n: int = 20) -> None:

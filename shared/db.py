@@ -397,6 +397,30 @@ class JobStorage:
                 "CREATE INDEX IF NOT EXISTS idx_job_eval_tier_score ON job_evaluations(tier, final_score DESC)"
             )
 
+            # Agentic layer: generated artifacts audit trail (motivation letters, future tailored CVs).
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS agent_artifacts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_url TEXT NOT NULL,
+                    artifact_type TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    language TEXT NOT NULL DEFAULT '',
+                    provider TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL DEFAULT '',
+                    word_count INTEGER NOT NULL DEFAULT 0,
+                    estimated_pages INTEGER NOT NULL DEFAULT 1,
+                    revisions INTEGER NOT NULL DEFAULT 0,
+                    grounding_warnings_json TEXT NOT NULL DEFAULT '[]',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_agent_artifacts_url_type ON agent_artifacts(job_url, artifact_type)"
+            )
+
     @staticmethod
     def _row_to_job(row: sqlite3.Row) -> JobOffer:
         keys = set(row.keys())
@@ -1346,3 +1370,108 @@ class JobStorage:
             "stages": {str(r["stage"]): int(r["cnt"]) for r in stage_rows},
             "filter_categories": {str(r["category"]): int(r["cnt"]) for r in cat_rows},
         }
+
+    # ------------------------------------------------------------------
+    # Agentic layer: durable artifact audit trail
+    # ------------------------------------------------------------------
+
+    def save_agent_artifact(
+        self,
+        *,
+        job_url: str,
+        artifact_type: str,
+        file_path: str,
+        language: str = "",
+        provider: str = "",
+        model: str = "",
+        word_count: int = 0,
+        estimated_pages: int = 1,
+        revisions: int = 0,
+        grounding_warnings: Optional[list[str]] = None,
+        metadata: Optional[dict[str, Any]] = None,
+    ) -> int:
+        """Persist a generated agent artifact record and return its row id."""
+        now_iso = _utc_now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO agent_artifacts (
+                    job_url, artifact_type, file_path, language, provider, model,
+                    word_count, estimated_pages, revisions, grounding_warnings_json,
+                    metadata_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_url,
+                    artifact_type,
+                    str(file_path),
+                    language,
+                    provider,
+                    model,
+                    int(word_count),
+                    int(estimated_pages),
+                    int(revisions),
+                    json.dumps(list(grounding_warnings or []), ensure_ascii=False),
+                    json.dumps(dict(metadata or {}), ensure_ascii=False),
+                    now_iso,
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def get_agent_artifacts(
+        self,
+        job_url: Optional[str] = None,
+        artifact_type: Optional[str] = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Query persisted agent artifacts ordered newest-first."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if job_url:
+            clauses.append("job_url = ?")
+            params.append(job_url)
+        if artifact_type:
+            clauses.append("artifact_type = ?")
+            params.append(artifact_type)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, int(limit)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM agent_artifacts {where} ORDER BY id DESC LIMIT ?",
+                params,
+            ).fetchall()
+
+        def _jload(raw: Any, fallback: Any) -> Any:
+            try:
+                return json.loads(raw) if raw else fallback
+            except Exception:
+                return fallback
+
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            out.append(
+                {
+                    "id": int(r["id"]),
+                    "job_url": str(r["job_url"]),
+                    "artifact_type": str(r["artifact_type"]),
+                    "file_path": str(r["file_path"]),
+                    "language": str(r["language"] or ""),
+                    "provider": str(r["provider"] or ""),
+                    "model": str(r["model"] or ""),
+                    "word_count": int(r["word_count"] or 0),
+                    "estimated_pages": int(r["estimated_pages"] or 1),
+                    "revisions": int(r["revisions"] or 0),
+                    "grounding_warnings": _jload(r["grounding_warnings_json"], []),
+                    "metadata": _jload(r["metadata_json"], {}),
+                    "created_at": str(r["created_at"] or ""),
+                }
+            )
+        return out
+
+    def get_agent_artifact_counts(self) -> dict[str, int]:
+        """Return `{artifact_type: count}` across all persisted agent artifacts."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT artifact_type, COUNT(*) AS cnt FROM agent_artifacts GROUP BY artifact_type"
+            ).fetchall()
+        return {str(r["artifact_type"]): int(r["cnt"]) for r in rows}

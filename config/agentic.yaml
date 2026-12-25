@@ -1,0 +1,105 @@
+# Agentic layer configuration — LLM-powered motivation letters (and future LaTeX CV tailoring).
+# Switch LLM providers without editing code by changing `llm.provider` or passing `--provider`.
+
+version: "1.0"
+
+llm:
+  # Active provider: ragarenn | ollama | openai | gemini | anthropic
+  provider: "ragarenn"
+  # Failover when primary provider is unreachable, missing key, or all live models fail.
+  fallback_provider: "ollama"
+  # "notify_only" = alert you to switch to Ollama & stop | "auto" = alert + auto-switch | "none" = disable
+  fallback_mode: "notify_only"
+  temperature: 0.3
+  timeout_sec: 180.0
+  max_retries: 2
+
+  providers:
+    ragarenn:
+      # "auto" dynamically discovers live models via GET /models and picks the first match below.
+      model: "auto"
+      base_url: "https://sso-chat.ragarenn.univ-rennes.fr/api"
+      api_key_env: "RAGARENN_API_KEY"
+      preferred_models:
+        - "mistral-small"
+        - "mistral-medium"
+        - "mistral"
+        - "qwen3"
+        - "qwen2.5"
+        - "llama-3.3"
+        - "llama3"
+        - "gemma"
+        - "deepseek"
+      exclude_model_patterns:
+        - "embed"
+        - "bge"
+        - "e5-"
+        - "rerank"
+        - "whisper"
+        - "tts"
+        - "flux"
+        - "sdxl"
+        - "moderation"
+        - "guard"
+      # Non-blocking start stagger (seconds) between parallel requests; HTTP calls still run concurrently.
+      min_delay_sec: 0.3
+      model_cache_ttl_sec: 300.0
+    ollama:
+      model: "qwen3.8:27b"
+      host: ""          # Empty uses OLLAMA_HOST env var or http://localhost:11434
+      keep_alive: "10m"
+      think: false      # Disable hidden thinking output for faster structured JSON responses
+      num_ctx: 8192
+    openai:
+      model: "gpt-4o-mini"
+      base_url: ""      # Set for OpenAI-compatible APIs (Groq, Mistral, OpenRouter, vLLM, etc.)
+      api_key_env: "OPENAI_API_KEY"
+    gemini:
+      model: "gemini-2.5-flash"
+      api_key_env: "GEMINI_API_KEY"
+    anthropic:
+      model: "claude-3-5-sonnet-latest"
+      api_key_env: "ANTHROPIC_API_KEY"
+      max_tokens: 1600
+
+motivation_letter:
+  output_dir: "data/letters"
+  target_min_words: 230
+  target_max_words: 300
+  hard_max_words: 335
+  max_body_paragraphs: 2
+  max_revisions: 2
+  critic_enabled: true
+  # Remote providers (RAGaRenn, OpenAI, Gemini, Anthropic) run up to `max_workers` letters in parallel.
+  # Local Ollama always runs sequentially (1 worker) to avoid GPU VRAM contention.
+  max_workers: 3
+
+  # Optional contact overrides (leave blank to extract dynamically from cv_profile.yaml & LaTeX CVs)
+  contact:
+    full_name: ""
+    email: ""
+    phone: ""
+    location: ""
+    linkedin: ""
+    github: ""
+
+  # Executive A4 Word (.docx) styling matching your LaTeX CV palette (table-free Cambria layout)
+  styling:
+    page_size: "A4"
+    font_family: "Cambria"
+    primary_color: "#1A365D"
+    text_color: "#1F2937"
+    accent_color: "#2B6CB0"
+    muted_color: "#4A5568"
+    subject_bg_color: "#F4F7FA"
+    body_font_pt: 10.5
+    line_spacing: 1.18
+    margin_top_mm: 22.0
+    margin_bottom_mm: 22.0
+    margin_left_mm: 24.0
+    margin_right_mm: 24.0
+
+# Placeholder for future LaTeX CV tailoring (not enabled yet)
+cv_tailoring:
+  enabled: false
+  output_dir: "data/tailored_cvs"

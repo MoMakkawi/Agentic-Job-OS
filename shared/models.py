@@ -142,6 +142,7 @@ class SearchConfig:
     filters_path: str = ""
     scoring_path: str = "config/scoring.yaml"
     profile_path: str = "config/cv_profile.yaml"
+    agentic_path: str = "config/agentic.yaml"
     keywords: list[str] = field(
         default_factory=lambda: [
             "Product Manager",
@@ -418,6 +419,7 @@ def load_config(
         filters_path=resolved_filters_path,
         scoring_path=_resolve_rel(raw.get("scoring_path"), str(cfg_path.parent / "scoring.yaml")),
         profile_path=_resolve_rel(raw.get("profile_path"), str(cfg_path.parent / "cv_profile.yaml")),
+        agentic_path=_resolve_rel(raw.get("agentic_path"), str(cfg_path.parent / "agentic.yaml")),
         keywords=parsed_filters.keywords,
         contract_types=parsed_filters.contract_types,
         locations=parsed_filters.locations,

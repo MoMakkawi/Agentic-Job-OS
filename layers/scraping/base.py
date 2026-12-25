@@ -30,6 +30,7 @@ from layers.scraping.utils.concurrency import (
     compute_concurrency_plan,
 )
 from layers.scraping.utils.dedup import canonicalize_url
+from shared.control import RunCancelledError, get_stop_event
 from shared.models import JobOffer, SearchConfig
 
 DEFAULT_BROWSER_HEADERS: dict[str, str] = {
@@ -58,7 +59,7 @@ _BLOCKER_MARKERS = (
 )
 
 
-class ScrapingCancelledError(Exception):
+class ScrapingCancelledError(RunCancelledError):
     """Raised internally when the user requests a graceful stop."""
 
 
@@ -1516,8 +1517,9 @@ class BaseScraper(ABC):
         low = max(0.0, min(min_sec, max_sec))
         high = max(low, max(min_sec, max_sec))
         delay = random.uniform(low, high)
-        if stop_event is not None:
-            stop_event.wait(delay)
+        ev = stop_event if stop_event is not None else get_stop_event()
+        if ev is not None:
+            ev.wait(delay)
         else:
             time.sleep(delay)
         return delay

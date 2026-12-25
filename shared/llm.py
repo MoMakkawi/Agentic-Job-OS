@@ -8,6 +8,12 @@ import re
 import threading
 import time
 
+from shared.control import (
+    RunCancelledError,
+    check_stop,
+    interruptible_sleep,
+    is_stop_requested,
+)
 from shared.models import SearchConfig
 
 _LLM_CLIENT_LOCK = threading.Lock()
@@ -76,6 +82,7 @@ def call_llm(
 
     max_retries = 3
     for attempt in range(max_retries + 1):
+        check_stop("llm.call")
         try:
             if provider == "gemini":
                 api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
@@ -142,10 +149,15 @@ def call_llm(
                 "No LLM provider is configured. Copy .env.example to .env and set "
                 "GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or OLLAMA_HOST."
             )
+        except RunCancelledError:
+            raise
         except Exception as exc:
+            if is_stop_requested():
+                raise RunCancelledError("Stopped by user") from exc
             if attempt >= max_retries or not is_retryable_llm_error(exc):
                 raise
-            time.sleep(min(8.0, 1.0 * (2 ** attempt)))
+            if interruptible_sleep(min(8.0, 1.0 * (2 ** attempt))):
+                raise RunCancelledError("Stopped by user")
     raise RuntimeError("Unexpected LLM retry exit.")
 
 

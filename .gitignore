@@ -6,6 +6,7 @@ data/jobs.db*
 data/exports/
 data/letters/
 data/logs/
+data/runtime/
 data/cv/
 data/latex CVs/
 *.db

@@ -53,6 +53,7 @@ filters_path: "filters.yaml"
 companies_path: "companies.yaml"
 scoring_path: "scoring.yaml"
 profile_path: "cv_profile.yaml"
+agentic_path: "agentic.yaml"
 
 # Point these to your actual CV files (.tex, .pdf, .md, or .txt).
 # `cv_path` is the default/fallback; `cv_paths` enables language-matched scoring & letter drafting.

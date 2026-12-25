@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
+from shared.control import get_stop_event
+
 _PROFILE_SPECS: dict[str, tuple[Callable[[int], int], float, Optional[float]]] = {
     # profile -> (profile_cap_fn(cpus), est_rtt_sec, max_rps_or_None)
     "multi_host_api": (lambda cpus: min(max(6, cpus), 16), 0.35, None),
@@ -294,7 +296,8 @@ class HostRateLimiter:
         """Reserve the next dispatch slot and sleep interruptibly until that time."""
         if self._base_interval <= 0.0:
             return 0.0
-        if stop_event is not None and stop_event.is_set():
+        eff_stop = stop_event if stop_event is not None else get_stop_event()
+        if eff_stop is not None and eff_stop.is_set():
             return 0.0
 
         with self._lock:
@@ -318,8 +321,8 @@ class HostRateLimiter:
 
         if delay <= 0.0:
             return 0.0
-        if stop_event is not None:
-            stop_event.wait(delay)
+        if eff_stop is not None:
+            eff_stop.wait(delay)
         else:
             time.sleep(delay)
         return delay

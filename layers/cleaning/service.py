@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+import threading
 from typing import Any, Optional
 
 from layers.cleaning.filters import filters_from_config
 from layers.cleaning.gate import compute_gate_version, evaluate_offer_gate
 from layers.scoring.config import ScoringConfig, load_scoring_config
 from layers.scoring.profile import CandidateProfile, load_profile
+from shared.control import is_stop_requested
 from shared.db import JobStorage
 from shared.logging import get_logger, log_event
 from shared.models import JobOffer, JobStatus, SearchConfig
@@ -26,6 +28,7 @@ class CleanReport:
     by_category: dict[str, int] = field(default_factory=dict)
     samples: dict[str, list[tuple[JobOffer, str]]] = field(default_factory=dict)
     gate_version: str = ""
+    stopped: bool = False
 
 
 def run_clean(
@@ -36,6 +39,7 @@ def run_clean(
     *,
     dry_run: bool = False,
     force: bool = False,
+    stop_event: Optional[threading.Event] = None,
 ) -> CleanReport:
     """Apply the cleaning hard-filter gate to stored offers (never deletes rows)."""
     filters = filters_from_config(config)
@@ -65,6 +69,10 @@ def run_clean(
     updates: list[tuple[JobOffer, Any]] = []
 
     for job in candidates:
+        if is_stop_requested(stop_event):
+            report.stopped = True
+            logger.info("[stop] Stopping cleaning early — evaluated %d/%d offer(s).", report.evaluated + report.skipped_cached, len(candidates))
+            break
         if (
             not force
             and job.status in (JobStatus.CLEANED.value, JobStatus.FILTERED_OUT.value)
@@ -90,25 +98,32 @@ def run_clean(
     report.samples = samples
 
     if not dry_run and updates:
+        chunk_size = 500
         with storage.session():
-            with storage.batch_transaction():
-                for job, dec in updates:
-                    storage.save_cleaning_result(
-                        url=job.url,
-                        status=dec.status,
-                        gate_version=gate_version,
-                        category=dec.category,
-                        reason=dec.reason,
-                        work_mode=dec.work_mode,
-                        language_summary=dec.language_summary,
-                        min_years=dec.min_years,
-                        max_years=dec.max_years,
-                        normalized_location=(
-                            dec.normalized_location
-                            if dec.keep and dec.normalized_location and dec.normalized_location != job.location
-                            else ""
-                        ),
-                    )
+            for start in range(0, len(updates), chunk_size):
+                if start > 0 and is_stop_requested(stop_event):
+                    report.stopped = True
+                    logger.info("[stop] Stopped saving cleaning results at %d/%d row(s).", start, len(updates))
+                    break
+                chunk = updates[start : start + chunk_size]
+                with storage.batch_transaction():
+                    for job, dec in chunk:
+                        storage.save_cleaning_result(
+                            url=job.url,
+                            status=dec.status,
+                            gate_version=gate_version,
+                            category=dec.category,
+                            reason=dec.reason,
+                            work_mode=dec.work_mode,
+                            language_summary=dec.language_summary,
+                            min_years=dec.min_years,
+                            max_years=dec.max_years,
+                            normalized_location=(
+                                dec.normalized_location
+                                if dec.keep and dec.normalized_location and dec.normalized_location != job.location
+                                else ""
+                            ),
+                        )
 
     print_clean_report(report, dry_run=dry_run, profile=profile, scoring_cfg=scoring_cfg)
     return report
@@ -143,6 +158,8 @@ def print_clean_report(
         f"languages=[{langs}] | work_modes=[{modes}]"
     )
     print(f"Gate version: {report.gate_version}")
+    if report.stopped:
+        print("Stopped:      YES (partial progress preserved where saved)")
     print(f"Evaluated:    {report.evaluated} (skipped unchanged: {report.skipped_cached})")
     print(f"  CLEANED:      {report.kept}")
     print(f"  FILTERED_OUT: {report.filtered_out}")
@@ -165,7 +182,13 @@ class CleaningService:
         self.config = config
         self.storage = storage
 
-    def run(self, *, dry_run: bool = False, force: bool = False) -> CleanReport:
+    def run(
+        self,
+        *,
+        dry_run: bool = False,
+        force: bool = False,
+        stop_event: Optional[threading.Event] = None,
+    ) -> CleanReport:
         scoring_cfg = load_scoring_config(self.config.scoring_path)
         profile = load_profile(
             self.config.profile_path,
@@ -179,6 +202,7 @@ class CleaningService:
             profile,
             dry_run=dry_run,
             force=force,
+            stop_event=stop_event,
         )
 
     def restore(self, category_or_reason: Optional[str] = None) -> int:
