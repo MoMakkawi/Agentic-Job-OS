@@ -1,0 +1,36 @@
+services:
+  api:
+    build: .
+    container_name: agentic-job-os-api
+    env_file:
+      - .env
+    environment:
+      JOBOS_API_ENV: ${JOBOS_API_ENV:-production}
+      JOBOS_API_HOST: 0.0.0.0
+      JOBOS_API_PORT: 8000
+      # Keep embedded worker enabled for simple single-container laptop deployments.
+      # To split API and worker, set JOBOS_API_EMBEDDED_WORKER=false and start with `--profile split-worker`.
+      JOBOS_API_EMBEDDED_WORKER: ${JOBOS_API_EMBEDDED_WORKER:-true}
+      JOBOS_API_SCHEDULER_ENABLED: ${JOBOS_API_SCHEDULER_ENABLED:-true}
+    # Bind to loopback only so remote access goes through Tailscale (never public internet directly).
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config:ro
+    restart: unless-stopped
+
+  worker:
+    build: .
+    container_name: agentic-job-os-worker
+    profiles: ["split-worker"]
+    command: ["python", "-m", "api.worker"]
+    env_file:
+      - .env
+    environment:
+      JOBOS_API_ENV: ${JOBOS_API_ENV:-production}
+      JOBOS_API_SCHEDULER_ENABLED: ${JOBOS_API_SCHEDULER_ENABLED:-true}
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config:ro
+    restart: unless-stopped
