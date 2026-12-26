@@ -17,33 +17,42 @@ from tests.api.helpers import (  # noqa: F401
 
 
 def test_auth_missing_and_invalid_tokens(make_client):
+    # Development mode allows tokenless single-owner access while rejecting bad tokens.
     client, _cfg, _ = make_client()
     with client:
-        r_missing = client.get("/api/v1/jobs")
-        assert r_missing.status_code == 401
-        assert r_missing.json()["error"]["code"] == "INVALID_CREDENTIALS"
-        assert "request_id" in r_missing.json()["error"]
+        r_dev_ok = client.get("/api/v1/jobs")
+        assert r_dev_ok.status_code == 200
 
         r_bad = client.get("/api/v1/jobs", headers=auth_headers("totally-wrong-token"))
         assert r_bad.status_code == 401
+        assert r_bad.json()["error"]["code"] == "INVALID_CREDENTIALS"
+        assert "request_id" in r_bad.json()["error"]
 
         # X-API-Key header works identically
-        r_key = client.get("/api/v1/jobs", headers={"X-API-Key": READ_TOKEN})
+        r_key = client.get("/api/v1/jobs", headers={"X-API-Key": ADMIN_TOKEN})
         assert r_key.status_code == 200
 
+    # Production mode fails closed when no token is provided.
+    prod_client, _pcfg, _ = make_client(settings_overrides={"env": "production"})
+    with prod_client:
+        r_missing = prod_client.get("/api/v1/jobs")
+        assert r_missing.status_code == 401
+        assert r_missing.json()["error"]["code"] == "INVALID_CREDENTIALS"
 
-def test_scope_authorization_matrix(make_client):
+
+def test_single_owner_has_full_permissions(make_client):
     def _fake_score(_cfg, _storage, _params, _stop):
         return {"scored": 0, "stopped": False}
 
     client, _cfg, _ = make_client(workflow_overrides={"score": _fake_score})
     with client:
-        # Reader cannot trigger workflows, agents, or schedules
+        # Owner can trigger workflows, create schedules, and approve requests with any valid token.
         assert client.post(
             "/api/v1/workflows/score/run",
             headers=auth_headers(READ_TOKEN),
             json={"params": {}},
-        ).status_code == 403
+        ).status_code == 202
+
         assert client.post(
             "/api/v1/schedules",
             headers=auth_headers(READ_TOKEN),
@@ -53,17 +62,8 @@ def test_scope_authorization_matrix(make_client):
                 "schedule_type": "interval",
                 "interval_seconds": 3600,
             },
-        ).status_code == 403
+        ).status_code == 201
 
-        # Operator can trigger workflows and create schedules
-        op_run = client.post(
-            "/api/v1/workflows/score/run",
-            headers=auth_headers(OPERATOR_TOKEN),
-            json={"params": {}},
-        )
-        assert op_run.status_code == 202
-
-        # Operator cannot approve/reject approvals
         apr_req = client.post(
             "/api/v1/workflows/clean_restore/run",
             headers=auth_headers(OPERATOR_TOKEN),
@@ -74,16 +74,8 @@ def test_scope_authorization_matrix(make_client):
         assert client.post(
             f"/api/v1/approvals/{apr_id}/approve",
             headers=auth_headers(OPERATOR_TOKEN),
-            json={"note": "trying to self-approve"},
-        ).status_code == 403
-
-        # Admin can approve
-        adm_ok = client.post(
-            f"/api/v1/approvals/{apr_id}/approve",
-            headers=auth_headers(ADMIN_TOKEN),
-            json={"note": "approved"},
-        )
-        assert adm_ok.status_code == 200
+            json={"note": "single-owner approve"},
+        ).status_code == 200
 
 
 def test_body_size_limit_returns_413(make_client):

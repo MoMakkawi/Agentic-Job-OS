@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -69,6 +69,7 @@ class JobSummary(BaseModel):
     easy_apply: str = ""
     years_required: str = ""
     has_letter: bool = False
+    is_new_scrape: bool = False
     fetched_at: str
     last_seen_at: str = ""
     updated_at: str = ""
@@ -91,3 +92,73 @@ class JobDetail(JobSummary):
 class JobListResponse(BaseModel):
     items: list[JobSummary]
     pagination: PaginationMeta
+
+
+class SourceCountItem(BaseModel):
+    key: str
+    label: str
+    count: int
+
+
+class JobSummaryStatsResponse(BaseModel):
+    total_active: int = 0
+    new_scrape_count: int = 0
+    high_match_count: int = 0
+    easy_apply_count: int = 0
+    drafted_count: int = 0
+    applied_count: int = 0
+    shortlisted_count: int = 0
+    last_scrape_at: Optional[str] = None
+    last_scrape_new: int = 0
+    sources: list[SourceCountItem] = Field(default_factory=list)
+
+
+class JobStatusUpdateRequest(BaseModel):
+    status: Literal[
+        "NEW",
+        "CLEANED",
+        "SCORED",
+        "SHORTLISTED",
+        "DRAFTED",
+        "APPLIED",
+        "FILTERED_OUT",
+        "REJECTED",
+    ]
+
+
+class LetterHeaderSchema(BaseModel):
+    full_name: str = ""
+    phone: str = ""
+    email: str = ""
+    location: str = ""
+    linkedin: str = ""
+    github: str = ""
+
+
+class LetterRecipientSchema(BaseModel):
+    company: str = ""
+    team: str = ""
+    location: str = ""
+
+
+class JobLetterResponse(BaseModel):
+    exists: bool = False
+    filename: str = ""
+    file_path: str = ""
+    language: str = "en"
+    header: LetterHeaderSchema = Field(default_factory=LetterHeaderSchema)
+    recipient: LetterRecipientSchema = Field(default_factory=LetterRecipientSchema)
+    date_line: str = ""
+    subject: str = ""
+    paragraphs: list[str] = Field(default_factory=list)
+    updated_at: str = ""
+
+
+class JobLetterUpdateRequest(BaseModel):
+    recipient_company: str = ""
+    recipient_team: str = ""
+    recipient_location: str = ""
+    date_line: str = ""
+    subject: str = ""
+    paragraphs: list[str] = Field(default_factory=list)
+    language: Optional[str] = None

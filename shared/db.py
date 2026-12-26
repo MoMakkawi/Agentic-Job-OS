@@ -652,9 +652,15 @@ class JobStorage:
                 (str(letter_path), status, now_iso, url),
             )
 
-    def find_job(self, url: str = "", job_id: str = "") -> Optional[JobOffer]:
-        """Find an existing job by canonical URL first, then exact or prefix job_id."""
+    def find_job(
+        self, url: str = "", job_id: str = "", db_id: Optional[int] = None
+    ) -> Optional[JobOffer]:
+        """Find an existing job by SQLite row id, canonical URL, or exact/prefix job_id."""
         with self._connect() as conn:
+            if db_id is not None:
+                row = conn.execute("SELECT * FROM jobs WHERE id = ?", (int(db_id),)).fetchone()
+                if row is not None:
+                    return self._row_to_job(row)
             if url:
                 row = conn.execute("SELECT * FROM jobs WHERE url = ?", (url,)).fetchone()
                 if row is not None:

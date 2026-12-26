@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
+from fastapi.responses import FileResponse
 
 from api.dependencies import AppContainer, get_container, rate_limit, require_scopes
 from api.schemas.system import (
+    CVRebuildResponse,
     HealthResponse,
     LivenessResponse,
     ReadinessResponse,
+    StopAllResponse,
     SystemMetricsResponse,
     SystemStatusResponse,
+    TechHealthResponse,
 )
-from api.security.auth import SCOPE_READ, Principal
+from api.security.auth import SCOPE_EXECUTIONS_WRITE, SCOPE_READ, Principal
 
 router = APIRouter(prefix="/system", tags=["System"])
 
@@ -77,3 +81,60 @@ def metrics(
     container: AppContainer = Depends(get_container),
 ) -> dict:
     return container.system_service.metrics()
+
+
+@router.get(
+    "/tech-health",
+    response_model=TechHealthResponse,
+    summary="Detailed Tech Health check for Sources, SQLite WAL, LLM/Graph providers, and CV PDFs",
+    dependencies=[Depends(rate_limit("system_read"))],
+)
+def tech_health(
+    live: bool = Query(default=False),
+    _principal: Principal = Depends(require_scopes(SCOPE_READ)),
+    container: AppContainer = Depends(get_container),
+) -> dict:
+    return container.system_service.tech_health(live=live)
+
+
+@router.post(
+    "/cv/rebuild",
+    response_model=CVRebuildResponse,
+    summary="Rebuild EN and FR LaTeX CVs to PDF",
+    dependencies=[Depends(rate_limit("cv_rebuild", sensitive=True))],
+)
+def rebuild_cvs(
+    _principal: Principal = Depends(require_scopes(SCOPE_EXECUTIONS_WRITE)),
+    container: AppContainer = Depends(get_container),
+) -> dict:
+    return container.system_service.rebuild_cvs()
+
+
+@router.post(
+    "/stop",
+    response_model=StopAllResponse,
+    summary="Cooperatively stop all active API executions and CLI runs",
+    dependencies=[Depends(rate_limit("system_stop", sensitive=True))],
+)
+def stop_all(
+    _principal: Principal = Depends(require_scopes(SCOPE_EXECUTIONS_WRITE)),
+    container: AppContainer = Depends(get_container),
+) -> dict:
+    return container.system_service.stop_all()
+
+
+@router.get(
+    "/export/download",
+    summary="Export the current jobs database to Excel (.xlsx) and stream download",
+    dependencies=[Depends(rate_limit("export_download", sensitive=True))],
+)
+def export_download(
+    _principal: Principal = Depends(require_scopes(SCOPE_READ)),
+    container: AppContainer = Depends(get_container),
+) -> FileResponse:
+    path = container.system_service.export_excel_file()
+    return FileResponse(
+        path=str(path),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename="agentic_job_os_export.xlsx",
+    )

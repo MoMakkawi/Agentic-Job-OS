@@ -59,3 +59,48 @@ class SystemMetricsResponse(BaseModel):
     schedules: dict[str, int]
     resources: dict[str, Optional[float | int]]
     timestamp: str
+
+
+class TechHealthSourceItem(BaseModel):
+    source: str
+    last_run: str
+    fetched: int = 0
+    http_summary: str = "200"
+    status: str = "OK"
+
+
+class TechHealthDatabase(BaseModel):
+    path: str
+    size_mb: float = 0.0
+    journal_mode: str = "WAL"
+    page_count: int = 0
+    lock_status: str = "UNLOCKED"
+
+
+class TechHealthCVBuild(BaseModel):
+    lang: str
+    tex_path: str
+    pdf_path: str
+    pdf_name: str
+    sha1: str
+    status: str
+
+
+class TechHealthResponse(BaseModel):
+    ok_count: int
+    total_count: int = 4
+    checks: dict[str, bool] = Field(default_factory=dict)
+    sources: list[TechHealthSourceItem] = Field(default_factory=list)
+    database: TechHealthDatabase
+    providers: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    cv_builds: list[TechHealthCVBuild] = Field(default_factory=list)
+    timestamp: str
+
+
+class CVRebuildResponse(BaseModel):
+    cv_builds: list[TechHealthCVBuild] = Field(default_factory=list)
+
+
+class StopAllResponse(BaseModel):
+    cancelled_executions: list[str] = Field(default_factory=list)
+    stopped_cli_runs: dict[str, Any] = Field(default_factory=dict)

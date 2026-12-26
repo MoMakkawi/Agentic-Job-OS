@@ -16,6 +16,18 @@ from shared.logging import get_logger, log_event
 logger = get_logger("api.access")
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
+_QUIET_GET_PATHS = frozenset(
+    {
+        "/api/v1/logs",
+        "/api/v1/logs/stats",
+        "/api/v1/system/tech-health",
+        "/api/v1/system/health",
+        "/api/v1/system/health/live",
+        "/api/v1/system/health/ready",
+        "/api/v1/jobs/summary",
+        "/api/v1/executions",
+    }
+)
 
 
 class RequestMetrics:
@@ -105,6 +117,9 @@ class RequestIDMiddleware:
             path = scope.get("path", "?")
             client = scope.get("client")
             client_ip = client[0] if client else "unknown"
+            # Skip noisy routine 2xx GET polling and static asset fetches from pipeline.jsonl
+            if method == "GET" and status_code < 400 and (path in _QUIET_GET_PATHS or not path.startswith("/api/")):
+                return
             # Never log Authorization, Cookie, or query strings containing tokens
             log_event(
                 logger,

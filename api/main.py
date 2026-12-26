@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import AsyncIterator, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from api.config import APISettings
 from api.dependencies import build_container
@@ -93,7 +96,7 @@ def create_app(
             CORSMiddleware,
             allow_origins=cors_origins,
             allow_credentials=True,
-            allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=["Authorization", "X-API-Key", "Content-Type", "X-Request-ID", "Idempotency-Key"],
             expose_headers=["X-Request-ID", "Retry-After"],
         )
@@ -104,6 +107,30 @@ def create_app(
 
     register_exception_handlers(app)
     app.include_router(api_v1_router)
+
+    # Serve built React dashboard if present (dashboard/dist/index.html)
+    dist_dir = Path(__file__).resolve().parent.parent / "dashboard" / "dist"
+    index_file = dist_dir / "index.html"
+    if index_file.is_file():
+        assets_dir = dist_dir / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="dashboard-assets")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_dashboard(full_path: str):
+            clean = (full_path or "").lstrip("/")
+            if clean.startswith(("api/", "docs", "redoc", "openapi.json")):
+                raise HTTPException(status_code=404, detail="Not found")
+            if clean:
+                candidate = (dist_dir / clean).resolve()
+                try:
+                    candidate.relative_to(dist_dir.resolve())
+                except ValueError:
+                    raise HTTPException(status_code=404, detail="Not found")
+                if candidate.is_file():
+                    return FileResponse(str(candidate))
+            return FileResponse(str(index_file))
+
     return app
 
 

@@ -492,18 +492,22 @@ def format_explain_job(storage: JobStorage, identifier: str) -> str:
     if not ident:
         return "Provide a job_id, URL, or title/company fragment."
 
-    job = storage.find_job(url=ident) or storage.find_job(job_id=ident)
-    if job is None:
-        low = ident.lower()
-        for j in storage.get_all_jobs():
-            if (
-                low in (j.job_id or "").lower()
-                or low in (j.url or "").lower()
-                or low in (j.title or "").lower()
-                or low in (j.company or "").lower()
-            ):
-                job = j
-                break
+    num_candidate = ident.lstrip("#").strip()
+    if num_candidate.isdigit():
+        job = storage.find_job(db_id=int(num_candidate)) or storage.find_job(job_id=ident)
+    else:
+        job = storage.find_job(url=ident) or storage.find_job(job_id=ident)
+        if job is None:
+            low = ident.lower()
+            for j in storage.get_all_jobs():
+                if (
+                    low in (j.job_id or "").lower()
+                    or low in (j.url or "").lower()
+                    or low in (j.title or "").lower()
+                    or low in (j.company or "").lower()
+                ):
+                    job = j
+                    break
     if job is None:
         return f"No job found matching '{ident}'."
 

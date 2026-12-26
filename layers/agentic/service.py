@@ -111,6 +111,12 @@ class AgenticService:
         with self.storage.session():
             if job_identifier:
                 ident = job_identifier.strip()
+                num_candidate = ident.lstrip("#").strip()
+                if num_candidate.isdigit():
+                    job = self.storage.find_job(db_id=int(num_candidate)) or self.storage.find_job(
+                        job_id=ident
+                    )
+                    return [job] if job is not None else []
                 job = self.storage.find_job(url=ident) or self.storage.find_job(job_id=ident)
                 if job is None:
                     low = ident.lower()

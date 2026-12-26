@@ -1209,3 +1209,57 @@ class APIStore:
                 [*params, max(1, int(limit)), max(0, int(offset))],
             ).fetchall()
         return [self._decode_audit_log(r) for r in rows], total
+
+    # ------------------------------------------------------------------ Outreach status
+
+    def get_outreach_statuses(self) -> dict[str, dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT * FROM api_outreach_status").fetchall()
+        return {
+            str(r["target_key"]): {
+                "target_key": str(r["target_key"]),
+                "company": str(r["company"] or ""),
+                "recipient_email": str(r["recipient_email"] or ""),
+                "status": str(r["status"] or ""),
+                "sent_ref": str(r["sent_ref"] or ""),
+                "updated_at": str(r["updated_at"] or ""),
+            }
+            for r in rows
+        }
+
+    def upsert_outreach_status(
+        self,
+        *,
+        target_key: str,
+        company: str,
+        recipient_email: str,
+        status: str,
+        sent_ref: str = "",
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO api_outreach_status (target_key, company, recipient_email, status, sent_ref, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(target_key) DO UPDATE SET
+                    company = excluded.company,
+                    recipient_email = excluded.recipient_email,
+                    status = excluded.status,
+                    sent_ref = excluded.sent_ref,
+                    updated_at = excluded.updated_at
+                """,
+                (target_key, company, recipient_email, status, sent_ref, now),
+            )
+        return {
+            "target_key": target_key,
+            "company": company,
+            "recipient_email": recipient_email,
+            "status": status,
+            "sent_ref": sent_ref,
+            "updated_at": now,
+        }
+
+    def delete_outreach_status(self, target_key: str) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM api_outreach_status WHERE target_key = ?", (target_key,))

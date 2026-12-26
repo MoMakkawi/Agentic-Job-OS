@@ -8,9 +8,11 @@ from api.routes import (
     agents,
     applications,
     approvals,
+    config_mgmt,
     executions,
     jobs,
     logs,
+    outreach,
     schedules,
     system,
     workflows,
@@ -26,5 +28,7 @@ api_v1_router.include_router(applications.router)
 api_v1_router.include_router(approvals.router)
 api_v1_router.include_router(schedules.router)
 api_v1_router.include_router(logs.router)
+api_v1_router.include_router(outreach.router)
+api_v1_router.include_router(config_mgmt.router)
 
 __all__ = ["api_v1_router"]

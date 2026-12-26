@@ -19,6 +19,7 @@ from api.middleware.rate_limit import SlidingWindowRateLimiter
 from api.middleware.request_id import RequestMetrics
 from api.persistence.store import APIStore
 from api.security.auth import (
+    OWNER_PRINCIPAL,
     Principal,
     TokenAuthenticator,
     api_key_scheme,
@@ -26,9 +27,11 @@ from api.security.auth import (
 )
 from api.services.application_service import ApplicationQueryService
 from api.services.approval_service import ApprovalService
+from api.services.config_service import ConfigManagementService
 from api.services.execution_service import ExecutionService
 from api.services.job_service import JobQueryService
 from api.services.log_service import LogQueryService
+from api.services.outreach_service import OutreachDashboardService
 from api.services.registry import ExecutorFn, ServiceRegistry
 from api.services.schedule_service import ScheduleService
 from api.services.system_service import SystemService
@@ -56,6 +59,8 @@ class AppContainer:
     job_service: JobQueryService
     application_service: ApplicationQueryService
     log_service: LogQueryService
+    outreach_service: OutreachDashboardService
+    config_service: ConfigManagementService
     started_monotonic: float
 
 
@@ -109,6 +114,7 @@ def build_container(
         request_metrics=request_metrics,
         started_monotonic=started_monotonic,
         worker=worker,
+        execution_service=execution_service,
     )
     approval_service = ApprovalService(store=store)
     schedule_service = ScheduleService(
@@ -116,7 +122,7 @@ def build_container(
         store=store,
         registry=registry,
     )
-    job_service = JobQueryService(db_path=db_path)
+    job_service = JobQueryService(db_path=db_path, app_config=app_config)
     application_service = ApplicationQueryService(db_path=db_path)
 
     log_path = (
@@ -125,6 +131,13 @@ def build_container(
         else str(DEFAULT_LOG_PATH)
     )
     log_service = LogQueryService(store=store, pipeline_log_path=log_path or None)
+    outreach_service = OutreachDashboardService(
+        app_config=app_config,
+        storage=storage,
+        store=store,
+        runtime_dir=settings.runtime_dir,
+    )
+    config_service = ConfigManagementService(env_path=".env")
 
     return AppContainer(
         settings=settings,
@@ -143,6 +156,8 @@ def build_container(
         job_service=job_service,
         application_service=application_service,
         log_service=log_service,
+        outreach_service=outreach_service,
+        config_service=config_service,
         started_monotonic=started_monotonic,
     )
 
@@ -170,6 +185,16 @@ def get_current_principal(
         raw_token = bearer.credentials
     elif api_key:
         raw_token = api_key
+
+    # Single-user local workbench: allow tokenless access in development mode.
+    if not raw_token:
+        if container.settings.env == "development":
+            return OWNER_PRINCIPAL
+        raise UnauthorizedError(
+            "INVALID_CREDENTIALS",
+            "Missing or invalid API authentication token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     principal = container.authenticator.authenticate(raw_token)
     if principal is None:

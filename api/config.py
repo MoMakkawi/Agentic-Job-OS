@@ -10,6 +10,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _DEV_DEFAULT_ORIGINS = [
     "http://localhost:3000",
     "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
 ]
 
 
@@ -31,7 +33,8 @@ class APISettings(BaseSettings):
     log_file: Optional[str] = None
     runtime_dir: Optional[str] = None
 
-    # Authentication tokens (hashed in memory on startup; never exposed)
+    # Single-user authentication token (legacy role tokens kept as fallbacks)
+    api_token: str = ""
     admin_token: str = ""
     operator_token: str = ""
     read_token: str = ""
@@ -70,20 +73,24 @@ class APISettings(BaseSettings):
         return self.env == "development"
 
     @property
+    def effective_token(self) -> str:
+        for candidate in (self.api_token, self.admin_token, self.operator_token, self.read_token):
+            val = (candidate or "").strip()
+            if val:
+                return val
+        return ""
+
+    @property
     def has_any_token(self) -> bool:
-        return bool(
-            (self.admin_token or "").strip()
-            or (self.operator_token or "").strip()
-            or (self.read_token or "").strip()
-        )
+        return bool(self.effective_token)
 
     def validate_runtime_security(self) -> None:
         """Fail closed in production when auth tokens or CORS are misconfigured."""
         if self.env == "production":
             if not self.has_any_token:
                 raise RuntimeError(
-                    "Production startup blocked: configure at least one API token "
-                    "(JOBOS_API_ADMIN_TOKEN, JOBOS_API_OPERATOR_TOKEN, or JOBOS_API_READ_TOKEN)."
+                    "Production startup blocked: configure JOBOS_API_TOKEN "
+                    "(or legacy JOBOS_API_ADMIN_TOKEN)."
                 )
             if "*" in self.cors_origins_list:
                 raise RuntimeError(

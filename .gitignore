@@ -27,3 +27,7 @@ __pycache__/
 .deepeval/
 .venv/
 venv/
+
+# Frontend dashboard build & deps
+dashboard/node_modules/
+dashboard/dist/

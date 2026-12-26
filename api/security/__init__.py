@@ -1,12 +1,13 @@
-"""API security primitives: authentication, RBAC scopes, and secret redaction."""
+"""API security primitives: single-owner authentication and secret redaction."""
 
 from api.security.auth import (
-    ROLE_SCOPES,
+    OWNER_PRINCIPAL,
     SCOPE_ADMIN,
     SCOPE_AGENTS_RUN,
     SCOPE_APPROVALS_READ,
     SCOPE_APPROVALS_WRITE,
     SCOPE_EXECUTIONS_WRITE,
+    SCOPE_OWNER,
     SCOPE_READ,
     SCOPE_SCHEDULES_WRITE,
     SCOPE_WORKFLOWS_RUN,
@@ -18,13 +19,14 @@ from api.security.auth import (
 from api.security.redaction import redact_string, redact_value
 
 __all__ = [
+    "OWNER_PRINCIPAL",
     "Principal",
-    "ROLE_SCOPES",
     "SCOPE_ADMIN",
     "SCOPE_AGENTS_RUN",
     "SCOPE_APPROVALS_READ",
     "SCOPE_APPROVALS_WRITE",
     "SCOPE_EXECUTIONS_WRITE",
+    "SCOPE_OWNER",
     "SCOPE_READ",
     "SCOPE_SCHEDULES_WRITE",
     "SCOPE_WORKFLOWS_RUN",

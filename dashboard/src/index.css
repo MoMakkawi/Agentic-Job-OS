@@ -1,0 +1,82 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+
+  /* Reset @tailwindcss/forms vertical padding so fixed-height controls never clip text */
+  select,
+  [type='text'],
+  [type='search'],
+  [type='password'],
+  [type='email'],
+  [type='number'] {
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  select option {
+    background-color: #0d1117;
+    color: #e6edf3;
+  }
+}
+
+@layer components {
+  .ui-input {
+    @apply h-8 px-3 py-0 rounded-sm bg-canvas border border-border font-body text-[13px] leading-normal text-on-canvas placeholder:text-on-surface-secondary hover:border-border-strong focus:border-primary focus:ring-0 transition-colors;
+  }
+
+  .ui-form-input {
+    @apply h-9 px-3 py-0 rounded-sm bg-surface border border-border font-body text-[13px] leading-normal text-on-canvas placeholder:text-on-surface-secondary hover:border-border-strong focus:border-primary focus:ring-0 transition-colors;
+  }
+
+  .ui-select {
+    @apply h-8 pl-3 pr-8 py-0 rounded-sm bg-canvas border border-border font-body text-[13px] leading-normal text-on-canvas hover:border-border-strong focus:border-primary focus:ring-0 cursor-pointer transition-colors;
+    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3e%3cpath stroke='%238B949E' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3e%3c/svg%3e");
+    background-position: right 0.5rem center;
+    background-repeat: no-repeat;
+    background-size: 1rem 1rem;
+  }
+
+  .ui-segment-group {
+    @apply inline-flex items-center p-0.5 rounded-sm bg-canvas border border-border gap-0.5;
+  }
+
+  .ui-segment-btn {
+    @apply h-7 px-2.5 rounded-xs font-label text-[12px] leading-none inline-flex items-center whitespace-nowrap transition-colors border border-transparent text-on-surface-secondary hover:text-on-canvas;
+  }
+
+  .ui-segment-btn-active {
+    @apply bg-surface-subtle text-on-canvas shadow-sm border-border-strong hover:text-on-canvas;
+  }
+
+  .ui-checkbox {
+    @apply w-3.5 h-3.5 rounded-xs bg-canvas border border-border-strong text-primary focus:ring-0 focus:ring-offset-0 cursor-pointer shrink-0;
+  }
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.word-doc {
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+/* Flat dark-mode scrollbars matching GitHub / Linear console aesthetic */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #010409;
+}
+::-webkit-scrollbar-thumb {
+  background: #21262d;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #30363d;
+}

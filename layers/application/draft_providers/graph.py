@@ -236,3 +236,183 @@ class GraphDraftProvider:
                 )
 
         return draft_id
+
+
+GRAPH_SEND_MAIL_URL = "https://graph.microsoft.com/v1.0/me/sendMail"
+
+
+class GraphMailSender:
+    """Sends a human-reviewed outreach email via Microsoft Graph (`Mail.Send`) or SMTP fallback.
+
+    Kept strictly separate from `GraphDraftProvider` so automated `/swarm` runs remain drafts-only.
+    """
+
+    def __init__(
+        self,
+        *,
+        client_id: Optional[str] = None,
+        client_id_env: str = "MS_CLIENT_ID",
+        token_cache_path: str | Path = "data/runtime/ms_token_cache.bin",
+        authority: str = AUTHORITY,
+        account_address: str = "",
+        timeout_sec: float = 30.0,
+    ) -> None:
+        self.client_id = client_id
+        self.client_id_env = client_id_env or "MS_CLIENT_ID"
+        self.token_cache_path = Path(token_cache_path)
+        self.authority = authority or AUTHORITY
+        self.scopes = ["Mail.Send", "Mail.ReadWrite"]
+        self.account_address = (account_address or "").strip()
+        self.timeout_sec = float(timeout_sec)
+
+    def _acquire_send_token(self) -> str:
+        cid = (self.client_id or os.getenv(self.client_id_env) or "").strip()
+        if not cid:
+            raise DraftProviderError(
+                f"Missing Microsoft Graph client ID (set {self.client_id_env} in .env)."
+            )
+        try:
+            import msal
+        except ImportError as exc:
+            raise DraftProviderError("Missing dependency 'msal'. Install with `pip install msal`.") from exc
+
+        cache = msal.SerializableTokenCache()
+        if self.token_cache_path.exists():
+            try:
+                cache.deserialize(self.token_cache_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                raise DraftProviderError(
+                    f"Failed to read MSAL token cache at {self.token_cache_path}: {exc}"
+                ) from exc
+
+        app = msal.PublicClientApplication(cid, authority=self.authority, token_cache=cache)
+        accounts = app.get_accounts(username=self.account_address) if self.account_address else []
+        if not accounts:
+            accounts = app.get_accounts() or []
+        if not accounts:
+            raise DraftProviderError(
+                f"No cached Microsoft account found at {self.token_cache_path}. "
+                "Authorize Microsoft Graph first or configure SMTP_* variables in .env."
+            )
+        result = app.acquire_token_silent(self.scopes, account=accounts[0])
+        if result and "access_token" in result:
+            if getattr(cache, "has_state_changed", False):
+                self.token_cache_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.token_cache_path.with_suffix(
+                    f"{self.token_cache_path.suffix}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
+                )
+                tmp.write_text(cache.serialize(), encoding="utf-8")
+                os.replace(tmp, self.token_cache_path)
+            return str(result["access_token"])
+
+        hint = ""
+        if isinstance(result, dict):
+            hint = str(result.get("error_description") or result.get("error") or "").strip()
+        raise DraftProviderError(
+            "Microsoft Graph token lacks Mail.Send permission"
+            + (f" ({hint})" if hint else "")
+            + ". Re-authorize with Mail.Send scope or configure SMTP_HOST / SMTP_USERNAME / SMTP_PASSWORD in .env."
+        )
+
+    def _send_via_smtp(self, draft: EmailDraft) -> str:
+        import smtplib
+        from email.message import EmailMessage
+        from email.policy import SMTP
+
+        smtp_host = (os.getenv("SMTP_HOST") or "").strip()
+        smtp_user = (os.getenv("SMTP_USERNAME") or os.getenv("IMAP_USERNAME") or "").strip()
+        smtp_pass = (os.getenv("SMTP_PASSWORD") or os.getenv("IMAP_PASSWORD") or "").strip()
+        smtp_port = int((os.getenv("SMTP_PORT") or "587").strip() or "587")
+        if not smtp_host or not smtp_user or not smtp_pass:
+            raise DraftProviderError("SMTP fallback is not configured (SMTP_HOST/SMTP_USERNAME/SMTP_PASSWORD).")
+
+        msg = EmailMessage(policy=SMTP)
+        msg["From"] = (draft.from_address or smtp_user).strip()
+        msg["To"] = ", ".join(draft.all_recipients)
+        msg["Subject"] = draft.subject.strip()
+        msg.set_content(draft.body, subtype="plain", charset="utf-8")
+        for att_path in draft.attachments:
+            filename, content_type, data = read_attachment_file(att_path)
+            maintype, _, subtype = content_type.partition("/")
+            msg.add_attachment(
+                data,
+                maintype=maintype or "application",
+                subtype=subtype or "octet-stream",
+                filename=filename,
+            )
+
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=self.timeout_sec) as server:
+            server.ehlo()
+            server.starttls()
+            server.ehlo()
+            server.login(smtp_user, smtp_pass)
+            server.send_message(msg)
+        return f"smtp:{uuid.uuid4().hex[:12]}"
+
+    def send_mail(self, draft: EmailDraft) -> tuple[str, str]:
+        """Send `draft` and return `(provider_used, message_ref)`."""
+        prepared_attachments: list[dict[str, str]] = []
+        for att_path in draft.attachments:
+            filename, content_type, data = read_attachment_file(att_path)
+            if len(data) > _MAX_INLINE_ATTACHMENT_BYTES:
+                raise DraftProviderError(
+                    f"Attachment '{filename}' ({len(data)} bytes) exceeds Graph inline limit (3 MB)."
+                )
+            prepared_attachments.append(
+                {
+                    "@odata.type": "#microsoft.graph.fileAttachment",
+                    "name": filename,
+                    "contentType": content_type,
+                    "contentBytes": base64.b64encode(data).decode("ascii"),
+                }
+            )
+
+        smtp_host = (os.getenv("SMTP_HOST") or "").strip()
+        graph_err: Optional[Exception] = None
+        try:
+            token = self._acquire_send_token()
+            import requests
+
+            message_obj: dict[str, object] = {
+                "subject": draft.subject,
+                "body": {"contentType": "Text", "content": draft.body},
+                "toRecipients": [
+                    {"emailAddress": {"address": addr}} for addr in draft.all_recipients
+                ],
+            }
+            if prepared_attachments:
+                message_obj["attachments"] = prepared_attachments
+
+            resp = requests.post(
+                GRAPH_SEND_MAIL_URL,
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json={"message": message_obj, "saveToSentItems": True},
+                timeout=self.timeout_sec,
+            )
+            if 200 <= int(getattr(resp, "status_code", 0)) < 300:
+                return "graph", f"graph-sent:{uuid.uuid4().hex[:12]}"
+
+            detail = ""
+            try:
+                body = resp.json()
+                if isinstance(body, dict):
+                    err = body.get("error") or {}
+                    detail = (
+                        str(err.get("message") or err.get("code") or "")
+                        if isinstance(err, dict)
+                        else str(err)
+                    )
+            except Exception:
+                detail = str(getattr(resp, "text", "") or "")[:200]
+            raise DraftProviderError(
+                f"Microsoft Graph sendMail failed (HTTP {resp.status_code}): {detail or 'unknown error'}"
+            )
+        except Exception as exc:
+            graph_err = exc
+            if smtp_host:
+                return "smtp", self._send_via_smtp(draft)
+            if isinstance(exc, DraftProviderError):
+                raise
+            raise DraftProviderError(f"Microsoft Graph sendMail failed: {exc}") from exc
+
+        raise DraftProviderError(str(graph_err or "Failed to send email."))

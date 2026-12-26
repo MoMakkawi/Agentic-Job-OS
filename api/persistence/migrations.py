@@ -139,6 +139,22 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             """,
         ],
     ),
+    (
+        2,
+        "create_api_outreach_status",
+        [
+            """
+            CREATE TABLE IF NOT EXISTS api_outreach_status (
+                target_key TEXT PRIMARY KEY,
+                company TEXT NOT NULL,
+                recipient_email TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                sent_ref TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            )
+            """,
+        ],
+    ),
 ]
 
 LATEST_SCHEMA_VERSION = MIGRATIONS[-1][0] if MIGRATIONS else 0

@@ -8,7 +8,7 @@
 ![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![Scrapling](https://img.shields.io/badge/Scraper-Scrapling-0E7490)
 ![SQLite WAL](https://img.shields.io/badge/Storage-SQLite%20WAL-003B57?logo=sqlite&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-279%20passing-16A34A)
+![Tests](https://img.shields.io/badge/Tests-284%20passing-16A34A)
 ![Human in the Loop](https://img.shields.io/badge/Mode-Human--in--the--Loop-4F46E5)
 
 A local-first, **human-in-the-loop** job search operating system built on a modular layered architecture. It combines configurable multi-source job discovery over **[Scrapling](https://github.com/D4Vinci/Scrapling)**, rule-based cleaning, offline CV scoring, LLM-assisted motivation letters, proactive outreach drafts, and a versioned **FastAPI REST API** — **without ever auto-applying or auto-sending emails**.
@@ -153,18 +153,25 @@ python main.py stop                                 # Graceful stop from another
 
 *(Legacy Markdown letters are also available via `python main.py draft`. Pass `--help` to any subcommand for all flags.)*
 
-### 3. REST API Server
+### 3. REST API & Web Dashboard
 
 ```powershell
-# Generate role-based API tokens (reader / operator / admin) and paste into .env
+# Optional: generate a single-owner API token (needed in production mode)
 python -m api.security.keygen
 
-# Start the FastAPI server (embedded SQLite worker + scheduler)
+# Build the React + Tailwind Stitch dashboard (served automatically by FastAPI)
+cd dashboard
+npm install
+npm run build
+cd ..
+
+# Start the FastAPI server (serves both /api/v1/ and the built dashboard on :8000)
 python -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
+- **Dashboard UI:** `http://127.0.0.1:8000` (or run `cd dashboard && npm run dev` for Vite hot-reload on `http://localhost:3000`)
 - **Swagger UI (development only):** `http://127.0.0.1:8000/docs`
-- **Full API reference, auth scopes, examples, Tailscale & Docker Compose deployment:** [docs/API.md](docs/API.md)
+- **Full API reference, auth, Tailscale & Docker Compose deployment:** [docs/API.md](docs/API.md)
 
 ## Workbench UI (Stitch Designs)
 

@@ -941,3 +941,49 @@ def test_parallel_agentic_service_and_models_cli(tmp_path: Path, capsys):
     assert main_mod.main(["agent", "models", "--config", str(app_yaml)]) == 0
     models_out = capsys.readouterr().out
     assert "LIVE MODELS: ragarenn" in models_out
+
+
+def test_select_target_jobs_prefers_exact_sqlite_id_over_substring(tmp_path: Path):
+    """Regression: numeric SQLite row IDs (e.g. '4181') must not substring-match unrelated URLs (e.g. hw-83194181)."""
+    from shared.models import SearchConfig
+
+    db_path = tmp_path / "jobs.db"
+    storage = JobStorage(db_path)
+    storage.insert_job(
+        make_job(
+            job_id="hw-86054672",
+            company="MIGSO-PCUBED",
+            title="Ingénieur Projets PMO",
+            url="https://www.hellowork.com/fr-fr/emplois/86054672.html",
+        )
+    )
+    storage.insert_job(
+        make_job(
+            job_id="hw-83191",
+            company="KPMG",
+            title="Consultant Manager",
+            url="https://www.hellowork.com/fr-fr/emplois/83191.html",
+        )
+    )
+    storage.insert_job(
+        make_job(
+            job_id="hw-999900",
+            company="NoiseCorp",
+            title="Other Role",
+            url="https://www.hellowork.com/fr-fr/emplois/999900.html",
+        )
+    )
+
+    svc = AgenticService(SearchConfig(), storage)
+
+    # Row id=1 is MIGSO-PCUBED, even though KPMG's job_id/url contains '1'
+    picked = svc.select_target_jobs(job_identifier="1")
+    assert len(picked) == 1
+    assert picked[0].company == "MIGSO-PCUBED"
+
+    picked_hash = svc.select_target_jobs(job_identifier="#1")
+    assert len(picked_hash) == 1
+    assert picked_hash[0].company == "MIGSO-PCUBED"
+
+    # Non-existent numeric ID must NOT fall back to URL substring ('9999' in '999900')
+    assert svc.select_target_jobs(job_identifier="9999") == []

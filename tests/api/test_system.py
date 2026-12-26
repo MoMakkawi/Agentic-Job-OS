@@ -46,19 +46,19 @@ def test_readiness_returns_503_when_database_unavailable(make_client):
 
 
 def test_status_and_metrics_require_auth(make_client):
-    client, _cfg, _ = make_client(seed=True)
-    with client:
-        assert client.get("/api/v1/system/status").status_code == 401
-        assert client.get("/api/v1/system/metrics").status_code == 401
+    prod_client, _pcfg, _ = make_client(settings_overrides={"env": "production"}, seed=True)
+    with prod_client:
+        assert prod_client.get("/api/v1/system/status").status_code == 401
+        assert prod_client.get("/api/v1/system/metrics").status_code == 401
 
-        st = client.get("/api/v1/system/status", headers=auth_headers(READ_TOKEN))
+        st = prod_client.get("/api/v1/system/status", headers=auth_headers(READ_TOKEN))
         assert st.status_code == 200
         st_body = st.json()
         assert st_body["database"]["connected"] is True
         assert st_body["pipeline"]["status_counts"]["SHORTLISTED"] == 1
         assert "token" not in str(st_body).lower()
 
-        met = client.get("/api/v1/system/metrics", headers=auth_headers(READ_TOKEN))
+        met = prod_client.get("/api/v1/system/metrics", headers=auth_headers(READ_TOKEN))
         assert met.status_code == 200
         met_body = met.json()
         assert met_body["http"]["total_requests"] >= 1

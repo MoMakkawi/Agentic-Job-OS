@@ -23,3 +23,11 @@ class LogEntry(BaseModel):
 class LogListResponse(BaseModel):
     items: list[LogEntry]
     pagination: PaginationMeta
+
+
+class LogStatsResponse(BaseModel):
+    total_24h: int = 0
+    errors_warnings: int = 0
+    active_swarm_runs: int = 0
+    success_rate: float = 100.0
+    sources: list[str] = Field(default_factory=list)

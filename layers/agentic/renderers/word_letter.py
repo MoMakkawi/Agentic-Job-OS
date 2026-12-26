@@ -385,7 +385,12 @@ def _append_inline_items(
             _set_run_font(run, font_name, font_size_pt, text_rgb)
 
 
-def _atomic_save_docx(doc: Document, target_path: Path) -> Path:
+def _atomic_save_docx(
+    doc: Document,
+    target_path: Path,
+    *,
+    allow_pending_fallback: bool = True,
+) -> Path:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = target_path.parent / f".{target_path.stem}.tmp.docx"
     pending_path = target_path.parent / f"{target_path.stem}.pending.docx"
@@ -394,6 +399,12 @@ def _atomic_save_docx(doc: Document, target_path: Path) -> Path:
         os.replace(str(tmp_path), str(target_path))
         return target_path
     except PermissionError:
+        if not allow_pending_fallback:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         logger.warning(
             "'%s' is currently locked (open in Word). Saved to '%s' instead.",
             target_path,
@@ -422,6 +433,7 @@ class WordLetterRenderer:
         target_language: str = "en",
         layout: Optional[LayoutMetrics] = None,
         date_override: Optional[datetime] = None,
+        allow_pending_fallback: bool = True,
     ) -> tuple[Path, LayoutMetrics]:
         metrics = layout or self.measure(draft, contact)
         styling = self.styling
@@ -599,5 +611,7 @@ class WordLetterRenderer:
             r_sig_name = p_sig_name.add_run(contact.full_name.strip())
             _set_run_font(r_sig_name, font_name, metrics.font_size_pt, primary_rgb, bold=True)
 
-        saved_path = _atomic_save_docx(doc, Path(output_path))
+        saved_path = _atomic_save_docx(
+            doc, Path(output_path), allow_pending_fallback=allow_pending_fallback
+        )
         return saved_path, metrics
