@@ -181,6 +181,7 @@ class SearchConfig:
     easy_apply_only: bool = False
     cv_path: str = "./cv/my_cv.md"
     cv_paths: dict[str, str] = field(default_factory=dict)
+    cv_pdf_filename: str = "MAKKAWI_Mohamad_CV.pdf"
     min_match_score: int = 70
     scraper: ScraperSettings = field(default_factory=ScraperSettings)
     dedup: DedupSettings = field(default_factory=DedupSettings)
@@ -443,6 +444,7 @@ def load_config(
         }
         if isinstance(raw.get("cv_paths"), dict)
         else {},
+        cv_pdf_filename=str(raw.get("cv_pdf_filename", "MAKKAWI_Mohamad_CV.pdf") or "MAKKAWI_Mohamad_CV.pdf").strip(),
         min_match_score=int(raw.get("min_match_score", 70)),
         scraper=ScraperSettings(
             min_delay_sec=float(scraper_raw.get("min_delay_sec", 1.5)),

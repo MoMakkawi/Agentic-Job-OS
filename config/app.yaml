@@ -57,10 +57,11 @@ agentic_path: "agentic.yaml"
 
 # Point these to your actual CV files (.tex, .pdf, .md, or .txt).
 # `cv_path` is the default/fallback; `cv_paths` enables language-matched scoring & letter drafting.
-cv_path: "data/latex CVs/MAKKAWI_Mohamad_CV_en/main.tex"
+cv_path: "data/latex CVs/en/main.tex"
 cv_paths:
-  en: "data/latex CVs/MAKKAWI_Mohamad_CV_en/main.tex"
-  fr: "data/latex CVs/MAKKAWI_Mohamad_CV_fr/main.tex"
+  en: "data/latex CVs/en/main.tex"
+  fr: "data/latex CVs/fr/main.tex"
+cv_pdf_filename: "MAKKAWI_Mohamad_CV.pdf"
 
 # Minimum match score (0-100) to shortlist a job and generate a motivation letter
 min_match_score: 70

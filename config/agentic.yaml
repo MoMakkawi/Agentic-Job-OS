@@ -103,3 +103,42 @@ motivation_letter:
 cv_tailoring:
   enabled: false
   output_dir: "data/tailored_cvs"
+
+# Proactive French-market outreach via Antigravity CLI swarm (drafts only, never sends)
+outreach:
+  enabled: true
+  daily_limit: 5
+  lookback_days: 30
+  word_count_range: [80, 120]
+  languages: ["fr", "en"]
+  default_provider: "graph"
+  default_account: "hotmail"
+  output_json: "data/runtime/swarm_outreach.json"
+  eml_output_dir: "data/drafts"
+  agy_command: "agy"
+  agy_timeout_sec: 900
+  prompt_template: "config/outreach_prompt.md"
+  extra_instructions: ""
+  attachments:
+    attach_cv: true
+    cv_files:
+      fr: "data/latex CVs/fr/MAKKAWI_Mohamad_CV.pdf"
+      en: "data/latex CVs/en/MAKKAWI_Mohamad_CV.pdf"
+      default: "data/latex CVs/en/MAKKAWI_Mohamad_CV.pdf"
+    attach_motivation_letter: true
+    letter_output_dir: "data/letters/outreach"
+  accounts:
+    hotmail:
+      address: "momakkawi@hotmail.com"
+      provider: "graph"
+      client_id_env: "MS_CLIENT_ID"
+      token_cache: "data/runtime/ms_token_cache.bin"
+    # Add other accounts later by alias, e.g.:
+    # gmail:
+    #   address: "you@gmail.com"
+    #   provider: "imap"
+    #   imap_host: "imap.gmail.com"
+    #   imap_port: 993
+    #   username_env: "GMAIL_USERNAME"
+    #   password_env: "GMAIL_APP_PASSWORD"
+    #   drafts_folder: "[Gmail]/Drafts"

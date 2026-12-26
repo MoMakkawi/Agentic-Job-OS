@@ -15,6 +15,7 @@ from cli.commands import draft as draft_cmd
 from cli.commands import score as score_cmd
 from cli.commands import scrape as scrape_cmd
 from cli.commands import stop as stop_cmd
+from cli.commands import swarm as swarm_cmd
 from cli.commands import track as track_cmd
 from cli.common import load_cli_config, open_existing_db
 from layers.cleaning.service import CleaningService
@@ -25,7 +26,7 @@ from shared.db import JobStorage
 from shared.logging import configure_logging
 from shared.models import RunStats, SearchConfig
 
-SUBCOMMANDS = frozenset({"scrape", "clean", "score", "profile", "draft", "track", "agent", "stop"})
+SUBCOMMANDS = frozenset({"scrape", "clean", "score", "profile", "draft", "track", "agent", "swarm", "stop"})
 
 # Ensure French accents and symbols print cleanly in Windows PowerShell/cmd.
 if hasattr(sys.stdout, "reconfigure"):
@@ -46,6 +47,7 @@ def build_subcommand_parser() -> argparse.ArgumentParser:
     draft_cmd.register_parser(sub)
     track_cmd.register_parser(sub)
     agent_cmd.register_parser(sub)
+    swarm_cmd.register_parser(sub)
     stop_cmd.register_parser(sub)
     return parser
 
@@ -117,6 +119,8 @@ def _is_long_running_subcommand(args: argparse.Namespace) -> bool:
         return True
     if cmd == "agent":
         return getattr(args, "agent_action", "") == "letter"
+    if cmd == "swarm":
+        return not bool(getattr(args, "scheduled", False))
     return False
 
 

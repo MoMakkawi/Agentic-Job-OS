@@ -15,5 +15,9 @@ rapidfuzz>=3.9.0
 # anthropic>=0.40.0
 # ollama>=0.3.0
 
+# Outreach draft providers (Microsoft Graph)
+msal>=1.28.0
+requests>=2.31.0
+
 # Testing
 pytest>=8.0.0

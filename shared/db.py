@@ -9,7 +9,7 @@ import re
 import sqlite3
 import threading
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -18,6 +18,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from shared.models import JobOffer, JobStatus, RunStats
+from shared.text import norm
 
 TRACKER_COLUMNS = (
     "status",
@@ -124,6 +125,29 @@ def _parse_iso_date(raw: str) -> Optional[datetime]:
         return datetime.strptime(m.group(1), "%Y-%m-%d").replace(tzinfo=timezone.utc)
     except ValueError:
         return None
+
+
+def _parse_iso_datetime(raw: str) -> Optional[datetime]:
+    txt = (raw or "").strip()
+    if not txt:
+        return None
+    if txt.endswith("Z"):
+        txt = txt[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(txt)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        return _parse_iso_date(raw)
+
+
+def _norm_company_key(company: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", norm(company or "")).strip()
+
+
+def _norm_email_key(email: str) -> str:
+    return (email or "").strip().lower()
 
 
 def _atomic_replace(tmp_path: Path, target_path: Path, pending_path: Path) -> Path:
@@ -419,6 +443,35 @@ class JobStorage:
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_agent_artifacts_url_type ON agent_artifacts(job_url, artifact_type)"
+            )
+
+            # Proactive outreach ledger: strict dedup/cooldown tracking for drafted emails.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS outreach_ledger (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    company TEXT NOT NULL,
+                    company_norm TEXT NOT NULL,
+                    recipient_email TEXT NOT NULL,
+                    email_norm TEXT NOT NULL,
+                    target_role TEXT NOT NULL DEFAULT '',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    hook TEXT NOT NULL DEFAULT '',
+                    subject TEXT NOT NULL DEFAULT '',
+                    language TEXT NOT NULL DEFAULT '',
+                    provider TEXT NOT NULL DEFAULT '',
+                    account_alias TEXT NOT NULL DEFAULT '',
+                    draft_ref TEXT NOT NULL DEFAULT '',
+                    word_count INTEGER NOT NULL DEFAULT 0,
+                    drafted_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_outreach_company_ts ON outreach_ledger(company_norm, drafted_at DESC)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_outreach_email_ts ON outreach_ledger(email_norm, drafted_at DESC)"
             )
 
     @staticmethod
@@ -1475,3 +1528,129 @@ class JobStorage:
                 "SELECT artifact_type, COUNT(*) AS cnt FROM agent_artifacts GROUP BY artifact_type"
             ).fetchall()
         return {str(r["artifact_type"]): int(r["cnt"]) for r in rows}
+
+    # ------------------------------------------------------------------
+    # Proactive outreach dedup / cooldown ledger
+    # ------------------------------------------------------------------
+
+    def is_outreach_on_cooldown(
+        self,
+        *,
+        company: str = "",
+        recipient_email: str = "",
+        lookback_days: int = 30,
+        now: Optional[datetime] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Return the most recent matching outreach ledger row within `lookback_days`, else None."""
+        if int(lookback_days) <= 0:
+            return None
+        comp_key = _norm_company_key(company)
+        email_key = _norm_email_key(recipient_email)
+        if not comp_key and not email_key:
+            return None
+
+        clauses: list[str] = []
+        params: list[Any] = []
+        if comp_key:
+            clauses.append("company_norm = ?")
+            params.append(comp_key)
+        if email_key:
+            clauses.append("email_norm = ?")
+            params.append(email_key)
+
+        ref_now = now or datetime.now(timezone.utc)
+        if ref_now.tzinfo is None:
+            ref_now = ref_now.replace(tzinfo=timezone.utc)
+        cutoff = ref_now.astimezone(timezone.utc) - timedelta(days=int(lookback_days))
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, company, company_norm, recipient_email, email_norm,
+                       target_role, source_url, subject, language, provider,
+                       account_alias, draft_ref, word_count, drafted_at
+                FROM outreach_ledger
+                WHERE {' OR '.join(clauses)}
+                ORDER BY drafted_at DESC, id DESC
+                """,
+                params,
+            ).fetchall()
+
+        for row in rows:
+            dt = _parse_iso_datetime(str(row["drafted_at"] or ""))
+            if dt is None or dt < cutoff:
+                continue
+            comp_hit = bool(comp_key and str(row["company_norm"]) == comp_key)
+            email_hit = bool(email_key and str(row["email_norm"]) == email_key)
+            if comp_hit and email_hit:
+                match_on = "both"
+            elif comp_hit:
+                match_on = "company"
+            else:
+                match_on = "email"
+            return {
+                "id": int(row["id"]),
+                "company": str(row["company"]),
+                "recipient_email": str(row["recipient_email"]),
+                "target_role": str(row["target_role"] or ""),
+                "source_url": str(row["source_url"] or ""),
+                "draft_ref": str(row["draft_ref"] or ""),
+                "drafted_at": str(row["drafted_at"] or ""),
+                "match_on": match_on,
+            }
+        return None
+
+    def record_outreach_draft(
+        self,
+        *,
+        company: str,
+        recipient_email: str,
+        target_role: str = "",
+        source_url: str = "",
+        hook: str = "",
+        subject: str = "",
+        language: str = "",
+        provider: str = "",
+        account_alias: str = "",
+        draft_ref: str = "",
+        word_count: int = 0,
+        drafted_at: Optional[str] = None,
+    ) -> int:
+        """Record a saved outreach draft in the cooldown ledger and return its row id."""
+        ts = drafted_at or _utc_now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO outreach_ledger (
+                    company, company_norm, recipient_email, email_norm,
+                    target_role, source_url, hook, subject, language,
+                    provider, account_alias, draft_ref, word_count, drafted_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    (company or "").strip(),
+                    _norm_company_key(company),
+                    (recipient_email or "").strip(),
+                    _norm_email_key(recipient_email),
+                    (target_role or "").strip(),
+                    (source_url or "").strip(),
+                    (hook or "").strip(),
+                    (subject or "").strip(),
+                    (language or "").strip().lower(),
+                    (provider or "").strip().lower(),
+                    (account_alias or "").strip().lower(),
+                    str(draft_ref or ""),
+                    int(word_count or 0),
+                    ts,
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def get_outreach_history(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Return recent outreach ledger records ordered newest-first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM outreach_ledger ORDER BY drafted_at DESC, id DESC LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+        return [dict(r) for r in rows]

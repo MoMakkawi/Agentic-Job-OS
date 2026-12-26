@@ -6,7 +6,7 @@
 
 - **Branch:** `main`
 - **Last updated:** 2026-12-25
-- **Test baseline:** All 227 unit/integration tests passing (`python -m pytest -q`)
+- **Test baseline:** All 252 unit/integration tests passing (`python -m pytest -q`)
 - **Runtime:** Python 3.12.5, 12 CPUs, `rapidfuzz 4.0.1`, `scikit-learn 1.6.1`, `ollama 0.6.0`, `python-docx 1.2.0`, SQLite WAL (`data/jobs.db`)
 
 ## Architecture Snapshot (Extensible Modular Layered Layout)
@@ -198,6 +198,14 @@
     - Wired stop checks, interruptible sleeps, future cancellation, and client-close cancel hooks into Layer 1 scraping (`layers/scraping/{base,service,utils/concurrency}.py`), Agentic layer (`layers/agentic/{models,service,agents/motivation_letter,providers/*}.py`), Layer 2a cleaning (`layers/cleaning/service.py`), Layer 2b scoring (`layers/scoring/{prescore,service}.py`), Layer 3 drafting (`layers/application/service.py`), Layer 4 tracking (`layers/tracking/service.py`), and `shared/llm.py`. `FailoverProvider` never alerts or switches to Ollama on user cancellation.
     - Added 8 tests in `tests/test_run_control.py` (**227 total passing**).
 
+28. **Added Proactive French-Market Outreach Feature (`python main.py swarm`, Drafts Only)**
+    - Added `outreach:` config block in `config/agentic.yaml` (`enabled`, `daily_limit`, `lookback_days`, `word_count_range`, `languages`, `default_provider: "graph"`, `default_account: "hotmail"`, structured `accounts:` map supporting future aliases) and matching dataclasses/loader in `layers/agentic/config.py`.
+    - Added `RunAlreadyActiveError` and atomic PID-verified `single_run_lock` in `shared/control.py`, plus `outreach_ledger` table and dedup/cooldown helpers (`is_outreach_on_cooldown`, `record_outreach_draft`, `get_outreach_history`) in `shared/db.py`.
+    - Added `layers/application/draft_providers/` (`BaseDraftProvider` protocol + `GraphDraftProvider` using `https://login.microsoftonline.com/consumers` & `Mail.ReadWrite` only with `msal` token cache at `data/runtime/ms_token_cache.bin`, zero-auth `EmlDraftProvider` writing `X-Unsent: 1` `.eml` files to `data/drafts/`, and `ImapDraftProvider` appending to `Drafts` via `imaplib` with env-var credentials).
+    - Added `layers/application/outreach.py` (`build_swarm_prompt`, `run_agy_swarm`, `validate_outreach_payload`, `OutreachService`) and `cli/commands/swarm.py` registered in `cli/app.py` supporting `--scheduled`, `--dry-run`, `--limit`, `--provider`, `--account`, and `--lookback-days`. Logs structured events to `data/logs/pipeline.jsonl`; strictly uses `data/jobs.db` only as a dedup/cooldown ledger (untouched in `--dry-run`).
+    - Added `shared/cv_builder.py` (`build_latex_cv`, `ensure_cv_pdfs_up_to_date`): compiles changed LaTeX CVs in a temp directory (zero `.aux`/`.log` junk) into `<cv_folder>/MAKKAWI_Mohamad_CV.pdf`, auto-triggered at CLI startup (`cli/common.py`) and before outreach preflight. Updated `config/agentic.yaml` & `layers/agentic/config.py` defaults to point directly to `data/latex CVs/{fr,en}/MAKKAWI_Mohamad_CV.pdf`.
+    - Added `tests/test_swarm_outreach.py` and `tests/test_cv_builder.py`. Includes live `agy --output-format stream-json` progress streaming + `data/runtime/swarm_agy_last.log`, fail-fast provider & CV preflight, configurable `config/outreach_prompt.md` (`--prompt-file`, `--show-prompt`), `--from-json` reuse, and default-ON CV + `MotivationLetterAgent` one-page A4 `.docx` motivation letter attachments across Graph, EML, and IMAP. Did not modify `layers/cleaning/`, `layers/scoring/`, or `layers/agentic/renderers/`.
+
 ## Key Decisions & Gotchas
 
 - **CSV/XLSX exports:** User does not want `.csv`/`.xlsx` files generated during normal runs; `config.yaml` sets `export_tracker: false`. Code default in `StorageSettings` remains `True` so existing CLI tests stay compatible.
@@ -222,7 +230,7 @@ python main.py clean
 python main.py clean --restore language_requirement
 
 # Layer 2b — Profile & CV-based local scoring (zero LLM calls by default)
-python main.py profile init --cv "data\latex CVs\MAKKAWI_Mohamad_CV_en\main.tex"
+python main.py profile init --cv "data\latex CVs\en\main.tex"
 python main.py score
 python main.py score --verbose
 python main.py score --force

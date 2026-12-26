@@ -152,11 +152,103 @@ class CvTailoringConfig:
 
 
 @dataclass
+class OutreachAccountConfig:
+    alias: str
+    address: str = ""
+    provider: str = "graph"
+    client_id_env: str = "MS_CLIENT_ID"
+    token_cache: str = "data/runtime/ms_token_cache.bin"
+    authority: str = "https://login.microsoftonline.com/consumers"
+    scopes: list[str] = field(default_factory=lambda: ["Mail.ReadWrite"])
+    imap_host: str = ""
+    imap_port: int = 993
+    username_env: str = "IMAP_USERNAME"
+    password_env: str = "IMAP_PASSWORD"
+    drafts_folder: str = "Drafts"
+    output_dir: str = "data/drafts"
+
+
+def _default_outreach_accounts() -> dict[str, OutreachAccountConfig]:
+    return {
+        "hotmail": OutreachAccountConfig(
+            alias="hotmail",
+            address="momakkawi@hotmail.com",
+            provider="graph",
+            client_id_env="MS_CLIENT_ID",
+            token_cache="data/runtime/ms_token_cache.bin",
+        )
+    }
+
+
+def _default_outreach_cv_files() -> dict[str, str]:
+    return {
+        "fr": "data/latex CVs/fr/MAKKAWI_Mohamad_CV.pdf",
+        "en": "data/latex CVs/en/MAKKAWI_Mohamad_CV.pdf",
+        "default": "data/latex CVs/en/MAKKAWI_Mohamad_CV.pdf",
+    }
+
+
+@dataclass
+class OutreachAttachmentsConfig:
+    attach_cv: bool = True
+    cv_files: dict[str, str] = field(default_factory=_default_outreach_cv_files)
+    attach_motivation_letter: bool = True
+    letter_output_dir: str = "data/letters/outreach"
+
+    def resolve_cv_path(
+        self,
+        language: str = "",
+        override: Optional[str | Path] = None,
+    ) -> Optional[Path]:
+        if override is not None and str(override).strip():
+            return Path(override)
+        lang_key = (language or "").strip().lower()
+        for candidate_key in (lang_key, "default"):
+            val = (self.cv_files.get(candidate_key) or "").strip() if candidate_key else ""
+            if val:
+                return Path(val)
+        for val in self.cv_files.values():
+            clean = (val or "").strip()
+            if clean:
+                return Path(clean)
+        return None
+
+
+@dataclass
+class OutreachConfig:
+    enabled: bool = True
+    daily_limit: int = 5
+    lookback_days: int = 30
+    word_count_range: tuple[int, int] = (80, 120)
+    languages: list[str] = field(default_factory=lambda: ["fr", "en"])
+    default_provider: str = "graph"
+    default_account: str = "hotmail"
+    output_json: str = "data/runtime/swarm_outreach.json"
+    eml_output_dir: str = "data/drafts"
+    agy_command: str = "agy"
+    agy_timeout_sec: float = 900.0
+    prompt_template: str = "config/outreach_prompt.md"
+    extra_instructions: str = ""
+    attachments: OutreachAttachmentsConfig = field(default_factory=OutreachAttachmentsConfig)
+    accounts: dict[str, OutreachAccountConfig] = field(default_factory=_default_outreach_accounts)
+
+    def resolve_account(self, alias: Optional[str] = None) -> OutreachAccountConfig:
+        target = (alias or self.default_account or "").strip().lower()
+        if target in self.accounts:
+            return self.accounts[target]
+        available = ", ".join(sorted(self.accounts)) or "(none)"
+        raise ValueError(
+            f"Unknown outreach account alias '{target}'. Configured accounts: {available}."
+        )
+
+
+@dataclass
 class AgenticConfig:
     version: str = "1.0"
     llm: AgenticLLMConfig = field(default_factory=AgenticLLMConfig)
     motivation_letter: MotivationLetterConfig = field(default_factory=MotivationLetterConfig)
     cv_tailoring: CvTailoringConfig = field(default_factory=CvTailoringConfig)
+    outreach: OutreachConfig = field(default_factory=OutreachConfig)
     source_path: str = ""
     config_hash: str = ""
 
@@ -318,11 +410,103 @@ def load_agentic_config(
         output_dir=str(cv_raw.get("output_dir", "data/tailored_cvs") or "data/tailored_cvs").strip(),
     )
 
+    out_raw = raw.get("outreach") or {}
+    raw_wc = out_raw.get("word_count_range")
+    if isinstance(raw_wc, (list, tuple)) and len(raw_wc) == 2:
+        min_w = max(1, int(raw_wc[0]))
+        max_w = max(min_w, int(raw_wc[1]))
+        word_count_range = (min_w, max_w)
+    else:
+        word_count_range = (80, 120)
+
+    raw_langs = out_raw.get("languages")
+    if isinstance(raw_langs, list) and raw_langs:
+        out_languages = [str(x).strip().lower() for x in raw_langs if str(x or "").strip()]
+    else:
+        out_languages = ["fr", "en"]
+
+    out_accounts: dict[str, OutreachAccountConfig] = {}
+    raw_accounts = out_raw.get("accounts")
+    if isinstance(raw_accounts, dict) and raw_accounts:
+        for alias_key, acc_raw in raw_accounts.items():
+            if not isinstance(acc_raw, dict):
+                continue
+            alias_norm = str(alias_key).strip().lower()
+            if not alias_norm:
+                continue
+            raw_scopes = acc_raw.get("scopes")
+            scopes = (
+                [str(s).strip() for s in raw_scopes if str(s or "").strip()]
+                if isinstance(raw_scopes, list) and raw_scopes
+                else ["Mail.ReadWrite"]
+            )
+            out_accounts[alias_norm] = OutreachAccountConfig(
+                alias=alias_norm,
+                address=str(acc_raw.get("address", "") or "").strip(),
+                provider=str(acc_raw.get("provider", out_raw.get("default_provider", "graph")) or "graph").strip().lower(),
+                client_id_env=str(acc_raw.get("client_id_env", "MS_CLIENT_ID") or "MS_CLIENT_ID").strip(),
+                token_cache=str(acc_raw.get("token_cache", "data/runtime/ms_token_cache.bin") or "data/runtime/ms_token_cache.bin").strip(),
+                authority=str(acc_raw.get("authority", "https://login.microsoftonline.com/consumers") or "https://login.microsoftonline.com/consumers").strip(),
+                scopes=scopes,
+                imap_host=str(acc_raw.get("imap_host", "") or "").strip(),
+                imap_port=int(acc_raw.get("imap_port", 993) or 993),
+                username_env=str(acc_raw.get("username_env", "IMAP_USERNAME") or "IMAP_USERNAME").strip(),
+                password_env=str(acc_raw.get("password_env", "IMAP_PASSWORD") or "IMAP_PASSWORD").strip(),
+                drafts_folder=str(acc_raw.get("drafts_folder", "Drafts") or "Drafts").strip(),
+                output_dir=str(acc_raw.get("output_dir", out_raw.get("eml_output_dir", "data/drafts")) or "data/drafts").strip(),
+            )
+    if not out_accounts:
+        out_accounts = _default_outreach_accounts()
+
+    att_raw = out_raw.get("attachments") or {}
+    cv_files: dict[str, str] = {}
+    if isinstance(att_raw, dict) and isinstance(att_raw.get("cv_files"), dict):
+        for k, v in att_raw["cv_files"].items():
+            ck = str(k or "").strip().lower()
+            cv = str(v or "").strip()
+            if ck and cv:
+                cv_files[ck] = cv
+    if not cv_files:
+        cv_files = _default_outreach_cv_files()
+    att_cfg = OutreachAttachmentsConfig(
+        attach_cv=_as_opt_bool(att_raw.get("attach_cv"), True) if isinstance(att_raw, dict) and "attach_cv" in att_raw else True,
+        cv_files=cv_files,
+        attach_motivation_letter=(
+            _as_opt_bool(att_raw.get("attach_motivation_letter"), True)
+            if isinstance(att_raw, dict) and "attach_motivation_letter" in att_raw
+            else True
+        ),
+        letter_output_dir=str(
+            (att_raw.get("letter_output_dir") if isinstance(att_raw, dict) else None)
+            or "data/letters/outreach"
+        ).strip(),
+    )
+
+    default_account = str(out_raw.get("default_account", "hotmail") or "hotmail").strip().lower()
+    outreach_cfg = OutreachConfig(
+        enabled=_as_opt_bool(out_raw.get("enabled"), True) if "enabled" in out_raw else True,
+        daily_limit=max(1, int(out_raw.get("daily_limit", 5))),
+        lookback_days=max(0, int(out_raw.get("lookback_days", 30))),
+        word_count_range=word_count_range,
+        languages=out_languages,
+        default_provider=str(out_raw.get("default_provider", "graph") or "graph").strip().lower(),
+        default_account=default_account,
+        output_json=str(out_raw.get("output_json", "data/runtime/swarm_outreach.json") or "data/runtime/swarm_outreach.json").strip(),
+        eml_output_dir=str(out_raw.get("eml_output_dir", "data/drafts") or "data/drafts").strip(),
+        agy_command=str(out_raw.get("agy_command", "agy") or "agy").strip(),
+        agy_timeout_sec=max(10.0, float(out_raw.get("agy_timeout_sec", 900.0))),
+        prompt_template=str(out_raw.get("prompt_template", "config/outreach_prompt.md") or "").strip(),
+        extra_instructions=str(out_raw.get("extra_instructions", "") or "").strip(),
+        attachments=att_cfg,
+        accounts=out_accounts,
+    )
+
     return AgenticConfig(
         version=str(raw.get("version", "1.0")),
         llm=llm_cfg,
         motivation_letter=ml_cfg,
         cv_tailoring=cv_cfg,
+        outreach=outreach_cfg,
         source_path=str(p),
         config_hash=cfg_hash,
     )

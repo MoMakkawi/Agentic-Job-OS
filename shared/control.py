@@ -37,6 +37,10 @@ class RunCancelledError(Exception):
     """Raised when a running pipeline step is stopped by the user."""
 
 
+class RunAlreadyActiveError(RuntimeError):
+    """Raised when a single-run lock is already held by another live process."""
+
+
 # --------------------------------------------------------------------------- Active registry helpers
 
 
@@ -122,6 +126,82 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, path)
+
+
+@contextmanager
+def single_run_lock(
+    name: str,
+    *,
+    runtime_dir: Optional[str | Path] = None,
+    command: str = "",
+) -> Iterator[Path]:
+    """Acquire an atomic PID-verified lock file under `data/runtime/<name>.lock`."""
+    safe_name = "".join(ch if (ch.isalnum() or ch in ("-", "_")) else "_" for ch in (name or "run")).strip("_") or "run"
+    lock_dir = get_runtime_dir(runtime_dir)
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / f"{safe_name}.lock"
+    my_pid = os.getpid()
+    run_id = f"{my_pid}_{uuid.uuid4().hex[:8]}"
+    payload = {
+        "name": safe_name,
+        "pid": my_pid,
+        "run_id": run_id,
+        "command": command or safe_name,
+        "started_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+    }
+
+    def _try_create() -> bool:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            return False
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=2)
+        except Exception:
+            lock_path.unlink(missing_ok=True)
+            raise
+        return True
+
+    if not _try_create():
+        existing: dict[str, Any] = {}
+        try:
+            raw = json.loads(lock_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                existing = raw
+        except Exception:
+            existing = {}
+        try:
+            holder_pid = int(existing.get("pid") or 0)
+        except (TypeError, ValueError):
+            holder_pid = 0
+        started_at = str(existing.get("started_at") or "unknown")
+        if holder_pid > 0 and holder_pid != my_pid and is_pid_alive(holder_pid):
+            raise RunAlreadyActiveError(
+                f"Another '{safe_name}' run is already active (PID {holder_pid}, started {started_at})."
+            )
+        if holder_pid == my_pid:
+            raise RunAlreadyActiveError(
+                f"Another '{safe_name}' run is already active in this process (PID {holder_pid})."
+            )
+        # Stale lock from dead/crashed process: clean up and retry once.
+        lock_path.unlink(missing_ok=True)
+        if not _try_create():
+            raise RunAlreadyActiveError(
+                f"Another '{safe_name}' run acquired lock '{lock_path.name}' concurrently."
+            )
+
+    try:
+        yield lock_path
+    finally:
+        try:
+            current = json.loads(lock_path.read_text(encoding="utf-8"))
+            if isinstance(current, dict) and current.get("run_id") == run_id and int(current.get("pid") or 0) == my_pid:
+                lock_path.unlink(missing_ok=True)
+        except FileNotFoundError:
+            pass
+        except Exception:
+            pass
 
 
 def is_pid_alive(pid: int) -> bool:

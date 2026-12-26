@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path
 from typing import Optional
 
+from shared.cv_builder import ensure_cv_pdfs_up_to_date
 from shared.db import JobStorage
 from shared.logging import get_logger
 from shared.models import SearchConfig, load_config
@@ -41,6 +42,7 @@ def load_cli_config(args: argparse.Namespace) -> SearchConfig:
         cfg.cv_path = args.cv
     if getattr(args, "llm_model", None):
         cfg.llm.models["ollama"] = args.llm_model
+    ensure_cv_pdfs_up_to_date(cfg, strict=False)
     return cfg
 
 
