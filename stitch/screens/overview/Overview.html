@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Overview — Agentic Job OS</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../tailwind.config.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>[hidden] { display: none !important; }</style>
+</head>
+<body class="bg-canvas text-on-canvas font-body antialiased">
+
+  <div class="h-screen w-full flex flex-col overflow-hidden">
+
+    <div class="flex-1 flex min-h-0">
+
+      <!-- Left Sidebar Navigation Rail (196px) -->
+      <aside class="w-[196px] shrink-0 bg-surface border-r border-border flex flex-col justify-between select-none">
+        <div class="flex flex-col">
+          <div class="h-12 px-md border-b border-border flex items-center justify-between">
+            <div class="flex items-center gap-sm min-w-0">
+              <img src="../../images/agentic_logo_simple.jpg" alt="Agentic Job OS logo" class="w-5 h-5 rounded-xs object-cover shrink-0">
+              <span class="font-headline text-headline-sm text-on-surface truncate" data-design-text-token="headline-sm">Agentic Job OS</span>
+            </div>
+            <span class="font-mono text-mono-xs text-on-surface-secondary">v2</span>
+          </div>
+
+          <div class="px-md pt-md pb-xs">
+            <span class="font-mono text-mono-xs text-on-surface-secondary uppercase tracking-wider">Workspace</span>
+          </div>
+
+          <nav aria-label="Primary navigation" class="px-xs flex flex-col gap-0.5">
+            <a href="./Overview.html" aria-current="page" class="h-8 px-sm rounded-xs bg-surface-subtle text-on-surface flex items-center gap-sm relative">
+              <span class="w-1 h-4 rounded-full bg-primary shrink-0"></span>
+              <svg class="w-4 h-4 text-on-tier-a shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Overview</span>
+            </a>
+            <a href="../outreach/Outreach.html" class="h-8 px-sm rounded-xs text-on-surface-secondary hover:bg-surface-hover hover:text-on-surface flex items-center gap-sm">
+              <span class="w-1 h-4 rounded-full bg-transparent shrink-0"></span>
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2L7 9"/><path d="M14 2L9.5 14L7 9L2 6.5L14 2Z"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Outreach</span>
+            </a>
+            <a href="../logs/Logs.html" class="h-8 px-sm rounded-xs text-on-surface-secondary hover:bg-surface-hover hover:text-on-surface flex items-center gap-sm">
+              <span class="w-1 h-4 rounded-full bg-transparent shrink-0"></span>
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4.5L6 7.5L3 10.5"/><path d="M8 11.5H13"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Logs</span>
+            </a>
+            <a href="../config/Config.html" class="h-8 px-sm rounded-xs text-on-surface-secondary hover:bg-surface-hover hover:text-on-surface flex items-center gap-sm">
+              <span class="w-1 h-4 rounded-full bg-transparent shrink-0"></span>
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4.5H13.5M2.5 8H13.5M2.5 11.5H13.5"/><circle cx="5.5" cy="4.5" r="1.25" fill="#010409"/><circle cx="10.5" cy="8" r="1.25" fill="#010409"/><circle cx="6.5" cy="11.5" r="1.25" fill="#010409"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Settings</span>
+            </a>
+          </nav>
+        </div>
+
+        <!-- Clean Tech Health KPI Block -->
+        <div class="border-t border-border">
+          <a href="../config/Config.html" class="px-md py-sm hover:bg-surface-hover flex flex-col gap-xs" title="View full Tech Health in Settings">
+            <div class="flex items-center justify-between">
+              <span class="font-label text-label-sm text-on-surface-secondary uppercase">Tech Health</span>
+              <span class="font-mono text-mono-xs text-on-tier-a">4/4 OK</span>
+            </div>
+            <div class="grid grid-cols-2 gap-x-sm gap-y-xs font-mono text-mono-xs tabular-nums">
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>Sources</span></span>
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>DB WAL</span></span>
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>RAGaRenn</span></span>
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>CV PDF</span></span>
+            </div>
+          </a>
+        </div>
+      </aside>
+
+      <!-- Main Screen: Overview -->
+      <main class="flex-1 min-w-0 flex flex-col bg-canvas">
+
+        <!-- Top Action Bar (44px) -->
+        <header class="h-[44px] px-lg bg-surface border-b border-border flex items-center justify-between gap-md">
+          <div class="flex items-center gap-sm font-mono text-mono-xs tabular-nums">
+            <span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span>
+            <span class="text-on-canvas">Last scrape: 13:44</span>
+            <span class="text-on-tier-a">(+24 new offers vs prev)</span>
+          </div>
+
+          <div class="flex items-center gap-sm">
+            <button id="run-all-btn" type="button" class="px-md py-xs rounded-xs bg-primary text-on-primary font-label text-label-md hover:opacity-90 flex items-center gap-xs">
+              <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" fill="currentColor"><path d="M4 2.5L13 8L4 13.5V2.5Z"/></svg>
+              <span>Run All</span>
+            </button>
+            <button type="button" class="px-sm py-xs rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover">Scrape</button>
+            <button type="button" class="px-sm py-xs rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover">Clean</button>
+            <button type="button" class="px-sm py-xs rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover">Score</button>
+            <button type="button" class="px-sm py-xs rounded-xs bg-surface-subtle text-on-tier-d border border-border font-label text-label-md hover:bg-surface-hover">Stop</button>
+            <button type="button" class="px-sm py-xs rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover">Export .xlsx</button>
+          </div>
+        </header>
+
+        <!-- High-Signal KPI Cards (4 clean, actionable metrics) -->
+        <section class="grid grid-cols-4 divide-x divide-border border-b border-border bg-canvas">
+          <div class="px-lg py-md flex flex-col gap-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-label text-label-sm text-on-surface-secondary uppercase">Total Active Jobs</span>
+              <span class="px-sm py-0.5 rounded-xs bg-surface-subtle border border-border font-mono text-mono-xs text-on-tier-a tabular-nums">+24 new</span>
+            </div>
+            <span class="font-headline text-headline-lg text-on-canvas tabular-nums">124</span>
+          </div>
+
+          <div class="px-lg py-md flex flex-col gap-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-label text-label-sm text-on-surface-secondary uppercase">High-Match Priority</span>
+              <span class="px-sm py-0.5 rounded-xs bg-surface-subtle border border-border font-mono text-mono-xs text-on-tier-a tabular-nums">Tier A/B</span>
+            </div>
+            <span class="font-headline text-headline-lg text-on-tier-a tabular-nums">18</span>
+          </div>
+
+          <div class="px-lg py-md flex flex-col gap-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-label text-label-sm text-on-surface-secondary uppercase">Easy-to-Apply</span>
+              <span class="px-sm py-0.5 rounded-xs bg-surface-subtle border border-border font-mono text-mono-xs text-on-canvas tabular-nums">1-click / ATS</span>
+            </div>
+            <span class="font-headline text-headline-lg text-on-canvas tabular-nums">42</span>
+          </div>
+
+          <div class="px-lg py-md flex flex-col gap-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-label text-label-sm text-on-surface-secondary uppercase">Pipeline Velocity</span>
+              <span class="px-sm py-0.5 rounded-xs bg-surface-subtle border border-border font-mono text-mono-xs text-on-tier-c tabular-nums">5 drafted</span>
+            </div>
+            <span class="font-headline text-headline-lg text-on-canvas tabular-nums">8</span>
+          </div>
+        </section>
+
+        <!-- Sleek Unified Horizontal Filter Bar -->
+        <div class="px-lg py-sm bg-surface border-b border-border flex items-center justify-between gap-md flex-wrap">
+          <div class="flex items-center gap-sm flex-wrap">
+            <input id="job-search" type="search" placeholder="Search role, company, city..." class="h-7 w-52 px-sm rounded-xs bg-canvas border border-border font-body text-body-sm text-on-canvas placeholder:text-on-surface-secondary focus:border-primary focus:ring-0">
+
+            <div id="chip-filters" class="flex items-center gap-xs">
+              <button type="button" data-chip="all" aria-pressed="true" class="px-sm py-1 rounded-xs border border-primary bg-surface-subtle text-on-surface font-label text-label-sm">All</button>
+              <button type="button" data-chip="NEW_SCRAPE" aria-pressed="false" class="px-sm py-1 rounded-xs border border-border bg-canvas text-on-surface-secondary hover:text-on-surface font-label text-label-sm">New Scrape</button>
+              <button type="button" data-chip="EASY_APPLY" aria-pressed="false" class="px-sm py-1 rounded-xs border border-border bg-canvas text-on-surface-secondary hover:text-on-surface font-label text-label-sm">Easy Apply</button>
+              <button type="button" data-chip="SHORTLISTED" aria-pressed="false" class="px-sm py-1 rounded-xs border border-border bg-canvas text-on-surface-secondary hover:text-on-surface font-label text-label-sm">Shortlisted</button>
+              <button type="button" data-chip="DRAFTED" aria-pressed="false" class="px-sm py-1 rounded-xs border border-border bg-canvas text-on-surface-secondary hover:text-on-surface font-label text-label-sm">Drafted</button>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-sm">
+            <label for="tier-filter" class="sr-only">Tier</label>
+            <select id="tier-filter" class="h-7 pl-sm pr-7 rounded-xs bg-canvas border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0">
+              <option value="all">Tier: All</option>
+              <option value="A">Tier A</option>
+              <option value="B">Tier B</option>
+              <option value="C">Tier C</option>
+              <option value="D">Tier D</option>
+            </select>
+
+            <label for="lang-filter" class="sr-only">Language</label>
+            <select id="lang-filter" class="h-7 pl-sm pr-7 rounded-xs bg-canvas border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0">
+              <option value="all">Lang: All</option>
+              <option value="FR">FR</option>
+              <option value="EN">EN</option>
+            </select>
+
+            <label for="source-filter" class="sr-only">Source</label>
+            <select id="source-filter" class="h-7 pl-sm pr-7 rounded-xs bg-canvas border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0">
+              <option value="all">Source: All</option>
+              <option value="welcometothejungle">WTTJ</option>
+              <option value="ats_boards">ATS Boards</option>
+              <option value="hellowork">HelloWork</option>
+              <option value="stationf">Station F</option>
+            </select>
+
+            <button id="reset-filters-btn" type="button" class="px-sm py-1 font-label text-label-sm text-on-surface-secondary hover:text-on-canvas">Reset filters</button>
+          </div>
+        </div>
+
+        <!-- Scannable, Actionable Jobs Table (ID, Match, Tier, Role, Company, Effort, Location, Contract, Lang, Source, Age, Status — entire row clickable) -->
+        <div class="flex-1 min-h-0 overflow-y-auto">
+          <table class="w-full border-collapse text-left">
+            <thead class="sticky top-0 bg-surface border-b border-border z-10">
+              <tr class="h-9 select-none">
+                <th scope="col" data-sort="id" class="pl-lg pr-sm font-label text-label-sm text-on-surface-secondary uppercase cursor-pointer hover:text-on-canvas w-16">ID</th>
+                <th scope="col" data-sort="score" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase cursor-pointer hover:text-on-canvas">Match</th>
+                <th scope="col" data-sort="tier" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase cursor-pointer hover:text-on-canvas">Tier</th>
+                <th scope="col" data-sort="role" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase cursor-pointer hover:text-on-canvas">Role</th>
+                <th scope="col" data-sort="company" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase cursor-pointer hover:text-on-canvas">Company</th>
+                <th scope="col" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase">Effort</th>
+                <th scope="col" data-sort="city" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase cursor-pointer hover:text-on-canvas">Location</th>
+                <th scope="col" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase">Contract</th>
+                <th scope="col" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase">Lang</th>
+                <th scope="col" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase">Source</th>
+                <th scope="col" data-sort="age" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase cursor-pointer hover:text-on-canvas">Age</th>
+                <th scope="col" class="pl-sm pr-lg font-label text-label-sm text-on-surface-secondary uppercase text-right">Status</th>
+              </tr>
+            </thead>
+            <tbody id="job-rows" class="divide-y divide-border">
+              <tr data-id="4819" data-score="88.4" data-tier="A" data-role="Junior Product Manager" data-company="Flowlity" data-city="Paris" data-lang="EN" data-source="welcometothejungle" data-age="2" data-status="SHORTLISTED" data-scrape="NEW" data-effort="Easy Apply" data-href="../job-detail/JobDetail.html?job=flowlity" class="h-11 bg-primary/[0.06] hover:bg-primary/[0.12] cursor-pointer transition-colors">
+                <td class="pl-lg pr-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums">#4819</td>
+                <td class="px-sm">
+                  <div class="flex items-center gap-sm">
+                    <span class="font-mono text-mono-sm text-on-tier-a tabular-nums">88.4</span>
+                    <div class="w-10 h-1 bg-surface-subtle"><div class="h-1 bg-success-solid" style="width: 88%"></div></div>
+                  </div>
+                </td>
+                <td class="px-sm">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-success-solid/40 bg-primary/15 font-mono text-mono-xs text-on-tier-a">Tier A</span>
+                </td>
+                <td class="px-sm font-body text-body-md text-on-canvas font-medium">Junior Product Manager</td>
+                <td class="px-sm font-body text-body-sm text-on-surface-secondary">Flowlity</td>
+                <td class="px-sm">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-border bg-surface-subtle font-mono text-mono-xs text-on-tier-a">Easy Apply</span>
+                </td>
+                <td class="px-sm font-body text-body-sm text-on-canvas">Paris · Hybrid</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">CDI</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">EN</td>
+                <td class="px-sm">
+                  <div class="inline-flex items-center gap-xs">
+                    <span class="font-mono text-mono-xs text-on-canvas">WTTJ</span>
+                    <span class="px-1.5 py-0.5 rounded-xs bg-primary/20 border border-success-solid/40 font-mono text-mono-xs text-on-tier-a">NEW</span>
+                  </div>
+                </td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums">2d</td>
+                <td class="pl-sm pr-lg text-right">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-border bg-surface-subtle font-mono text-mono-xs text-on-tier-a">SHORTLISTED</span>
+                </td>
+              </tr>
+
+              <tr data-id="4818" data-score="82.1" data-tier="A" data-role="AI Transformation Lead" data-company="Qonto" data-city="Paris" data-lang="EN" data-source="ats_boards" data-age="1" data-status="SHORTLISTED" data-scrape="NEW" data-effort="Easy Apply" data-href="../job-detail/JobDetail.html?job=qonto" class="h-11 bg-primary/[0.06] hover:bg-primary/[0.12] cursor-pointer transition-colors">
+                <td class="pl-lg pr-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums">#4818</td>
+                <td class="px-sm">
+                  <div class="flex items-center gap-sm">
+                    <span class="font-mono text-mono-sm text-on-tier-a tabular-nums">82.1</span>
+                    <div class="w-10 h-1 bg-surface-subtle"><div class="h-1 bg-success-solid" style="width: 82%"></div></div>
+                  </div>
+                </td>
+                <td class="px-sm">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-success-solid/40 bg-primary/15 font-mono text-mono-xs text-on-tier-a">Tier A</span>
+                </td>
+                <td class="px-sm font-body text-body-md text-on-canvas font-medium">AI Transformation Lead</td>
+                <td class="px-sm font-body text-body-sm text-on-surface-secondary">Qonto</td>
+                <td class="px-sm">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-border bg-surface-subtle font-mono text-mono-xs text-on-tier-a">Easy Apply</span>
+                </td>
+                <td class="px-sm font-body text-body-sm text-on-canvas">Paris · Onsite</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">CDI</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">EN</td>
+                <td class="px-sm">
+                  <div class="inline-flex items-center gap-xs">
+                    <span class="font-mono text-mono-xs text-on-canvas">ATS</span>
+                    <span class="px-1.5 py-0.5 rounded-xs bg-primary/20 border border-success-solid/40 font-mono text-mono-xs text-on-tier-a">NEW</span>
+                  </div>
+                </td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums">1d</td>
+                <td class="pl-sm pr-lg text-right">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-border bg-surface-subtle font-mono text-mono-xs text-on-tier-a">SHORTLISTED</span>
+                </td>
+              </tr>
+
+              <tr data-id="4815" data-score="76.5" data-tier="B" data-role="Business Analyst" data-company="Doctolib" data-city="Lyon" data-lang="FR" data-source="hellowork" data-age="3" data-status="CLEANED" data-scrape="NEW" data-effort="Standard" data-href="../job-detail/JobDetail.html?job=doctolib" class="h-11 bg-primary/[0.06] hover:bg-primary/[0.12] cursor-pointer transition-colors">
+                <td class="pl-lg pr-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums">#4815</td>
+                <td class="px-sm">
+                  <div class="flex items-center gap-sm">
+                    <span class="font-mono text-mono-sm text-on-canvas tabular-nums">76.5</span>
+                    <div class="w-10 h-1 bg-surface-subtle"><div class="h-1 bg-info-solid" style="width: 76%"></div></div>
+                  </div>
+                </td>
+                <td class="px-sm">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-border bg-surface-subtle font-mono text-mono-xs text-on-canvas">Tier B</span>
+                </td>
+                <td class="px-sm font-body text-body-md text-on-canvas font-medium">Business Analyst</td>
+                <td class="px-sm font-body text-body-sm text-on-surface-secondary">Doctolib</td>
+                <td class="px-sm">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-border bg-surface font-mono text-mono-xs text-on-surface-secondary">Standard</span>
+                </td>
+                <td class="px-sm font-body text-body-sm text-on-canvas">Lyon · Hybrid</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">CDI</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">FR</td>
+                <td class="px-sm">
+                  <div class="inline-flex items-center gap-xs">
+                    <span class="font-mono text-mono-xs text-on-canvas">HelloWork</span>
+                    <span class="px-1.5 py-0.5 rounded-xs bg-primary/20 border border-success-solid/40 font-mono text-mono-xs text-on-tier-a">NEW</span>
+                  </div>
+                </td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums">3d</td>
+                <td class="pl-sm pr-lg text-right">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-border bg-surface font-mono text-mono-xs text-on-surface-secondary">CLEANED</span>
+                </td>
+              </tr>
+
+              <tr data-id="4811" data-score="71.0" data-tier="B" data-role="Project Manager" data-company="Swile" data-city="Montpellier" data-lang="FR" data-source="welcometothejungle" data-age="4" data-status="DRAFTED" data-scrape="PREV" data-effort="Easy Apply" data-href="../job-detail/JobDetail.html?job=swile" class="h-11 hover:bg-surface-hover cursor-pointer transition-colors">
+                <td class="pl-lg pr-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums">#4811</td>
+                <td class="px-sm">
+                  <div class="flex items-center gap-sm">
+                    <span class="font-mono text-mono-sm text-on-tier-c tabular-nums">71.0</span>
+                    <div class="w-10 h-1 bg-surface-subtle"><div class="h-1 bg-warning-solid" style="width: 71%"></div></div>
+                  </div>
+                </td>
+                <td class="px-sm">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-border bg-surface-subtle font-mono text-mono-xs text-on-canvas">Tier B</span>
+                </td>
+                <td class="px-sm font-body text-body-md text-on-canvas font-medium">Project Manager</td>
+                <td class="px-sm font-body text-body-sm text-on-surface-secondary">Swile</td>
+                <td class="px-sm">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-border bg-surface-subtle font-mono text-mono-xs text-on-tier-a">Easy Apply</span>
+                </td>
+                <td class="px-sm font-body text-body-sm text-on-canvas">Montpellier · Hybrid</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">CDI</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">FR</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">WTTJ</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums">4d</td>
+                <td class="pl-sm pr-lg text-right">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-border bg-surface-subtle font-mono text-mono-xs text-on-tier-c">DRAFTED</span>
+                </td>
+              </tr>
+
+              <tr data-id="4807" data-score="64.2" data-tier="C" data-role="Ops Specialist" data-company="Pennylane" data-city="Paris" data-lang="EN" data-source="stationf" data-age="5" data-status="CLEANED" data-scrape="PREV" data-effort="Multi-Step" data-href="../job-detail/JobDetail.html?job=pennylane" class="h-11 hover:bg-surface-hover cursor-pointer transition-colors">
+                <td class="pl-lg pr-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums">#4807</td>
+                <td class="px-sm">
+                  <div class="flex items-center gap-sm">
+                    <span class="font-mono text-mono-sm text-on-canvas tabular-nums">64.2</span>
+                    <div class="w-10 h-1 bg-surface-subtle"><div class="h-1 bg-info-solid" style="width: 64%"></div></div>
+                  </div>
+                </td>
+                <td class="px-sm">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-warning-solid/40 bg-surface-subtle font-mono text-mono-xs text-on-tier-c">Tier C</span>
+                </td>
+                <td class="px-sm font-body text-body-md text-on-canvas font-medium">Ops Specialist</td>
+                <td class="px-sm font-body text-body-sm text-on-surface-secondary">Pennylane</td>
+                <td class="px-sm">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-border bg-surface font-mono text-mono-xs text-on-tier-c">Multi-Step</span>
+                </td>
+                <td class="px-sm font-body text-body-sm text-on-canvas">Paris · Hybrid</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">CDD</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">EN</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">Station F</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums">5d</td>
+                <td class="pl-sm pr-lg text-right">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-border bg-surface font-mono text-mono-xs text-on-surface-secondary">CLEANED</span>
+                </td>
+              </tr>
+
+              <tr data-id="4804" data-score="38.0" data-tier="D" data-role="Salesforce BA" data-company="Valeo" data-city="Cergy" data-lang="FR" data-source="hellowork" data-age="6" data-status="FILTERED_OUT" data-scrape="PREV" data-effort="Standard" data-href="../job-detail/JobDetail.html?job=valeo" class="h-11 hover:bg-surface-hover cursor-pointer transition-colors">
+                <td class="pl-lg pr-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums">#4804</td>
+                <td class="px-sm">
+                  <div class="flex items-center gap-sm">
+                    <span class="font-mono text-mono-sm text-on-tier-d tabular-nums">38.0</span>
+                    <div class="w-10 h-1 bg-surface-subtle"><div class="h-1 bg-danger-solid" style="width: 38%"></div></div>
+                  </div>
+                </td>
+                <td class="px-sm">
+                  <span class="whitespace-nowrap px-sm py-0.5 rounded-xs border border-danger-solid/40 bg-surface-subtle font-mono text-mono-xs text-on-tier-d">Tier D</span>
+                </td>
+                <td class="px-sm font-body text-body-md text-on-canvas font-medium">Salesforce BA</td>
+                <td class="px-sm font-body text-body-sm text-on-surface-secondary">Valeo</td>
+                <td class="px-sm">
+                  <span class="px-sm py-0.5 rounded-xs border border-border bg-surface font-mono text-mono-xs text-on-surface-secondary">Standard</span>
+                </td>
+                <td class="px-sm font-body text-body-sm text-on-canvas">Cergy · Onsite</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">CDI</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">FR</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary">HelloWork</td>
+                <td class="px-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums">6d</td>
+                <td class="pl-sm pr-lg text-right">
+                  <span class="px-sm py-0.5 rounded-xs border border-border bg-surface-subtle font-mono text-mono-xs text-on-tier-d">FILTERED_OUT</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+      </main>
+
+    </div>
+
+    <!-- Persistent Resizable Bottom Logs Drawer -->
+    <footer id="logs-drawer" class="shrink-0 bg-surface border-t border-border flex flex-col" style="height: 112px;">
+      <div id="logs-resize-handle" class="h-1.5 cursor-ns-resize flex items-center justify-center hover:bg-surface-hover" title="Drag to resize logs drawer">
+        <span class="w-8 h-0.5 rounded-full bg-border-strong"></span>
+      </div>
+      <div class="h-7 px-lg border-b border-border flex items-center justify-between shrink-0">
+        <div class="flex items-center gap-sm">
+          <span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span>
+          <span class="font-label text-label-sm text-on-surface uppercase tracking-wider">Logs</span>
+          <a href="../logs/Logs.html" class="ml-sm font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas">Open full view -&gt;</a>
+        </div>
+        <button id="toggle-logs-drawer" type="button" class="px-sm py-0.5 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas">Collapse</button>
+      </div>
+      <div id="logs-drawer-body" class="flex-1 min-h-0 overflow-y-auto px-lg py-xs font-mono text-mono-xs tabular-nums flex flex-col gap-0.5">
+        <div class="truncate text-on-tier-a">2026-12-26 14:02:18 | SUCCESS | scoring.gate_v4 | Shortlisted #4819 Flowlity — Junior Product Manager (88.4, Tier A)</div>
+        <div class="truncate text-on-tier-c">2026-12-26 14:02:11 | WARN    | scoring.gate_v4 | Filtered out #4814 Valeo — Salesforce BA (excluded_keyword: Salesforce)</div>
+        <div class="truncate text-on-surface-secondary">2026-12-26 13:44:09 | INFO    | scraping.dedupe | Deduplicated 148 scraped offers into 124 unique roles (+24 new vs prev)</div>
+      </div>
+    </footer>
+
+  </div>
+
+  <script>
+    const chips = document.querySelectorAll('#chip-filters button');
+    const tierSelect = document.getElementById('tier-filter');
+    const langSelect = document.getElementById('lang-filter');
+    const sourceSelect = document.getElementById('source-filter');
+    const searchInput = document.getElementById('job-search');
+    const tbody = document.getElementById('job-rows');
+    const rows = Array.from(tbody.querySelectorAll('tr'));
+    let activeChip = 'all';
+    let sortDir = -1;
+
+    function applyFilters() {
+      const tier = tierSelect.value;
+      const lang = langSelect.value;
+      const source = sourceSelect.value;
+      const q = searchInput.value.trim().toLowerCase();
+      rows.forEach(row => {
+        const matchChip = activeChip === 'all' ||
+          (activeChip === 'NEW_SCRAPE' ? row.dataset.scrape === 'NEW' :
+          activeChip === 'EASY_APPLY' ? row.dataset.effort === 'Easy Apply' :
+          row.dataset.status === activeChip);
+        const matchTier = tier === 'all' || row.dataset.tier === tier;
+        const matchLang = lang === 'all' || row.dataset.lang === lang;
+        const matchSource = source === 'all' || row.dataset.source === source;
+        const matchText = !q || row.textContent.toLowerCase().includes(q);
+        row.hidden = !(matchChip && matchTier && matchLang && matchSource && matchText);
+      });
+    }
+
+    chips.forEach(btn => {
+      btn.addEventListener('click', () => {
+        activeChip = btn.dataset.chip;
+        chips.forEach(c => {
+          c.setAttribute('aria-pressed', 'false');
+          c.classList.remove('border-primary', 'bg-surface-subtle', 'text-on-surface');
+          c.classList.add('border-border', 'bg-canvas', 'text-on-surface-secondary');
+        });
+        btn.setAttribute('aria-pressed', 'true');
+        btn.classList.remove('border-border', 'bg-canvas', 'text-on-surface-secondary');
+        btn.classList.add('border-primary', 'bg-surface-subtle', 'text-on-surface');
+        applyFilters();
+      });
+    });
+
+    [tierSelect, langSelect, sourceSelect].forEach(el => el.addEventListener('change', applyFilters));
+    searchInput.addEventListener('input', applyFilters);
+
+    document.getElementById('reset-filters-btn').addEventListener('click', () => {
+      searchInput.value = '';
+      tierSelect.value = 'all';
+      langSelect.value = 'all';
+      sourceSelect.value = 'all';
+      chips[0].click();
+    });
+
+    document.querySelectorAll('thead th[data-sort]').forEach(th => {
+      th.addEventListener('click', () => {
+        const key = th.dataset.sort;
+        sortDir *= -1;
+        rows.sort((a, b) => {
+          const av = a.dataset[key];
+          const bv = b.dataset[key];
+          if (key === 'score' || key === 'age' || key === 'id') return (parseFloat(av) - parseFloat(bv)) * sortDir;
+          return av.localeCompare(bv) * sortDir;
+        });
+        rows.forEach(r => tbody.appendChild(r));
+      });
+    });
+
+    rows.forEach(row => {
+      row.addEventListener('click', () => {
+        window.location.href = row.dataset.href;
+      });
+    });
+
+    // Resizable & Collapsible Bottom Logs Drawer
+    const drawer = document.getElementById('logs-drawer');
+    const drawerBody = document.getElementById('logs-drawer-body');
+    const resizeHandle = document.getElementById('logs-resize-handle');
+    const toggleBtn = document.getElementById('toggle-logs-drawer');
+    let savedHeight = 112;
+    let isCollapsed = false;
+
+    toggleBtn.addEventListener('click', () => {
+      isCollapsed = !isCollapsed;
+      if (isCollapsed) {
+        savedHeight = drawer.offsetHeight;
+        drawer.style.height = '34px';
+        drawerBody.hidden = true;
+        toggleBtn.textContent = 'Expand';
+      } else {
+        drawer.style.height = savedHeight + 'px';
+        drawerBody.hidden = false;
+        toggleBtn.textContent = 'Collapse';
+      }
+    });
+
+    let isDragging = false;
+    resizeHandle.addEventListener('mousedown', () => { isDragging = true; });
+    window.addEventListener('mousemove', (e) => {
+      if (!isDragging) return;
+      const newHeight = Math.min(340, Math.max(34, window.innerHeight - e.clientY));
+      drawer.style.height = newHeight + 'px';
+      isCollapsed = newHeight <= 40;
+      drawerBody.hidden = isCollapsed;
+      toggleBtn.textContent = isCollapsed ? 'Expand' : 'Collapse';
+    });
+    window.addEventListener('mouseup', () => { isDragging = false; });
+  </script>
+
+</body>
+</html>

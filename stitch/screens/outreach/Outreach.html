@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Outreach — Agentic Job OS</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../tailwind.config.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>[hidden] { display: none !important; }</style>
+</head>
+<body class="bg-canvas text-on-canvas font-body antialiased">
+
+  <div class="h-screen w-full flex flex-col overflow-hidden">
+
+    <div class="flex-1 flex min-h-0">
+
+      <!-- Left Sidebar Navigation Rail (196px) -->
+      <aside class="w-[196px] shrink-0 bg-surface border-r border-border flex flex-col justify-between select-none">
+        <div class="flex flex-col">
+          <div class="h-12 px-md border-b border-border flex items-center justify-between">
+            <div class="flex items-center gap-sm min-w-0">
+              <img src="../../images/agentic_logo_simple.jpg" alt="Agentic Job OS logo" class="w-5 h-5 rounded-xs object-cover shrink-0">
+              <span class="font-headline text-headline-sm text-on-surface truncate" data-design-text-token="headline-sm">Agentic Job OS</span>
+            </div>
+            <span class="font-mono text-mono-xs text-on-surface-secondary">v2</span>
+          </div>
+
+          <div class="px-md pt-md pb-xs">
+            <span class="font-mono text-mono-xs text-on-surface-secondary uppercase tracking-wider">Workspace</span>
+          </div>
+
+          <nav aria-label="Primary navigation" class="px-xs flex flex-col gap-0.5">
+            <a href="../overview/Overview.html" class="h-8 px-sm rounded-xs text-on-surface-secondary hover:bg-surface-hover hover:text-on-surface flex items-center gap-sm">
+              <span class="w-1 h-4 rounded-full bg-transparent shrink-0"></span>
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Overview</span>
+            </a>
+            <a href="./Outreach.html" aria-current="page" class="h-8 px-sm rounded-xs bg-surface-subtle text-on-surface flex items-center gap-sm relative">
+              <span class="w-1 h-4 rounded-full bg-primary shrink-0"></span>
+              <svg class="w-4 h-4 text-on-tier-a shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2L7 9"/><path d="M14 2L9.5 14L7 9L2 6.5L14 2Z"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Outreach</span>
+            </a>
+            <a href="../logs/Logs.html" class="h-8 px-sm rounded-xs text-on-surface-secondary hover:bg-surface-hover hover:text-on-surface flex items-center gap-sm">
+              <span class="w-1 h-4 rounded-full bg-transparent shrink-0"></span>
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4.5L6 7.5L3 10.5"/><path d="M8 11.5H13"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Logs</span>
+            </a>
+            <a href="../config/Config.html" class="h-8 px-sm rounded-xs text-on-surface-secondary hover:bg-surface-hover hover:text-on-surface flex items-center gap-sm">
+              <span class="w-1 h-4 rounded-full bg-transparent shrink-0"></span>
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4.5H13.5M2.5 8H13.5M2.5 11.5H13.5"/><circle cx="5.5" cy="4.5" r="1.25" fill="#010409"/><circle cx="10.5" cy="8" r="1.25" fill="#010409"/><circle cx="6.5" cy="11.5" r="1.25" fill="#010409"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Settings</span>
+            </a>
+          </nav>
+        </div>
+
+        <div class="border-t border-border">
+          <a href="../config/Config.html" class="px-md py-sm hover:bg-surface-hover flex flex-col gap-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-label text-label-sm text-on-surface-secondary uppercase">Tech Health</span>
+              <span class="font-mono text-mono-xs text-on-tier-a">4/4 OK</span>
+            </div>
+            <div class="grid grid-cols-2 gap-x-sm gap-y-xs font-mono text-mono-xs tabular-nums">
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>Sources</span></span>
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>DB WAL</span></span>
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>RAGaRenn</span></span>
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>CV PDF</span></span>
+            </div>
+          </a>
+        </div>
+      </aside>
+
+      <!-- Main Screen: Outreach (Dynamic Antigravity-style Swarm + Outlook Composer) -->
+      <main class="flex-1 min-w-0 flex flex-col bg-canvas">
+
+        <!-- Top Bar (44px) -->
+        <header class="h-[44px] px-lg bg-surface border-b border-border flex items-center justify-between gap-md">
+          <div class="flex items-center gap-sm">
+            <button type="button" class="px-md py-xs rounded-xs bg-primary text-on-primary font-label text-label-md">Run Swarm</button>
+            <button type="button" class="px-sm py-xs rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover">From JSON</button>
+          </div>
+
+          <!-- Swarm Scale State Switcher (Active / Scaled / Idle) -->
+          <div class="flex items-center gap-xs" id="swarm-state-tabs">
+            <span class="font-mono text-mono-xs text-on-surface-secondary mr-xs">Swarm view:</span>
+            <button type="button" data-swarm="active" aria-pressed="true" class="px-sm py-0.5 rounded-xs border border-primary bg-surface-subtle font-mono text-mono-xs text-on-canvas">Active (5)</button>
+            <button type="button" data-swarm="scaled" aria-pressed="false" class="px-sm py-0.5 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas">Scaled (9)</button>
+            <button type="button" data-swarm="idle" aria-pressed="false" class="px-sm py-0.5 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas">Idle</button>
+          </div>
+        </header>
+
+        <!-- Dynamic Log-Driven Multi-Agent Swarm Topology (Antigravity IDE Swimlanes) -->
+        <section class="border-b border-border bg-canvas px-lg py-sm flex flex-col gap-sm">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-sm">
+              <span class="font-label text-label-sm text-on-surface-secondary uppercase">Antigravity Swarm Topology</span>
+              <span id="swarm-summary" class="font-mono text-mono-xs text-on-tier-a tabular-nums">5 spawned agents · 3 completed · 1 running · 1 waiting</span>
+            </div>
+            <span class="font-mono text-mono-xs text-on-surface-secondary tabular-nums">orchestrator: antigravity_ide · run #19</span>
+          </div>
+
+          <!-- Dynamic Swimlanes Container -->
+          <div id="swarm-topology" class="grid grid-cols-4 gap-md">
+            <!-- Populated dynamically by script based on log-driven agent count -->
+          </div>
+        </section>
+
+        <!-- Unified Split: Left 42% (Target Companies with Email & Subject + Cooldown Ledger) / Right 58% (Email Draft Card matching JobDetail) -->
+        <div class="flex-1 min-h-0 flex">
+
+          <!-- Left 42%: Target Companies + Cooldown Ledger -->
+          <div class="w-[42%] border-r border-border flex flex-col min-h-0">
+            <div class="h-9 px-lg bg-surface border-b border-border flex items-center justify-between shrink-0">
+              <span class="font-label text-label-sm text-on-surface-secondary uppercase">Target Companies</span>
+              <span class="font-mono text-mono-xs text-on-surface-secondary">3 queued</span>
+            </div>
+            <div class="flex-1 overflow-y-auto divide-y divide-border" id="target-list">
+              <button type="button" data-company="AVISIA" data-email="job@avisia.fr" data-subject="Candidature spontanée – Consultant Junior Product Owner Data & IA (CDI/CDD) – Mohamad Faraj Makkawi" aria-selected="true" class="w-full text-left px-lg py-sm bg-surface-subtle hover:bg-surface-hover flex flex-col gap-1 transition-colors">
+                <div class="flex items-center justify-between gap-sm">
+                  <div class="flex items-center gap-sm min-w-0">
+                    <span class="font-body text-body-md text-on-canvas font-medium truncate">AVISIA</span>
+                    <span class="font-mono text-mono-xs text-on-surface-secondary">FR</span>
+                  </div>
+                  <span class="px-sm py-0.5 rounded-xs border border-border bg-surface font-mono text-mono-xs text-on-tier-c shrink-0">READY</span>
+                </div>
+                <div class="font-mono text-mono-xs text-on-tier-a truncate">job@avisia.fr</div>
+                <div class="font-body text-body-sm text-on-surface-secondary truncate">Candidature spontanée – Consultant Junior Product Owner Data &amp; IA (CDI/CDD)</div>
+              </button>
+
+              <button type="button" data-company="Mistral AI" data-email="talents@mistral.ai" data-subject="Application – Junior AI Product Engineer (CDI) – Mohamad Faraj Makkawi" aria-selected="false" class="w-full text-left px-lg py-sm hover:bg-surface-hover flex flex-col gap-1 transition-colors">
+                <div class="flex items-center justify-between gap-sm">
+                  <div class="flex items-center gap-sm min-w-0">
+                    <span class="font-body text-body-md text-on-canvas font-medium truncate">Mistral AI</span>
+                    <span class="font-mono text-mono-xs text-on-surface-secondary">EN</span>
+                  </div>
+                  <span class="px-sm py-0.5 rounded-xs border border-border bg-surface font-mono text-mono-xs text-on-tier-c shrink-0">READY</span>
+                </div>
+                <div class="font-mono text-mono-xs text-on-tier-a truncate">talents@mistral.ai</div>
+                <div class="font-body text-body-sm text-on-surface-secondary truncate">Application – Junior AI Product Engineer (CDI)</div>
+              </button>
+
+              <button type="button" data-company="Pennylane" data-email="hr@pennylane.com" data-subject="Candidature – Product Operations Specialist (CDI) – Mohamad Faraj Makkawi" aria-selected="false" class="w-full text-left px-lg py-sm hover:bg-surface-hover flex flex-col gap-1 transition-colors">
+                <div class="flex items-center justify-between gap-sm">
+                  <div class="flex items-center gap-sm min-w-0">
+                    <span class="font-body text-body-md text-on-canvas font-medium truncate">Pennylane</span>
+                    <span class="font-mono text-mono-xs text-on-surface-secondary">FR</span>
+                  </div>
+                  <span class="px-sm py-0.5 rounded-xs border border-border bg-surface font-mono text-mono-xs text-on-tier-a shrink-0">SENT</span>
+                </div>
+                <div class="font-mono text-mono-xs text-on-surface-secondary truncate">hr@pennylane.com</div>
+                <div class="font-body text-body-sm text-on-surface-secondary truncate">Candidature – Product Operations Specialist (CDI)</div>
+              </button>
+            </div>
+
+            <!-- Cooldown Ledger -->
+            <div class="border-t border-border bg-surface shrink-0">
+              <div class="h-8 px-lg border-b border-border flex items-center justify-between">
+                <span class="font-label text-label-sm text-on-surface-secondary uppercase">Cooldown Ledger (30d)</span>
+                <span class="font-mono text-mono-xs text-on-surface-secondary">2 active</span>
+              </div>
+              <div class="divide-y divide-border font-mono text-mono-xs tabular-nums">
+                <div class="px-lg py-xs flex items-center justify-between">
+                  <span class="text-on-canvas">Pennylane · hr@pennylane.com</span>
+                  <span class="text-on-tier-c">24d left</span>
+                </div>
+                <div class="px-lg py-xs flex items-center justify-between">
+                  <span class="text-on-canvas">Doctolib · talent@doctolib.fr</span>
+                  <span class="text-on-tier-c">12d left</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right 58%: Unified Document/Draft Editor (Matches JobDetail Motivation Letter Panel) -->
+          <section class="w-[58%] flex flex-col min-h-0 bg-surface">
+
+            <!-- Unified Editor Header Bar -->
+            <div class="px-lg py-xs bg-surface border-b border-border flex items-center justify-between gap-sm">
+              <div class="flex items-center gap-xs">
+                <button type="button" onclick="document.execCommand('bold')" class="w-7 h-7 rounded-xs border border-border bg-canvas text-on-canvas font-mono text-mono-xs hover:bg-surface-hover" title="Bold">B</button>
+                <button type="button" onclick="document.execCommand('italic')" class="w-7 h-7 rounded-xs border border-border bg-canvas text-on-canvas font-mono text-mono-xs italic hover:bg-surface-hover" title="Italic">I</button>
+                <button type="button" onclick="document.execCommand('underline')" class="w-7 h-7 rounded-xs border border-border bg-canvas text-on-canvas font-mono text-mono-xs underline hover:bg-surface-hover" title="Underline">U</button>
+                <span class="mx-xs text-border">|</span>
+                <span class="font-mono text-mono-xs text-on-surface-secondary">Outlook · Graph API</span>
+                <span id="send-status" class="ml-sm font-mono text-mono-xs text-on-tier-a">Draft ready</span>
+              </div>
+
+              <div class="flex items-center gap-sm shrink-0">
+                <button id="copy-email-btn" type="button" class="px-sm py-xs rounded-xs bg-canvas text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover">Copy</button>
+                <button type="button" class="px-sm py-xs rounded-xs bg-canvas text-on-surface-secondary border border-border font-label text-label-md hover:text-on-tier-d">Discard</button>
+                <button id="send-msg-btn" type="button" class="px-md py-xs rounded-xs bg-primary text-on-primary font-label text-label-md">Send</button>
+              </div>
+            </div>
+
+            <!-- Unified Framed Document Sheet -->
+            <div class="flex-1 overflow-y-auto p-lg bg-surface">
+              <div class="max-w-[680px] mx-auto bg-canvas border border-border px-xl py-lg flex flex-col gap-md text-on-canvas">
+
+                <!-- Email Envelope Header -->
+                <div class="pb-sm border-b border-border flex flex-col gap-xs">
+                  <div class="flex items-center justify-between text-body-sm">
+                    <span class="text-on-surface-secondary">From: <strong class="text-on-canvas font-normal">MoMakkawi@hotmail.com</strong></span>
+                    <span class="font-mono text-mono-xs text-on-surface-secondary">Cc &nbsp; Bcc</span>
+                  </div>
+                  <div class="flex items-center gap-sm">
+                    <span class="font-mono text-mono-xs text-on-surface-secondary w-12 shrink-0">To:</span>
+                    <span id="composer-to" class="px-sm py-0.5 rounded-xs bg-surface-subtle border border-border font-mono text-mono-xs text-on-canvas">job@avisia.fr</span>
+                  </div>
+                  <div class="flex items-center gap-sm pt-xs">
+                    <span class="font-mono text-mono-xs text-on-surface-secondary w-12 shrink-0">Subject:</span>
+                    <input id="composer-subject" type="text" value="Candidature spontanée – Consultant Junior Product Owner Data & IA (CDI/CDD) – Mohamad Faraj Makkawi" class="flex-1 bg-transparent border-0 p-0 font-body text-body-md font-medium text-on-canvas focus:ring-0">
+                  </div>
+                </div>
+
+                <!-- Attachments Strip -->
+                <div class="pb-sm border-b border-border flex items-center gap-md flex-wrap">
+                  <div class="px-md py-xs border border-border bg-surface flex items-center gap-sm">
+                    <span class="font-mono text-mono-xs text-on-tier-d font-medium">PDF</span>
+                    <div class="flex flex-col">
+                      <span class="font-mono text-mono-xs text-on-canvas">MAKKAWI_Mohamad_CV.pdf</span>
+                      <span class="font-mono text-mono-xs text-on-surface-secondary tabular-nums">212 KB</span>
+                    </div>
+                  </div>
+                  <div class="px-md py-xs border border-border bg-surface flex items-center gap-sm">
+                    <span class="font-mono text-mono-xs text-on-tier-a font-medium">DOCX</span>
+                    <div class="flex flex-col">
+                      <span class="font-mono text-mono-xs text-on-canvas">2026-12-26_AVISIA_Consulta...</span>
+                      <span class="font-mono text-mono-xs text-on-surface-secondary tabular-nums">38 KB</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Editable Email Body -->
+                <div id="composer-body" contenteditable="true" class="flex flex-col gap-sm font-body text-body-md text-on-canvas leading-relaxed focus:outline-none">
+                  <p>Bonjour,</p>
+                  <p>Je vous adresse ma candidature spontanée pour un CDI ou un CDD en tant que Consultant Junior Product Owner Data &amp; IA.</p>
+                  <p>
+                    Votre practice Transfo for Data &amp; AI, orientée vers la modernisation des données et des produits IA, s'inscrit dans mon parcours. Chez Forvia Faurecia, je travaille sur la standardisation des données industrielles et l'adoption d'outils IA. Je termine aussi un MSc en IT à l'IMT Atlantique, où j'ai conçu une plateforme IA multi-agents.
+                  </p>
+                  <p>
+                    Mobile partout en France, sans préférence de ville, je joins mon CV et ma lettre de motivation. Je serais ravi d'échanger lors d'un entretien ou que vous transmettiez mon profil au responsable du recrutement.
+                  </p>
+                  <p>Cordialement,</p>
+                  <p class="text-on-surface-secondary">
+                    Mohamad Faraj Makkawi<br>
+                    MoMakkawi@hotmail.com<br>
+                    07 45 97 78 33
+                  </p>
+                </div>
+
+              </div>
+            </div>
+
+          </section>
+
+        </div>
+
+      </main>
+
+    </div>
+
+  <!-- Persistent Resizable Bottom Logs Drawer -->
+  <footer id="logs-drawer" class="shrink-0 bg-surface border-t border-border flex flex-col" style="height: 112px;">
+    <div id="logs-resize-handle" class="h-1.5 cursor-ns-resize flex items-center justify-center hover:bg-surface-hover" title="Drag to resize logs drawer">
+      <span class="w-8 h-0.5 rounded-full bg-border-strong"></span>
+    </div>
+    <div class="h-7 px-lg border-b border-border flex items-center justify-between shrink-0">
+      <div class="flex items-center gap-sm">
+        <span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span>
+        <span class="font-label text-label-sm text-on-surface uppercase tracking-wider">Logs</span>
+        <a href="../logs/Logs.html" class="ml-sm font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas">Open full view -&gt;</a>
+      </div>
+      <button id="toggle-logs-drawer" type="button" class="px-sm py-0.5 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas">Collapse</button>
+    </div>
+    <div id="logs-drawer-body" class="flex-1 min-h-0 overflow-y-auto px-lg py-xs font-mono text-mono-xs tabular-nums flex flex-col gap-0.5">
+      <div class="truncate text-on-tier-c">2026-12-26 14:04:02 | INFO  | swarm.drafter-04 | Composing Mistral AI EN outreach draft via RAGaRenn...</div>
+      <div class="truncate text-on-tier-a">2026-12-26 14:03:48 | OK    | swarm.contact-02 | Verified job@avisia.fr (MX + SMTP handshake ok)</div>
+      <div class="truncate text-on-surface-secondary">2026-12-26 14:03:12 | INFO  | swarm.researcher-01 | Extracted AVISIA Transfo Data &amp; AI practice signals</div>
+    </div>
+  </footer>
+
+  </div>
+
+  <script>
+    const swarmModes = {
+      active: {
+        summary: '5 spawned agents · 3 completed · 1 running · 1 waiting',
+        stages: [
+          {
+            title: '1. Discovery',
+            agents: [
+              { id: 'researcher-01', role: 'Signal Scraper', state: 'DONE', duration: '1.4s', task: 'AVISIA: extracted Transfo Data & AI practice' }
+            ]
+          },
+          {
+            title: '2. Enrichment',
+            agents: [
+              { id: 'contact-02', role: 'MX Verifier', state: 'DONE', duration: '0.8s', task: 'Verified job@avisia.fr (MX + SMTP ok)' },
+              { id: 'contact-03', role: 'Org Mapper', state: 'DONE', duration: '1.1s', task: 'Mapped Mistral AI career contacts (3)' }
+            ]
+          },
+          {
+            title: '3. Drafting',
+            agents: [
+              { id: 'drafter-04', role: 'LLM Composer', state: 'RUNNING', duration: 'live', task: 'Composing Mistral AI EN draft...' }
+            ]
+          },
+          {
+            title: '4. Guardrails',
+            agents: [
+              { id: 'guard-05', role: 'Policy Gate', state: 'QUEUED', duration: 'wait', task: 'Queued: 30d cooldown + attachment check' }
+            ]
+          }
+        ]
+      },
+      scaled: {
+        summary: '9 spawned agents · 6 completed · 2 running · 1 retry',
+        stages: [
+          {
+            title: '1. Discovery (2)',
+            agents: [
+              { id: 'researcher-01', role: 'Signal Scraper', state: 'DONE', duration: '1.4s', task: 'AVISIA practice signals' },
+              { id: 'researcher-02', role: 'Signal Scraper', state: 'DONE', duration: '1.6s', task: 'Mistral AI Paris hiring' }
+            ]
+          },
+          {
+            title: '2. Enrichment (3)',
+            agents: [
+              { id: 'contact-03', role: 'MX Verifier', state: 'DONE', duration: '0.8s', task: 'job@avisia.fr verified' },
+              { id: 'contact-04', role: 'MX Verifier', state: 'DONE', duration: '0.9s', task: 'talents@mistral.ai verified' },
+              { id: 'contact-05', role: 'MX Verifier', state: 'RETRY', duration: 'err', task: 'swile.co timeout (retrying)' }
+            ]
+          },
+          {
+            title: '3. Drafting (2)',
+            agents: [
+              { id: 'drafter-06', role: 'LLM Composer', state: 'DONE', duration: '2.1s', task: 'AVISIA FR email + .docx' },
+              { id: 'drafter-07', role: 'LLM Composer', state: 'RUNNING', duration: 'live', task: 'Mistral AI EN body...' }
+            ]
+          },
+          {
+            title: '4. Guardrails (2)',
+            agents: [
+              { id: 'guard-08', role: 'Policy Gate', state: 'DONE', duration: '0.2s', task: 'AVISIA 30d cooldown clear' },
+              { id: 'guard-09', role: 'Policy Gate', state: 'RUNNING', duration: 'live', task: 'Checking Mistral attachments' }
+            ]
+          }
+        ]
+      },
+      idle: {
+        summary: '0 active agents · Swarm standby',
+        stages: []
+      }
+    };
+
+    const topologyEl = document.getElementById('swarm-topology');
+    const summaryEl = document.getElementById('swarm-summary');
+
+    function getStateVisual(state) {
+      if (state === 'DONE') {
+        return {
+          border: 'border-l-success-solid',
+          badge: 'text-on-tier-a bg-primary/15 border-success-solid/40',
+          icon: `<svg class="w-3.5 h-3.5 text-on-tier-a shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>`
+        };
+      }
+      if (state === 'RUNNING') {
+        return {
+          border: 'border-l-warning-solid',
+          badge: 'text-on-tier-c bg-warning-solid/15 border-warning-solid/40',
+          icon: `<span class="relative flex h-2.5 w-2.5 shrink-0"><span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-warning-solid opacity-75"></span><span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-warning-solid"></span></span>`
+        };
+      }
+      if (state === 'RETRY') {
+        return {
+          border: 'border-l-danger-solid',
+          badge: 'text-on-tier-d bg-danger-solid/15 border-danger-solid/40',
+          icon: `<svg class="w-3.5 h-3.5 text-on-tier-d shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11h.01"/></svg>`
+        };
+      }
+      return {
+        border: 'border-l-border-strong',
+        badge: 'text-on-surface-secondary bg-canvas border-border',
+        icon: `<span class="w-2 h-2 rounded-full border border-on-surface-secondary shrink-0"></span>`
+      };
+    }
+
+    function renderSwarm(modeKey) {
+      const mode = swarmModes[modeKey];
+      summaryEl.textContent = mode.summary;
+
+      if (mode.stages.length === 0) {
+        topologyEl.className = 'border border-border bg-surface p-md flex items-center justify-between';
+        topologyEl.innerHTML = `
+          <span class="font-body text-body-sm text-on-surface-secondary">Swarm orchestrator is in standby. Click <strong>Run Swarm</strong> to spawn agents dynamically from your target list.</span>
+          <span class="font-mono text-mono-xs text-on-surface-secondary">0 agents running</span>
+        `;
+        return;
+      }
+
+      topologyEl.className = 'grid grid-cols-4 gap-md';
+      topologyEl.innerHTML = mode.stages.map((stage, idx) => `
+        <div class="flex flex-col gap-xs">
+          <div class="flex items-center gap-xs font-mono text-mono-xs text-on-surface-secondary">
+            <span class="text-on-canvas font-medium">${stage.title}</span>
+            ${idx < mode.stages.length - 1 ? '<span class="flex-1 h-px bg-border"></span><span class="text-on-surface-secondary">&gt;</span>' : ''}
+          </div>
+          <div class="flex flex-col gap-xs max-h-28 overflow-y-auto">
+            ${stage.agents.map(a => {
+              const vis = getStateVisual(a.state);
+              return `
+                <div class="rounded-xs border border-border border-l-2 ${vis.border} bg-surface px-sm py-xs flex flex-col gap-1">
+                  <div class="flex items-center justify-between gap-xs">
+                    <div class="flex items-center gap-xs min-w-0">
+                      ${vis.icon}
+                      <span class="font-mono text-mono-xs text-on-canvas font-medium truncate">${a.id}</span>
+                      <span class="font-mono text-mono-xs text-on-surface-secondary truncate">· ${a.role}</span>
+                    </div>
+                    <span class="px-1.5 py-0.5 rounded-xs border font-mono text-mono-xs shrink-0 ${vis.badge}">${a.state}</span>
+                  </div>
+                  <div class="flex items-center justify-between gap-sm">
+                    <span class="font-body text-body-sm text-on-surface-secondary truncate">${a.task}</span>
+                    <span class="font-mono text-mono-xs text-on-surface-secondary shrink-0 tabular-nums">${a.duration}</span>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    renderSwarm('active');
+
+    const swarmBtns = document.querySelectorAll('#swarm-state-tabs button');
+    swarmBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        swarmBtns.forEach(b => {
+          b.setAttribute('aria-pressed', 'false');
+          b.classList.remove('border-primary', 'bg-surface-subtle', 'text-on-canvas');
+          b.classList.add('border-border', 'bg-canvas', 'text-on-surface-secondary');
+        });
+        btn.setAttribute('aria-pressed', 'true');
+        btn.classList.remove('border-border', 'bg-canvas', 'text-on-surface-secondary');
+        btn.classList.add('border-primary', 'bg-surface-subtle', 'text-on-canvas');
+        renderSwarm(btn.dataset.swarm);
+      });
+    });
+
+    const targetBtns = document.querySelectorAll('#target-list button');
+    targetBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        targetBtns.forEach(b => {
+          b.setAttribute('aria-selected', 'false');
+          b.classList.remove('bg-surface-subtle');
+        });
+        btn.setAttribute('aria-selected', 'true');
+        btn.classList.add('bg-surface-subtle');
+        document.getElementById('composer-to').textContent = btn.dataset.email;
+        document.getElementById('composer-subject').value = btn.dataset.subject;
+        document.getElementById('send-status').textContent = 'Loaded ' + btn.dataset.company;
+      });
+    });
+
+    document.getElementById('copy-email-btn').addEventListener('click', () => {
+      const text = document.getElementById('composer-body').innerText;
+      if (navigator.clipboard) navigator.clipboard.writeText(text);
+      document.getElementById('send-status').textContent = 'Copied to clipboard · just now';
+    });
+
+    document.getElementById('send-msg-btn').addEventListener('click', () => {
+      const status = document.getElementById('send-status');
+      status.textContent = 'Sent via Microsoft Graph · logged to Cooldown Ledger';
+      status.classList.remove('text-on-surface-secondary');
+      status.classList.add('text-on-tier-a');
+    });
+
+    // Resizable & Collapsible Bottom Logs Drawer
+    const drawer = document.getElementById('logs-drawer');
+    const drawerBody = document.getElementById('logs-drawer-body');
+    const resizeHandle = document.getElementById('logs-resize-handle');
+    const toggleBtn = document.getElementById('toggle-logs-drawer');
+    let savedHeight = 112;
+    let isCollapsed = false;
+
+    toggleBtn.addEventListener('click', () => {
+      isCollapsed = !isCollapsed;
+      if (isCollapsed) {
+        savedHeight = drawer.offsetHeight;
+        drawer.style.height = '34px';
+        drawerBody.hidden = true;
+        toggleBtn.textContent = 'Expand';
+      } else {
+        drawer.style.height = savedHeight + 'px';
+        drawerBody.hidden = false;
+        toggleBtn.textContent = 'Collapse';
+      }
+    });
+
+    let isDragging = false;
+    resizeHandle.addEventListener('mousedown', () => { isDragging = true; });
+    window.addEventListener('mousemove', (e) => {
+      if (!isDragging) return;
+      const newHeight = Math.min(340, Math.max(34, window.innerHeight - e.clientY));
+      drawer.style.height = newHeight + 'px';
+      isCollapsed = newHeight <= 40;
+      drawerBody.hidden = isCollapsed;
+      toggleBtn.textContent = isCollapsed ? 'Expand' : 'Collapse';
+    });
+    window.addEventListener('mouseup', () => { isDragging = false; });
+  </script>
+
+</body>
+</html>

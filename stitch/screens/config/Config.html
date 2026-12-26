@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Settings — Agentic Job OS</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../tailwind.config.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>[hidden] { display: none !important; }</style>
+</head>
+<body class="bg-canvas text-on-canvas font-body antialiased">
+
+  <div class="h-screen w-full flex flex-col overflow-hidden">
+
+    <div class="flex-1 flex min-h-0">
+
+      <!-- Left Sidebar Navigation Rail (196px) -->
+      <aside class="w-[196px] shrink-0 bg-surface border-r border-border flex flex-col justify-between select-none">
+        <div class="flex flex-col">
+          <div class="h-12 px-md border-b border-border flex items-center justify-between">
+            <div class="flex items-center gap-sm min-w-0">
+              <img src="../../images/agentic_logo_simple.jpg" alt="Agentic Job OS logo" class="w-5 h-5 rounded-xs object-cover shrink-0">
+              <span class="font-headline text-headline-sm text-on-surface truncate" data-design-text-token="headline-sm">Agentic Job OS</span>
+            </div>
+            <span class="font-mono text-mono-xs text-on-surface-secondary">v2</span>
+          </div>
+
+          <div class="px-md pt-md pb-xs">
+            <span class="font-mono text-mono-xs text-on-surface-secondary uppercase tracking-wider">Workspace</span>
+          </div>
+
+          <nav aria-label="Primary navigation" class="px-xs flex flex-col gap-0.5">
+            <a href="../overview/Overview.html" class="h-8 px-sm rounded-xs text-on-surface-secondary hover:bg-surface-hover hover:text-on-surface flex items-center gap-sm">
+              <span class="w-1 h-4 rounded-full bg-transparent shrink-0"></span>
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Overview</span>
+            </a>
+            <a href="../outreach/Outreach.html" class="h-8 px-sm rounded-xs text-on-surface-secondary hover:bg-surface-hover hover:text-on-surface flex items-center gap-sm">
+              <span class="w-1 h-4 rounded-full bg-transparent shrink-0"></span>
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2L7 9"/><path d="M14 2L9.5 14L7 9L2 6.5L14 2Z"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Outreach</span>
+            </a>
+            <a href="../logs/Logs.html" class="h-8 px-sm rounded-xs text-on-surface-secondary hover:bg-surface-hover hover:text-on-surface flex items-center gap-sm">
+              <span class="w-1 h-4 rounded-full bg-transparent shrink-0"></span>
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4.5L6 7.5L3 10.5"/><path d="M8 11.5H13"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Logs</span>
+            </a>
+            <a href="./Config.html" aria-current="page" class="h-8 px-sm rounded-xs bg-surface-subtle text-on-surface flex items-center gap-sm relative">
+              <span class="w-1 h-4 rounded-full bg-primary shrink-0"></span>
+              <svg class="w-4 h-4 text-on-tier-a shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4.5H13.5M2.5 8H13.5M2.5 11.5H13.5"/><circle cx="5.5" cy="4.5" r="1.25" fill="#010409"/><circle cx="10.5" cy="8" r="1.25" fill="#010409"/><circle cx="6.5" cy="11.5" r="1.25" fill="#010409"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Settings</span>
+            </a>
+          </nav>
+        </div>
+
+        <div class="border-t border-border">
+          <a href="./Config.html" class="px-md py-sm hover:bg-surface-hover flex flex-col gap-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-label text-label-sm text-on-surface-secondary uppercase">Tech Health</span>
+              <span class="font-mono text-mono-xs text-on-tier-a">4/4 OK</span>
+            </div>
+            <div class="grid grid-cols-2 gap-x-sm gap-y-xs font-mono text-mono-xs tabular-nums">
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>Sources</span></span>
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>DB WAL</span></span>
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>RAGaRenn</span></span>
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>CV PDF</span></span>
+            </div>
+          </a>
+        </div>
+      </aside>
+
+      <!-- Main Screen: Unified Settings Tabs -->
+      <main class="flex-1 min-w-0 flex flex-col bg-canvas">
+
+        <div class="flex-1 min-h-0 flex">
+
+          <!-- Unified Equal-Weight Left Sub-Navigation -->
+          <div class="w-[230px] shrink-0 border-r border-border bg-canvas flex flex-col">
+            <div class="h-[44px] px-lg bg-surface border-b border-border flex items-center">
+              <span class="font-label text-label-md text-on-surface">Settings &amp; Configs</span>
+            </div>
+            <div class="py-xs flex flex-col" id="settings-nav">
+              <button type="button" data-tab="tech-health" aria-selected="true" class="h-9 px-lg border-l-2 border-primary bg-surface-subtle text-on-canvas font-label text-label-md text-left flex items-center justify-between">
+                <span>Tech Health &amp; Status</span>
+                <span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span>
+              </button>
+              <button type="button" data-tab="filters" aria-selected="false" class="h-9 px-lg border-l-2 border-transparent text-on-surface-secondary hover:bg-surface-hover hover:text-on-canvas font-label text-label-md text-left flex items-center justify-between">
+                <span>Filters</span>
+                <span class="font-mono text-mono-xs">filters.yaml</span>
+              </button>
+              <button type="button" data-tab="scoring" aria-selected="false" class="h-9 px-lg border-l-2 border-transparent text-on-surface-secondary hover:bg-surface-hover hover:text-on-canvas font-label text-label-md text-left flex items-center justify-between">
+                <span>Scoring</span>
+                <span class="font-mono text-mono-xs">score.yaml</span>
+              </button>
+              <button type="button" data-tab="agentic" aria-selected="false" class="h-9 px-lg border-l-2 border-transparent text-on-surface-secondary hover:bg-surface-hover hover:text-on-canvas font-label text-label-md text-left flex items-center justify-between">
+                <span>Agentic</span>
+                <span class="font-mono text-mono-xs">agentic.yaml</span>
+              </button>
+              <button type="button" data-tab="cv_profile" aria-selected="false" class="h-9 px-lg border-l-2 border-transparent text-on-surface-secondary hover:bg-surface-hover hover:text-on-canvas font-label text-label-md text-left flex items-center justify-between">
+                <span>CV Profile</span>
+                <span class="font-mono text-mono-xs">cv_profile.yaml</span>
+              </button>
+              <button type="button" data-tab="secrets" aria-selected="false" class="h-9 px-lg border-l-2 border-transparent text-on-surface-secondary hover:bg-surface-hover hover:text-on-canvas font-label text-label-md text-left flex items-center justify-between">
+                <span>Environment Secrets</span>
+                <span class="font-mono text-mono-xs">.env</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Right Content Area -->
+          <section class="flex-1 min-w-0 flex flex-col bg-canvas">
+
+            <!-- Tech Health & Status Tab -->
+            <div id="pane-tech-health" class="flex-1 min-h-0 flex flex-col">
+              <header class="h-[44px] px-lg bg-surface border-b border-border flex items-center justify-between">
+                <span class="font-label text-label-md text-on-surface">Tech Health &amp; Status</span>
+                <button type="button" class="px-sm py-xs rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover">Run Health Check</button>
+              </header>
+
+              <div class="flex-1 overflow-y-auto divide-y divide-border">
+                <div class="flex flex-col">
+                  <div class="px-lg py-sm bg-surface border-b border-border flex items-center justify-between">
+                    <span class="font-label text-label-sm text-on-surface-secondary uppercase">Scraping Sources</span>
+                    <span class="font-mono text-mono-xs text-on-tier-a">4/4 operational</span>
+                  </div>
+                  <table class="w-full border-collapse text-left">
+                    <thead class="border-b border-border">
+                      <tr class="h-8">
+                        <th scope="col" class="px-lg font-label text-label-sm text-on-surface-secondary uppercase">Source</th>
+                        <th scope="col" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase">Last Run</th>
+                        <th scope="col" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase text-right">Fetched</th>
+                        <th scope="col" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase text-right">HTTP</th>
+                        <th scope="col" class="px-lg font-label text-label-sm text-on-surface-secondary uppercase text-right">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-border font-mono text-mono-xs tabular-nums">
+                      <tr class="h-10">
+                        <td class="px-lg text-on-canvas">hellowork</td>
+                        <td class="px-sm text-on-surface-secondary">2026-12-26 13:44</td>
+                        <td class="px-sm text-on-canvas text-right">54</td>
+                        <td class="px-sm text-on-tier-c text-right">200 (1x 429)</td>
+                        <td class="px-lg text-on-tier-a text-right">OK</td>
+                      </tr>
+                      <tr class="h-10">
+                        <td class="px-lg text-on-canvas">welcometothejungle</td>
+                        <td class="px-sm text-on-surface-secondary">2026-12-26 13:43</td>
+                        <td class="px-sm text-on-canvas text-right">48</td>
+                        <td class="px-sm text-on-surface-secondary text-right">200</td>
+                        <td class="px-lg text-on-tier-a text-right">OK</td>
+                      </tr>
+                      <tr class="h-10">
+                        <td class="px-lg text-on-canvas">ats_boards</td>
+                        <td class="px-sm text-on-surface-secondary">2026-12-26 13:42</td>
+                        <td class="px-sm text-on-canvas text-right">31</td>
+                        <td class="px-sm text-on-surface-secondary text-right">200</td>
+                        <td class="px-lg text-on-tier-a text-right">OK</td>
+                      </tr>
+                      <tr class="h-10">
+                        <td class="px-lg text-on-canvas">companies (stationf)</td>
+                        <td class="px-sm text-on-surface-secondary">2026-12-26 13:42</td>
+                        <td class="px-sm text-on-canvas text-right">15</td>
+                        <td class="px-sm text-on-surface-secondary text-right">200</td>
+                        <td class="px-lg text-on-tier-a text-right">OK</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="grid grid-cols-2 divide-x divide-border">
+                  <div class="p-lg flex flex-col gap-sm font-mono text-mono-xs tabular-nums">
+                    <span class="font-label text-label-sm text-on-surface-secondary uppercase">SQLite Storage</span>
+                    <div class="flex justify-between"><span class="text-on-surface-secondary">database</span><span class="text-on-canvas">data/jobs.db (14.2 MB)</span></div>
+                    <div class="flex justify-between"><span class="text-on-surface-secondary">journal_mode</span><span class="text-on-tier-a">WAL (42 pages)</span></div>
+                    <div class="flex justify-between"><span class="text-on-surface-secondary">pipeline.lock</span><span class="text-on-tier-a">UNLOCKED</span></div>
+                  </div>
+                  <div class="p-lg flex flex-col gap-sm font-mono text-mono-xs tabular-nums">
+                    <span class="font-label text-label-sm text-on-surface-secondary uppercase">LLM &amp; Graph Providers</span>
+                    <div class="flex justify-between"><span class="text-on-surface-secondary">RAGaRenn</span><span class="text-on-tier-a">Online · 340ms avg</span></div>
+                    <div class="flex justify-between"><span class="text-on-surface-secondary">Ollama (qwen2.5:14b)</span><span class="text-on-surface-secondary">Standby</span></div>
+                    <div class="flex justify-between"><span class="text-on-surface-secondary">Microsoft Graph</span><span class="text-on-tier-a">Token valid</span></div>
+                  </div>
+                </div>
+
+                <div class="p-lg flex flex-col gap-sm">
+                  <div class="flex items-center justify-between">
+                    <span class="font-label text-label-sm text-on-surface-secondary uppercase">LaTeX CV Builds</span>
+                    <button type="button" class="px-sm py-xs rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover">Rebuild PDFs</button>
+                  </div>
+                  <div class="border border-border divide-y divide-border font-mono text-mono-xs tabular-nums">
+                    <div class="px-md py-sm flex items-center justify-between">
+                      <span class="text-on-canvas">EN cv/en/main.tex -&gt; MAKKAWI_Mohamad_CV.pdf</span>
+                      <span class="text-on-tier-a">OK · sha1: 9f4e2a1c</span>
+                    </div>
+                    <div class="px-md py-sm flex items-center justify-between">
+                      <span class="text-on-canvas">FR cv/fr/main.tex -&gt; MAKKAWI_Mohamad_CV.pdf</span>
+                      <span class="text-on-tier-a">OK · sha1: 3b81d07e</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Cohesive YAML Config Editor Tab (Shared by filters.yaml, score.yaml, agentic.yaml, cv_profile.yaml) -->
+            <div id="pane-yaml" class="flex-1 min-h-0 flex flex-col" hidden>
+              <header class="h-[44px] px-lg bg-surface border-b border-border flex items-center justify-between gap-md">
+                <div class="flex items-center gap-md">
+                  <span id="config-path" class="font-mono text-mono-sm text-on-surface">config/filters.yaml</span>
+                  <span id="validation-status" class="px-sm py-0.5 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-tier-a">YAML valid · schema v4</span>
+                </div>
+                <div class="flex items-center gap-xs">
+                  <button type="button" id="mode-form-btn" class="px-sm py-0.5 rounded-xs border border-primary bg-surface-subtle font-label text-label-sm text-on-canvas">Structured Form</button>
+                  <button type="button" id="mode-raw-btn" class="px-sm py-0.5 rounded-xs border border-border bg-canvas font-label text-label-sm text-on-surface-secondary">Raw YAML</button>
+                </div>
+              </header>
+
+              <div id="yaml-form-body" class="flex-1 overflow-y-auto p-lg flex flex-col gap-lg">
+                <!-- Populated dynamically per YAML tab -->
+              </div>
+
+              <div id="yaml-raw-body" class="flex-1 overflow-y-auto p-lg" hidden>
+                <textarea id="raw-yaml-textarea" rows="18" class="w-full p-md rounded-xs bg-surface border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0"></textarea>
+              </div>
+
+              <!-- Sticky Save / Reset Bar -->
+              <footer class="h-[48px] shrink-0 px-lg bg-surface border-t border-border flex items-center justify-between">
+                <span id="save-feedback" class="font-mono text-mono-xs text-on-surface-secondary">All changes synced</span>
+                <div class="flex items-center gap-sm">
+                  <button id="reset-yaml-btn" type="button" class="px-sm py-xs rounded-xs bg-canvas text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover">Reset</button>
+                  <button id="save-yaml-btn" type="button" class="px-md py-xs rounded-xs bg-primary text-on-primary font-label text-label-md">Save Changes</button>
+                </div>
+              </footer>
+            </div>
+
+            <!-- Environment Secrets (.env) Tab -->
+            <div id="pane-secrets" class="flex-1 min-h-0 flex flex-col" hidden>
+              <header class="h-[44px] px-lg bg-surface border-b border-border flex items-center justify-between gap-md">
+                <div class="flex items-center gap-md">
+                  <span class="font-mono text-mono-sm text-on-surface">.env</span>
+                  <span class="px-sm py-0.5 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-tier-a">Local encrypted · gitignored</span>
+                </div>
+                <button id="add-secret-btn" type="button" class="px-sm py-xs rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover">+ Add Secret</button>
+              </header>
+
+              <div class="flex-1 overflow-y-auto p-lg flex flex-col gap-md">
+                <div class="max-w-[820px] border border-border divide-y divide-border" id="secrets-list">
+                  <div class="px-md py-sm bg-surface grid grid-cols-12 gap-md items-center font-label text-label-sm text-on-surface-secondary uppercase">
+                    <span class="col-span-4">Key</span>
+                    <span class="col-span-6">Value</span>
+                    <span class="col-span-2 text-right">Actions</span>
+                  </div>
+
+                  <div class="secret-row px-md py-sm grid grid-cols-12 gap-md items-center">
+                    <input type="text" value="RAGARENN_API_KEY" class="col-span-4 h-8 px-sm rounded-xs bg-surface border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0">
+                    <input type="password" value="rgr_live_98a7f6e5d4c3b2a1" class="secret-val col-span-6 h-8 px-sm rounded-xs bg-surface border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0">
+                    <div class="col-span-2 flex items-center justify-end gap-xs">
+                      <button type="button" class="toggle-secret-btn px-sm py-1 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas">Show</button>
+                      <button type="button" onclick="this.closest('.secret-row').remove()" class="px-sm py-1 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-tier-d">x</button>
+                    </div>
+                  </div>
+
+                  <div class="secret-row px-md py-sm grid grid-cols-12 gap-md items-center">
+                    <input type="text" value="MS_GRAPH_CLIENT_ID" class="col-span-4 h-8 px-sm rounded-xs bg-surface border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0">
+                    <input type="password" value="4f8e1a2b-9c3d-4e5f-a6b7-1234567890ab" class="secret-val col-span-6 h-8 px-sm rounded-xs bg-surface border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0">
+                    <div class="col-span-2 flex items-center justify-end gap-xs">
+                      <button type="button" class="toggle-secret-btn px-sm py-1 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas">Show</button>
+                      <button type="button" onclick="this.closest('.secret-row').remove()" class="px-sm py-1 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-tier-d">x</button>
+                    </div>
+                  </div>
+
+                  <div class="secret-row px-md py-sm grid grid-cols-12 gap-md items-center">
+                    <input type="text" value="MS_GRAPH_CLIENT_SECRET" class="col-span-4 h-8 px-sm rounded-xs bg-surface border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0">
+                    <input type="password" value="ms_sec_8899aabbccddeeff001122" class="secret-val col-span-6 h-8 px-sm rounded-xs bg-surface border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0">
+                    <div class="col-span-2 flex items-center justify-end gap-xs">
+                      <button type="button" class="toggle-secret-btn px-sm py-1 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas">Show</button>
+                      <button type="button" onclick="this.closest('.secret-row').remove()" class="px-sm py-1 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-tier-d">x</button>
+                    </div>
+                  </div>
+
+                  <div class="secret-row px-md py-sm grid grid-cols-12 gap-md items-center">
+                    <input type="text" value="OLLAMA_BASE_URL" class="col-span-4 h-8 px-sm rounded-xs bg-surface border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0">
+                    <input type="password" value="http://127.0.0.1:11434" class="secret-val col-span-6 h-8 px-sm rounded-xs bg-surface border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0">
+                    <div class="col-span-2 flex items-center justify-end gap-xs">
+                      <button type="button" class="toggle-secret-btn px-sm py-1 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas">Show</button>
+                      <button type="button" onclick="this.closest('.secret-row').remove()" class="px-sm py-1 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-tier-d">x</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Sticky Save / Reset Bar -->
+              <footer class="h-[48px] shrink-0 px-lg bg-surface border-t border-border flex items-center justify-between">
+                <span id="secrets-feedback" class="font-mono text-mono-xs text-on-surface-secondary">4 secrets loaded from .env</span>
+                <div class="flex items-center gap-sm">
+                  <button id="reset-secrets-btn" type="button" class="px-sm py-xs rounded-xs bg-canvas text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover">Reset</button>
+                  <button id="save-secrets-btn" type="button" class="px-md py-xs rounded-xs bg-primary text-on-primary font-label text-label-md">Save .env Secrets</button>
+                </div>
+              </footer>
+            </div>
+
+          </section>
+
+        </div>
+
+      </main>
+
+    </div>
+
+    <!-- Persistent Resizable Bottom Logs Drawer -->
+    <footer id="logs-drawer" class="shrink-0 bg-surface border-t border-border flex flex-col" style="height: 112px;">
+      <div id="logs-resize-handle" class="h-1.5 cursor-ns-resize flex items-center justify-center hover:bg-surface-hover" title="Drag to resize logs drawer">
+        <span class="w-8 h-0.5 rounded-full bg-border-strong"></span>
+      </div>
+      <div class="h-7 px-lg border-b border-border flex items-center justify-between shrink-0">
+        <div class="flex items-center gap-sm">
+          <span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span>
+          <span class="font-label text-label-sm text-on-surface uppercase tracking-wider">Logs</span>
+          <a href="../logs/Logs.html" class="ml-sm font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas">Open full view -&gt;</a>
+        </div>
+        <button id="toggle-logs-drawer" type="button" class="px-sm py-0.5 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas">Collapse</button>
+      </div>
+      <div id="logs-drawer-body" class="flex-1 min-h-0 overflow-y-auto px-lg py-xs font-mono text-mono-xs tabular-nums flex flex-col gap-0.5">
+        <div class="truncate text-on-tier-a">2026-12-26 14:01:05 | OK    | health.sqlite  | jobs.db WAL checkpoint clean (14.2 MB, 42 pages)</div>
+        <div class="truncate text-on-surface-secondary">2026-12-26 13:58:12 | INFO  | health.llm     | RAGaRenn ping ok (340ms avg) · Microsoft Graph token valid</div>
+        <div class="truncate text-on-surface-secondary">2026-12-26 12:14:19 | INFO  | cv.pdflatex    | EN &amp; FR CV PDFs verified</div>
+      </div>
+    </footer>
+
+  </div>
+
+  <script>
+    const yamlTabs = {
+      filters: {
+        path: 'config/filters.yaml',
+        status: 'YAML valid · schema v4',
+        fields: [
+          ['allowed_contracts', 'CDI, CDD'],
+          ['target_cities', 'Paris, Lyon, Toulouse, Rennes, Montpellier'],
+          ['max_experience_years', '3'],
+          ['accepted_languages', 'FR, EN'],
+          ['outreach_cooldown_days', '30'],
+          ['work_modes', 'onsite, hybrid, remote']
+        ],
+        hasKeywords: true,
+        raw: `allowed_contracts: [CDI, CDD]\ntarget_cities: [Paris, Lyon, Toulouse, Rennes, Montpellier]\nmax_experience_years: 3\naccepted_languages: [FR, EN]\noutreach_cooldown_days: 30\nwork_modes: [onsite, hybrid, remote]\nexclude_keywords:\n  - SAP\n  - Salesforce\n  - COBOL\n  - AS400\n  - Stage\n  - Alternance\n  - Freelance\n  - 5+ ans`
+      },
+      scoring: {
+        path: 'config/score.yaml',
+        status: 'YAML valid · gate_v4',
+        fields: [
+          ['shortlist_threshold', '78.0'],
+          ['weight_tfidf_cosine', '0.30'],
+          ['weight_must_have_skills', '0.30'],
+          ['weight_title_fit', '0.20'],
+          ['weight_experience_fit', '0.10'],
+          ['weight_language_fit', '0.10']
+        ],
+        hasKeywords: false,
+        raw: `shortlist_threshold: 78.0\nweights:\n  tfidf_cosine: 0.30\n  must_have_skills: 0.30\n  title_fit: 0.20\n  experience_fit: 0.10\n  language_fit: 0.10`
+      },
+      agentic: {
+        path: 'config/agentic.yaml',
+        status: 'YAML valid · Antigravity IDE',
+        fields: [
+          ['orchestrator', 'antigravity_ide'],
+          ['primary_provider', 'RAGaRenn'],
+          ['fallback_provider', 'Ollama (qwen2.5:14b)'],
+          ['max_concurrent_agents', '12'],
+          ['max_recipients_per_company', '4'],
+          ['temperature', '0.2']
+        ],
+        hasKeywords: false,
+        raw: `orchestrator: antigravity_ide\nprimary_provider: RAGaRenn\nfallback_provider: Ollama (qwen2.5:14b)\nmax_concurrent_agents: 12\nmax_recipients_per_company: 4\ntemperature: 0.2`
+      },
+      cv_profile: {
+        path: 'config/cv_profile.yaml',
+        status: 'YAML valid · EN + FR',
+        fields: [
+          ['candidate_name', 'Mohamad Faraj Makkawi'],
+          ['email', 'MoMakkawi@hotmail.com'],
+          ['en_tex_path', 'cv/en/main.tex'],
+          ['fr_tex_path', 'cv/fr/main.tex'],
+          ['output_pdf_name', 'MAKKAWI_Mohamad_CV.pdf']
+        ],
+        hasKeywords: false,
+        raw: `candidate_name: Mohamad Faraj Makkawi\nemail: MoMakkawi@hotmail.com\nen_tex_path: cv/en/main.tex\nfr_tex_path: cv/fr/main.tex\noutput_pdf_name: MAKKAWI_Mohamad_CV.pdf`
+      }
+    };
+
+    const excludedKeywords = [
+      'SAP', 'Salesforce', 'COBOL', 'AS400', 'Oracle EBS', 'PeopleSoft', 'Siebel', 'Workday',
+      'Stage', 'Alternance', 'Apprentissage', 'Freelance', '5+ ans', '7+ ans', '10+ ans', 'Directeur'
+    ];
+
+    const navBtns = document.querySelectorAll('#settings-nav button');
+    const paneTech = document.getElementById('pane-tech-health');
+    const paneYaml = document.getElementById('pane-yaml');
+    const paneSecrets = document.getElementById('pane-secrets');
+    const formBody = document.getElementById('yaml-form-body');
+    const rawBody = document.getElementById('yaml-raw-body');
+    const rawTextarea = document.getElementById('raw-yaml-textarea');
+
+    function renderYamlTab(key) {
+      const cfg = yamlTabs[key];
+      document.getElementById('config-path').textContent = cfg.path;
+      document.getElementById('validation-status').textContent = cfg.status;
+      rawTextarea.value = cfg.raw;
+
+      let html = `<div class="grid grid-cols-2 gap-x-xl gap-y-md max-w-[820px]">`;
+      html += cfg.fields.map(([k, v], i) => `
+        <div class="flex flex-col gap-xs">
+          <label for="cfg-${i}" class="font-mono text-mono-xs text-on-surface-secondary">${k}</label>
+          <input id="cfg-${i}" type="text" value="${v}" class="h-8 px-sm rounded-xs bg-surface border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0">
+        </div>
+      `).join('');
+      html += `</div>`;
+
+      if (cfg.hasKeywords) {
+        html += `
+          <div class="pt-md border-t border-border flex flex-col gap-sm max-w-[820px]">
+            <div class="flex items-center justify-between">
+              <span class="font-mono text-mono-xs text-on-surface-secondary">exclude_keywords (${excludedKeywords.length} active)</span>
+              <input id="kw-inline-search" type="search" placeholder="Filter keywords..." class="h-7 w-48 px-sm rounded-xs bg-surface border border-border font-mono text-mono-xs text-on-canvas placeholder:text-on-surface-secondary focus:border-primary focus:ring-0">
+            </div>
+            <div class="grid grid-cols-4 border-t border-l border-border font-mono text-mono-xs">
+              ${excludedKeywords.map(k => `<div class="px-sm py-xs border-r border-b border-border flex items-center justify-between"><span class="text-on-canvas truncate">${k}</span><button type="button" onclick="this.parentElement.remove()" class="text-on-surface-secondary hover:text-on-tier-d">x</button></div>`).join('')}
+            </div>
+          </div>
+        `;
+      }
+      formBody.innerHTML = html;
+    }
+
+    navBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        navBtns.forEach(b => {
+          b.setAttribute('aria-selected', 'false');
+          b.classList.remove('border-primary', 'bg-surface-subtle', 'text-on-canvas');
+          b.classList.add('border-transparent', 'text-on-surface-secondary');
+        });
+        btn.setAttribute('aria-selected', 'true');
+        btn.classList.remove('border-transparent', 'text-on-surface-secondary');
+        btn.classList.add('border-primary', 'bg-surface-subtle', 'text-on-canvas');
+
+        const tab = btn.dataset.tab;
+        paneTech.hidden = tab !== 'tech-health';
+        paneSecrets.hidden = tab !== 'secrets';
+        paneYaml.hidden = tab === 'tech-health' || tab === 'secrets';
+        if (tab !== 'tech-health' && tab !== 'secrets') renderYamlTab(tab);
+      });
+    });
+
+    document.getElementById('secrets-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('.toggle-secret-btn');
+      if (!btn) return;
+      const input = btn.closest('.secret-row').querySelector('.secret-val');
+      const isHidden = input.type === 'password';
+      input.type = isHidden ? 'text' : 'password';
+      btn.textContent = isHidden ? 'Hide' : 'Show';
+    });
+
+    document.getElementById('add-secret-btn').addEventListener('click', () => {
+      const row = document.createElement('div');
+      row.className = 'secret-row px-md py-sm grid grid-cols-12 gap-md items-center';
+      row.innerHTML = `
+        <input type="text" placeholder="NEW_ENV_KEY" class="col-span-4 h-8 px-sm rounded-xs bg-surface border border-border font-mono text-mono-xs text-on-canvas placeholder:text-on-surface-secondary focus:border-primary focus:ring-0">
+        <input type="password" placeholder="secret_value" class="secret-val col-span-6 h-8 px-sm rounded-xs bg-surface border border-border font-mono text-mono-xs text-on-canvas placeholder:text-on-surface-secondary focus:border-primary focus:ring-0">
+        <div class="col-span-2 flex items-center justify-end gap-xs">
+          <button type="button" class="toggle-secret-btn px-sm py-1 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas">Show</button>
+          <button type="button" onclick="this.closest('.secret-row').remove()" class="px-sm py-1 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-tier-d">x</button>
+        </div>
+      `;
+      document.getElementById('secrets-list').appendChild(row);
+    });
+
+    document.getElementById('save-secrets-btn').addEventListener('click', () => {
+      document.getElementById('secrets-feedback').textContent = 'Saved .env to local store · 0 errors';
+    });
+
+    document.getElementById('mode-form-btn').addEventListener('click', () => {
+      formBody.hidden = false;
+      rawBody.hidden = true;
+    });
+    document.getElementById('mode-raw-btn').addEventListener('click', () => {
+      formBody.hidden = true;
+      rawBody.hidden = false;
+    });
+    document.getElementById('save-yaml-btn').addEventListener('click', () => {
+      document.getElementById('save-feedback').textContent = 'Saved to disk · 0 errors';
+    });
+
+    // Resizable & Collapsible Bottom Logs Drawer
+    const drawer = document.getElementById('logs-drawer');
+    const drawerBody = document.getElementById('logs-drawer-body');
+    const resizeHandle = document.getElementById('logs-resize-handle');
+    const toggleBtn = document.getElementById('toggle-logs-drawer');
+    let savedHeight = 112;
+    let isCollapsed = false;
+
+    toggleBtn.addEventListener('click', () => {
+      isCollapsed = !isCollapsed;
+      if (isCollapsed) {
+        savedHeight = drawer.offsetHeight;
+        drawer.style.height = '34px';
+        drawerBody.hidden = true;
+        toggleBtn.textContent = 'Expand';
+      } else {
+        drawer.style.height = savedHeight + 'px';
+        drawerBody.hidden = false;
+        toggleBtn.textContent = 'Collapse';
+      }
+    });
+
+    let isDragging = false;
+    resizeHandle.addEventListener('mousedown', () => { isDragging = true; });
+    window.addEventListener('mousemove', (e) => {
+      if (!isDragging) return;
+      const newHeight = Math.min(340, Math.max(34, window.innerHeight - e.clientY));
+      drawer.style.height = newHeight + 'px';
+      isCollapsed = newHeight <= 40;
+      drawerBody.hidden = isCollapsed;
+      toggleBtn.textContent = isCollapsed ? 'Expand' : 'Collapse';
+    });
+    window.addEventListener('mouseup', () => { isDragging = false; });
+  </script>
+
+</body>
+</html>

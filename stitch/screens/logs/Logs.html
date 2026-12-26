@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Logs — Agentic Job OS</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../tailwind.config.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>[hidden] { display: none !important; }</style>
+</head>
+<body class="bg-canvas text-on-canvas font-body antialiased">
+
+  <div class="h-screen w-full flex flex-col overflow-hidden">
+
+    <div class="flex-1 flex min-h-0">
+
+      <!-- Left Sidebar Navigation Rail (196px) -->
+      <aside class="w-[196px] shrink-0 bg-surface border-r border-border flex flex-col justify-between select-none">
+        <div class="flex flex-col">
+          <div class="h-12 px-md border-b border-border flex items-center justify-between">
+            <div class="flex items-center gap-sm min-w-0">
+              <img src="../../images/agentic_logo_simple.jpg" alt="Agentic Job OS logo" class="w-5 h-5 rounded-xs object-cover shrink-0">
+              <span class="font-headline text-headline-sm text-on-surface truncate" data-design-text-token="headline-sm">Agentic Job OS</span>
+            </div>
+            <span class="font-mono text-mono-xs text-on-surface-secondary">v2</span>
+          </div>
+
+          <div class="px-md pt-md pb-xs">
+            <span class="font-mono text-mono-xs text-on-surface-secondary uppercase tracking-wider">Workspace</span>
+          </div>
+
+          <nav aria-label="Primary navigation" class="px-xs flex flex-col gap-0.5">
+            <a href="../overview/Overview.html" class="h-8 px-sm rounded-xs text-on-surface-secondary hover:bg-surface-hover hover:text-on-surface flex items-center gap-sm">
+              <span class="w-1 h-4 rounded-full bg-transparent shrink-0"></span>
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Overview</span>
+            </a>
+            <a href="../outreach/Outreach.html" class="h-8 px-sm rounded-xs text-on-surface-secondary hover:bg-surface-hover hover:text-on-surface flex items-center gap-sm">
+              <span class="w-1 h-4 rounded-full bg-transparent shrink-0"></span>
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2L7 9"/><path d="M14 2L9.5 14L7 9L2 6.5L14 2Z"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Outreach</span>
+            </a>
+            <a href="./Logs.html" aria-current="page" class="h-8 px-sm rounded-xs bg-surface-subtle text-on-surface flex items-center gap-sm relative">
+              <span class="w-1 h-4 rounded-full bg-primary shrink-0"></span>
+              <svg class="w-4 h-4 text-on-tier-a shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4.5L6 7.5L3 10.5"/><path d="M8 11.5H13"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Logs</span>
+            </a>
+            <a href="../config/Config.html" class="h-8 px-sm rounded-xs text-on-surface-secondary hover:bg-surface-hover hover:text-on-surface flex items-center gap-sm">
+              <span class="w-1 h-4 rounded-full bg-transparent shrink-0"></span>
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4.5H13.5M2.5 8H13.5M2.5 11.5H13.5"/><circle cx="5.5" cy="4.5" r="1.25" fill="#010409"/><circle cx="10.5" cy="8" r="1.25" fill="#010409"/><circle cx="6.5" cy="11.5" r="1.25" fill="#010409"/></svg>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Settings</span>
+            </a>
+          </nav>
+        </div>
+
+        <div class="border-t border-border">
+          <a href="../config/Config.html" class="px-md py-sm hover:bg-surface-hover flex flex-col gap-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-label text-label-sm text-on-surface-secondary uppercase">Tech Health</span>
+              <span class="font-mono text-mono-xs text-on-tier-a">4/4 OK</span>
+            </div>
+            <div class="grid grid-cols-2 gap-x-sm gap-y-xs font-mono text-mono-xs tabular-nums">
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>Sources</span></span>
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>DB WAL</span></span>
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>RAGaRenn</span></span>
+              <span class="inline-flex items-center gap-xs text-on-canvas"><span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span><span>CV PDF</span></span>
+            </div>
+          </a>
+        </div>
+      </aside>
+
+      <!-- Main Screen: Logs -->
+      <main class="flex-1 min-w-0 flex flex-col bg-canvas">
+
+        <!-- Top Bar (44px) -->
+        <header class="h-[44px] px-lg bg-surface border-b border-border flex items-center justify-between gap-md">
+          <div class="flex items-center gap-sm">
+            <label for="level-filter" class="sr-only">Severity</label>
+            <select id="level-filter" class="h-7 pl-sm pr-7 rounded-xs bg-canvas border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0">
+              <option value="all">Severity: All</option>
+              <option value="SUCCESS">SUCCESS</option>
+              <option value="INFO">INFO</option>
+              <option value="WARN">WARN</option>
+              <option value="ERROR">ERROR</option>
+            </select>
+
+            <label for="source-filter" class="sr-only">Source / Agent</label>
+            <select id="source-filter" class="h-7 pl-sm pr-7 rounded-xs bg-canvas border border-border font-mono text-mono-xs text-on-canvas focus:border-primary focus:ring-0">
+              <option value="all">Source: All</option>
+              <option value="scoring">scoring.gate_v4</option>
+              <option value="swarm">swarm.antigravity</option>
+              <option value="scraping">scraping.hellowork</option>
+              <option value="cleaning">cleaning.dedupe</option>
+            </select>
+
+            <input id="log-search" type="search" placeholder="Search log message or ID..." class="h-7 w-64 px-sm rounded-xs bg-canvas border border-border font-body text-body-sm text-on-canvas placeholder:text-on-surface-secondary focus:border-primary focus:ring-0">
+          </div>
+
+          <div class="flex items-center gap-sm">
+            <button id="pause-btn" type="button" class="px-sm py-xs rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover">Pause</button>
+            <button id="clear-btn" type="button" class="px-sm py-xs rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover">Clear</button>
+          </div>
+        </header>
+
+        <!-- Streamlined Logs KPI Cards (4 cells) -->
+        <section class="grid grid-cols-4 divide-x divide-border border-b border-border bg-canvas">
+          <div class="px-lg py-md flex flex-col gap-xs">
+            <span class="font-label text-label-sm text-on-surface-secondary uppercase">Total Events (24h)</span>
+            <span class="font-headline text-headline-lg text-on-canvas tabular-nums">1,248</span>
+          </div>
+
+          <button type="button" id="quick-err-btn" class="text-left px-lg py-md hover:bg-surface-hover flex flex-col gap-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-label text-label-sm text-on-surface-secondary uppercase">Errors &amp; Warnings</span>
+              <span class="font-mono text-mono-xs text-on-tier-d">Click to filter</span>
+            </div>
+            <span class="font-headline text-headline-lg text-on-tier-d tabular-nums">2</span>
+          </button>
+
+          <div class="px-lg py-md flex flex-col gap-xs">
+            <span class="font-label text-label-sm text-on-surface-secondary uppercase">Active Swarm Runs</span>
+            <span class="font-headline text-headline-lg text-on-tier-c tabular-nums">1</span>
+          </div>
+
+          <div class="px-lg py-md flex flex-col gap-xs">
+            <span class="font-label text-label-sm text-on-surface-secondary uppercase">Success Rate</span>
+            <span class="font-headline text-headline-lg text-on-tier-a tabular-nums">98.4%</span>
+          </div>
+        </section>
+
+        <!-- Restructured Logs Table (Full Date + Timestamp | Severity Pill | Source / Agent | Message) -->
+        <div class="flex-1 min-h-0 overflow-y-auto">
+          <table class="w-full border-collapse text-left">
+            <thead class="sticky top-0 bg-surface border-b border-border">
+              <tr class="h-9">
+                <th scope="col" class="px-lg font-label text-label-sm text-on-surface-secondary uppercase w-44">Date &amp; Time</th>
+                <th scope="col" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase w-28">Severity</th>
+                <th scope="col" class="px-sm font-label text-label-sm text-on-surface-secondary uppercase w-48">Source / Agent</th>
+                <th scope="col" class="px-lg font-label text-label-sm text-on-surface-secondary uppercase">Message / Summary</th>
+              </tr>
+            </thead>
+            <tbody id="log-rows" class="divide-y divide-border">
+              <tr class="log-row hover:bg-surface-hover cursor-pointer" data-level="SUCCESS" data-source="scoring">
+                <td class="px-lg py-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums align-top">2026-12-26 14:02:18</td>
+                <td class="px-sm py-sm align-top"><span class="px-sm py-0.5 rounded-xs border border-border bg-surface-subtle font-mono text-mono-xs text-on-tier-a">SUCCESS</span></td>
+                <td class="px-sm py-sm font-mono text-mono-xs text-on-canvas align-top">scoring.gate_v4</td>
+                <td class="px-lg py-sm align-top">
+                  <div class="font-body text-body-md text-on-canvas">Shortlisted Flowlity — Junior Product Manager (match score 88.4, Tier A)</div>
+                  <pre class="mt-xs p-sm bg-surface border border-border font-mono text-mono-xs text-on-surface-secondary overflow-x-auto" hidden>{"ts":"2026-12-26T14:02:18Z","module":"scoring.gate_v4","offer_id":4819,"score":88.4,"tier":"A"}</pre>
+                </td>
+              </tr>
+
+              <tr class="log-row hover:bg-surface-hover cursor-pointer" data-level="WARN" data-source="scoring">
+                <td class="px-lg py-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums align-top">2026-12-26 14:02:11</td>
+                <td class="px-sm py-sm align-top"><span class="px-sm py-0.5 rounded-xs border border-border bg-surface-subtle font-mono text-mono-xs text-on-tier-c">WARN</span></td>
+                <td class="px-sm py-sm font-mono text-mono-xs text-on-canvas align-top">scoring.gate_v4</td>
+                <td class="px-lg py-sm align-top">
+                  <div class="font-body text-body-md text-on-canvas">Filtered out Valeo — Salesforce BA (matched excluded keyword: Salesforce)</div>
+                  <pre class="mt-xs p-sm bg-surface border border-border font-mono text-mono-xs text-on-surface-secondary overflow-x-auto" hidden>{"ts":"2026-12-26T14:02:11Z","module":"scoring.gate_v4","offer_id":4814,"reason":"excluded_keyword_salesforce"}</pre>
+                </td>
+              </tr>
+
+              <tr class="log-row hover:bg-surface-hover cursor-pointer" data-level="INFO" data-source="swarm">
+                <td class="px-lg py-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums align-top">2026-12-26 13:51:44</td>
+                <td class="px-sm py-sm align-top"><span class="px-sm py-0.5 rounded-xs border border-border bg-surface font-mono text-mono-xs text-on-surface-secondary">INFO</span></td>
+                <td class="px-sm py-sm font-mono text-mono-xs text-on-canvas align-top">swarm.drafter-04</td>
+                <td class="px-lg py-sm align-top">
+                  <div class="font-body text-body-md text-on-canvas">Drafted French outreach email for AVISIA with CV &amp; motivation letter attached</div>
+                  <pre class="mt-xs p-sm bg-surface border border-border font-mono text-mono-xs text-on-surface-secondary overflow-x-auto" hidden>{"ts":"2026-12-26T13:51:44Z","agent":"drafter-04","company":"AVISIA","recipient":"job@avisia.fr"}</pre>
+                </td>
+              </tr>
+
+              <tr class="log-row hover:bg-surface-hover cursor-pointer" data-level="ERROR" data-source="scraping">
+                <td class="px-lg py-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums align-top">2026-12-26 13:44:09</td>
+                <td class="px-sm py-sm align-top"><span class="px-sm py-0.5 rounded-xs border border-border bg-surface-subtle font-mono text-mono-xs text-on-tier-d">ERROR</span></td>
+                <td class="px-sm py-sm font-mono text-mono-xs text-on-canvas align-top">scraping.hellowork</td>
+                <td class="px-lg py-sm align-top">
+                  <div class="font-body text-body-md text-on-canvas">Rate limited (HTTP 429) on page 7; backed off 30s and recovered automatically</div>
+                  <pre class="mt-xs p-sm bg-surface border border-border font-mono text-mono-xs text-on-surface-secondary overflow-x-auto" hidden>{"ts":"2026-12-26T13:44:09Z","module":"scraping.hellowork","status":429,"page":7,"backoff_s":30}</pre>
+                </td>
+              </tr>
+
+              <tr class="log-row hover:bg-surface-hover cursor-pointer" data-level="INFO" data-source="cleaning">
+                <td class="px-lg py-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums align-top">2026-12-25 19:14:05</td>
+                <td class="px-sm py-sm align-top"><span class="px-sm py-0.5 rounded-xs border border-border bg-surface font-mono text-mono-xs text-on-surface-secondary">INFO</span></td>
+                <td class="px-sm py-sm font-mono text-mono-xs text-on-canvas align-top">cleaning.dedupe</td>
+                <td class="px-lg py-sm align-top">
+                  <div class="font-body text-body-md text-on-canvas">Deduplicated 148 scraped offers into 124 unique roles (+24 new vs previous run)</div>
+                  <pre class="mt-xs p-sm bg-surface border border-border font-mono text-mono-xs text-on-surface-secondary overflow-x-auto" hidden>{"ts":"2026-12-25T19:14:05Z","module":"cleaning.dedupe","batch":148,"kept":124,"new_vs_prev":24}</pre>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+      </main>
+
+    </div>
+
+    <!-- Persistent Resizable Bottom Logs Drawer (Collapsed by default on Logs page) -->
+    <footer id="logs-drawer" class="shrink-0 bg-surface border-t border-border flex flex-col" style="height: 34px;">
+      <div id="logs-resize-handle" class="h-1.5 cursor-ns-resize flex items-center justify-center hover:bg-surface-hover" title="Drag to resize logs drawer">
+        <span class="w-8 h-0.5 rounded-full bg-border-strong"></span>
+      </div>
+      <div class="h-7 px-lg border-b border-border flex items-center justify-between shrink-0">
+        <div class="flex items-center gap-sm">
+          <span class="w-1.5 h-1.5 rounded-full bg-success-solid"></span>
+          <span class="font-label text-label-sm text-on-surface uppercase tracking-wider">Logs</span>
+        </div>
+        <button id="toggle-logs-drawer" type="button" class="px-sm py-0.5 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas">Expand</button>
+      </div>
+      <div id="logs-drawer-body" class="flex-1 min-h-0 overflow-y-auto px-lg py-xs font-mono text-mono-xs tabular-nums flex flex-col gap-0.5" hidden>
+        <div class="truncate text-on-tier-a">2026-12-26 14:02:18 | SUCCESS | scoring.gate_v4 | Shortlisted #4819 Flowlity — Junior Product Manager (88.4, Tier A)</div>
+        <div class="truncate text-on-tier-c">2026-12-26 14:02:11 | WARN    | scoring.gate_v4 | Filtered out #4814 Valeo — Salesforce BA (excluded_keyword: Salesforce)</div>
+        <div class="truncate text-on-surface-secondary">2026-12-26 13:44:09 | INFO    | scraping.dedupe | Deduplicated 148 scraped offers into 124 unique roles (+24 new vs prev)</div>
+      </div>
+    </footer>
+
+  </div>
+
+  <script>
+    const levelSelect = document.getElementById('level-filter');
+    const sourceSelect = document.getElementById('source-filter');
+    const searchInput = document.getElementById('log-search');
+    const logRows = document.querySelectorAll('.log-row');
+
+    function filterLogs() {
+      const level = levelSelect.value;
+      const src = sourceSelect.value;
+      const q = searchInput.value.trim().toLowerCase();
+      logRows.forEach(row => {
+        const matchLevel = level === 'all' ||
+          (level === 'ERR_WARN' ? (row.dataset.level === 'ERROR' || row.dataset.level === 'WARN') : row.dataset.level === level);
+        const matchSrc = src === 'all' || row.dataset.source === src;
+        const matchText = !q || row.textContent.toLowerCase().includes(q);
+        row.hidden = !(matchLevel && matchSrc && matchText);
+      });
+    }
+
+    levelSelect.addEventListener('change', filterLogs);
+    sourceSelect.addEventListener('change', filterLogs);
+    searchInput.addEventListener('input', filterLogs);
+
+    document.getElementById('quick-err-btn').addEventListener('click', () => {
+      levelSelect.value = levelSelect.value === 'ERROR' ? 'all' : 'ERROR';
+      filterLogs();
+    });
+
+    logRows.forEach(row => {
+      row.addEventListener('click', () => {
+        const pre = row.querySelector('pre');
+        pre.hidden = !pre.hidden;
+      });
+    });
+
+    // Resizable & Collapsible Bottom Logs Drawer (starts collapsed on Logs page)
+    const drawer = document.getElementById('logs-drawer');
+    const drawerBody = document.getElementById('logs-drawer-body');
+    const resizeHandle = document.getElementById('logs-resize-handle');
+    const toggleBtn = document.getElementById('toggle-logs-drawer');
+    let savedHeight = 112;
+    let isCollapsed = true;
+
+    toggleBtn.addEventListener('click', () => {
+      isCollapsed = !isCollapsed;
+      if (isCollapsed) {
+        savedHeight = drawer.offsetHeight > 40 ? drawer.offsetHeight : 112;
+        drawer.style.height = '34px';
+        drawerBody.hidden = true;
+        toggleBtn.textContent = 'Expand';
+      } else {
+        drawer.style.height = savedHeight + 'px';
+        drawerBody.hidden = false;
+        toggleBtn.textContent = 'Collapse';
+      }
+    });
+
+    let isDragging = false;
+    resizeHandle.addEventListener('mousedown', () => { isDragging = true; });
+    window.addEventListener('mousemove', (e) => {
+      if (!isDragging) return;
+      const newHeight = Math.min(340, Math.max(34, window.innerHeight - e.clientY));
+      drawer.style.height = newHeight + 'px';
+      isCollapsed = newHeight <= 40;
+      drawerBody.hidden = isCollapsed;
+      toggleBtn.textContent = isCollapsed ? 'Expand' : 'Collapse';
+    });
+    window.addEventListener('mouseup', () => { isDragging = false; });
+  </script>
+
+</body>
+</html>

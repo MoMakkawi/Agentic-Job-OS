@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="stitch/images/agentic_logo_simple.jpg" alt="Agentic Job OS Logo" width="64" />
+</p>
+
 # Agentic Job OS
 
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
@@ -18,6 +22,7 @@ A local-first, **human-in-the-loop** job search operating system built on a modu
 - **Proactive Outreach Drafts (`layers/application/`):** Discovers target companies on the live web via Antigravity CLI (`/swarm`) using an editable prompt template ([config/outreach_prompt.md](config/outreach_prompt.md)). Enforces strict URL and published-email validation, skips recently contacted entries via the SQLite `outreach_ledger` cooldown table, supports optional CV and `.docx` letter attachments, and saves **Drafts only** via Microsoft Graph (`Mail.ReadWrite`), local `.eml` (`X-Unsent: 1`), or IMAP. Also supports legacy Markdown letter drafting (`draft`).
 - **REST API Layer (`api/`, `/api/v1/`):** Modular monolith FastAPI backend ready for web dashboard integration. Exposes system health/readiness/metrics, agent and workflow management, a persistent SQLite background worker with cooperative cancellation and safe retries, read-only job queries and application pipeline views, admin-gated approvals with audit logging, interval/cron scheduling with leader election, and redacted log streams. See [docs/API.md](docs/API.md).
 - **Run Control, Logging & Tracking (`shared/`, `layers/tracking/`):** Universal graceful stop (`Ctrl+C`, `Ctrl+S`, `q`, or `python main.py stop`), PID-verified single-run locks, structured console + JSONL logging (`data/logs/pipeline.jsonl`), change-aware LaTeX CV → PDF compilation in temp directories, pipeline funnel status (`track status`), and on-demand Excel export (`track export`).
+- **Workbench UI Designs (`stitch/`):** Flat, high-density dark-mode engineering console specifications ([stitch/DESIGN.md](stitch/DESIGN.md), [stitch/tailwind.config.js](stitch/tailwind.config.js)), project logo, and 5 reference HTML screens (`Overview`, `Job Detail`, `Outreach`, `Logs`, `Settings`) exported from Google Stitch to pair with the `/api/v1/` REST API.
 
 ## Architecture
 
@@ -58,6 +63,11 @@ Agentic-Job-OS/
 │   └── tracking/            # Funnel status & Excel/CSV exports
 ├── shared/                  # Core models, SQLite storage, logging, control & CV builder
 ├── docs/API.md              # Complete REST API & deployment reference
+├── stitch/                  # Stitch Workbench UI specs, Tailwind config, logo & HTML screens
+│   ├── DESIGN.md            # Dark-mode engineering console design system & constraints
+│   ├── tailwind.config.js   # Shared Tailwind color, spacing & typography tokens
+│   ├── images/              # Project logo asset (agentic_logo_simple.jpg)
+│   └── screens/             # Reference HTML screens (overview, job-detail, outreach, logs, config)
 ├── data/                    # Local DB, CVs, letters, drafts, logs & runtime (gitignored)
 ├── tests/                   # 279 unit & integration tests (incl. tests/api/)
 ├── Dockerfile               # Container image (non-root user + healthcheck)
@@ -155,6 +165,21 @@ python -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --reload
 
 - **Swagger UI (development only):** `http://127.0.0.1:8000/docs`
 - **Full API reference, auth scopes, examples, Tailscale & Docker Compose deployment:** [docs/API.md](docs/API.md)
+
+## Workbench UI (Stitch Designs)
+
+Reference UI screens and design tokens for the local web workbench (flat `#0D1117` / `#010409` dark-mode console, `Inter` + `JetBrains Mono`) live under `stitch/` and map onto the `/api/v1/` REST API:
+
+| Asset | Path | Purpose |
+| :--- | :--- | :--- |
+| Design System | [stitch/DESIGN.md](stitch/DESIGN.md) | Color palette, typography, spacing, layout, and component rules. |
+| Tailwind Config | [stitch/tailwind.config.js](stitch/tailwind.config.js) | Shared Tailwind theme tokens (`canvas`, `surface`, `tier-*`, `mono-*`). |
+| Logo | [stitch/images/agentic_logo_simple.jpg](stitch/images/agentic_logo_simple.jpg) | Minimalist dark-mode square mark. |
+| Overview | [stitch/screens/overview/Overview.html](stitch/screens/overview/Overview.html) | Pipeline overview and operations console entry screen. |
+| Job Detail | [stitch/screens/job-detail/JobDetail.html](stitch/screens/job-detail/JobDetail.html) | Offer inspection, score breakdown, and actions view. |
+| Outreach | [stitch/screens/outreach/Outreach.html](stitch/screens/outreach/Outreach.html) | Proactive outreach targets, ledger, and draft workflow view. |
+| Logs | [stitch/screens/logs/Logs.html](stitch/screens/logs/Logs.html) | Redacted operational log stream viewer. |
+| Settings | [stitch/screens/config/Config.html](stitch/screens/config/Config.html) | Workspace configuration, filters, and provider settings view. |
 
 ## Adding a Direct Company Scraper
 
