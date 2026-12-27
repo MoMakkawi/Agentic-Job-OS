@@ -31,50 +31,7 @@ A local-first, **human-in-the-loop** job search operating system — combining m
 
 ## Architecture
 
-```mermaid
-flowchart TB
-    subgraph Entry["Clients & Control Plane"]
-        direction LR
-        CLI["CLI\nmain.py · cli/"]:::client
-        UI["React Workbench\ndashboard/ · 5 Screens"]:::client
-        API["FastAPI /api/v1/\n11 Routers · Auth · SPA"]:::api
-        WK["Worker & Scheduler\nQueue · Progress · Cron"]:::api
-        UI --> API --> WK
-    end
-
-    subgraph Layers["Modular Domain Layers (layers/)"]
-        direction LR
-        L1["1. Scraping\n5 Boards · 24 ATS · 37 Sites"]:::layer
-        L2["2. Cleaning\nGeo · Lang · Work-Mode"]:::layer
-        L3["3. Scoring\nTF-IDF · Skills · A–D"]:::layer
-        L4["4. Agentic Letters\nPlan → Critic → .docx"]:::layer
-        L5["5. Outreach\n/swarm · Drafts Only"]:::layer
-        L6["6. Tracking\nFunnel · .xlsx"]:::layer
-        L1 --> L2 --> L3 --> L4
-        L3 --> L6
-        L1 -. "seen_companies" .-> L5
-        L4 -. ".docx" .-> L5
-    end
-
-    subgraph Foundation["Shared Core & Local State"]
-        direction LR
-        SH["Shared Core\nRunController · cv_builder · Logs"]:::core
-        DB[("SQLite WAL (jobs.db)\njobs · url_cache · seen_companies\nartifacts · ledger · api_*")]:::db
-        CFG["Config & Assets\nYAML · CVs · Letters · Drafts"]:::core
-    end
-
-    CLI --> Layers
-    WK --> Layers
-    Layers --> DB
-    WK --> DB
-    CFG --> SH --> Layers
-
-    classDef client fill:#161B22,stroke:#58A6FF,stroke-width:1.5px,color:#E6EDF3
-    classDef api fill:#161B22,stroke:#2DD4BF,stroke-width:1.5px,color:#E6EDF3
-    classDef layer fill:#161B22,stroke:#A371F7,stroke-width:1.5px,color:#E6EDF3
-    classDef core fill:#161B22,stroke:#8B949E,stroke-width:1.2px,color:#E6EDF3
-    classDef db fill:#161B22,stroke:#D29922,stroke-width:1.5px,color:#E6EDF3
-```
+![Agentic Job OS Architecture](docs/architecture.svg)
 
 **Offer lifecycle:** `NEW` → `CLEANED` / `FILTERED_OUT` → `SHORTLISTED` / `SCORED` / `REJECTED` → `DRAFTED` → `APPLIED` *(plus `DUPLICATE`).*
 

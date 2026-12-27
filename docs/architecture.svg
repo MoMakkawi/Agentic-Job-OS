@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 410" width="960" height="410" role="img" aria-label="Agentic Job OS Architecture">
+  <defs>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 9 5 L 1 8 z" fill="#8B949E" />
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 9 5 L 1 8 z" fill="#58A6FF" />
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 9 5 L 1 8 z" fill="#2DD4BF" />
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 9 5 L 1 8 z" fill="#A371F7" />
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 9 5 L 1 8 z" fill="#D29922" />
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 9 5 L 1 8 z" fill="#3FB950" />
+    </marker>
+  </defs>
+
+  <style>
+    text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Helvetica, Arial, sans-serif;
+    }
+    .band-title {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 1.1px;
+      fill: #8B949E;
+    }
+    .card-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      fill: #E6EDF3;
+    }
+    .card-sub {
+      font-size: 10.5px;
+      fill: #8B949E;
+      font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+    }
+    .edge-label {
+      font-size: 9.5px;
+      fill: #8B949E;
+      font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+    }
+  </style>
+
+  <!-- Outer Canvas -->
+  <rect x="0" y="0" width="960" height="410" rx="12" fill="#0D1117" stroke="#30363D" stroke-width="1" />
+
+  <!-- Band 1: Clients & Control Plane -->
+  <rect x="18" y="16" width="924" height="92" rx="8" fill="#010409" stroke="#21262D" stroke-width="1" />
+  <text x="30" y="34" class="band-title">1. CLIENTS &amp; CONTROL PLANE</text>
+
+  <!-- CLI -->
+  <rect x="30" y="43" width="175" height="54" rx="6" fill="#161B22" stroke="#58A6FF" stroke-width="1.5" />
+  <text x="117.5" y="65" text-anchor="middle" class="card-title">CLI</text>
+  <text x="117.5" y="83" text-anchor="middle" class="card-sub">main.py · 9 subcommands</text>
+
+  <!-- React Workbench -->
+  <rect x="235" y="43" width="205" height="54" rx="6" fill="#161B22" stroke="#58A6FF" stroke-width="1.5" />
+  <text x="337.5" y="65" text-anchor="middle" class="card-title">React Workbench</text>
+  <text x="337.5" y="83" text-anchor="middle" class="card-sub">dashboard/ · 5 screens · Live UI</text>
+
+  <!-- FastAPI -->
+  <rect x="475" y="43" width="205" height="54" rx="6" fill="#161B22" stroke="#2DD4BF" stroke-width="1.5" />
+  <text x="577.5" y="65" text-anchor="middle" class="card-title">FastAPI /api/v1/</text>
+  <text x="577.5" y="83" text-anchor="middle" class="card-sub">11 routers · Auth · SPA host</text>
+
+  <!-- Worker & Scheduler -->
+  <rect x="715" y="43" width="215" height="54" rx="6" fill="#161B22" stroke="#2DD4BF" stroke-width="1.5" />
+  <text x="822.5" y="65" text-anchor="middle" class="card-title">Worker &amp; Scheduler</text>
+  <text x="822.5" y="83" text-anchor="middle" class="card-sub">Queue · Cron · Progress tracker</text>
+
+  <!-- Horizontal arrows in Band 1 -->
+  <line x1="440" y1="70" x2="471" y2="70" stroke="#58A6FF" stroke-width="1.5" marker-end="url(#arrow-blue)" />
+  <line x1="680" y1="70" x2="711" y2="70" stroke="#2DD4BF" stroke-width="1.5" marker-end="url(#arrow-teal)" />
+
+  <!-- Band 2: Modular Domain Layers -->
+  <rect x="18" y="128" width="924" height="158" rx="8" fill="#010409" stroke="#21262D" stroke-width="1" />
+  <text x="30" y="145" class="band-title">2. MODULAR DOMAIN LAYERS (layers/)</text>
+
+  <!-- Upper row cards -->
+  <rect x="30" y="154" width="200" height="52" rx="6" fill="#161B22" stroke="#A371F7" stroke-width="1.5" />
+  <text x="130" y="175" text-anchor="middle" class="card-title">L1 · Scraping</text>
+  <text x="130" y="193" text-anchor="middle" class="card-sub">5 Boards · 24 ATS · 37 Sites</text>
+
+  <rect x="260" y="154" width="195" height="52" rx="6" fill="#161B22" stroke="#A371F7" stroke-width="1.5" />
+  <text x="357.5" y="175" text-anchor="middle" class="card-title">L2a · Cleaning Gate</text>
+  <text x="357.5" y="193" text-anchor="middle" class="card-sub">Geo · Lang · Work-Mode</text>
+
+  <rect x="485" y="154" width="200" height="52" rx="6" fill="#161B22" stroke="#A371F7" stroke-width="1.5" />
+  <text x="585" y="175" text-anchor="middle" class="card-title">L2b · Offline Scoring</text>
+  <text x="585" y="193" text-anchor="middle" class="card-sub">Bilingual CV · TF-IDF · A–D</text>
+
+  <rect x="715" y="154" width="215" height="52" rx="6" fill="#161B22" stroke="#A371F7" stroke-width="1.5" />
+  <text x="822.5" y="175" text-anchor="middle" class="card-title">L3 · Agentic Letters</text>
+  <text x="822.5" y="193" text-anchor="middle" class="card-sub">Plan → Critic → A4 .docx</text>
+
+  <!-- Horizontal arrows in Band 2 upper row -->
+  <line x1="230" y1="180" x2="256" y2="180" stroke="#A371F7" stroke-width="1.5" marker-end="url(#arrow-purple)" />
+  <line x1="455" y1="180" x2="481" y2="180" stroke="#A371F7" stroke-width="1.5" marker-end="url(#arrow-purple)" />
+  <line x1="685" y1="180" x2="711" y2="180" stroke="#A371F7" stroke-width="1.5" marker-end="url(#arrow-purple)" />
+
+  <!-- Lower row cards -->
+  <rect x="30" y="228" width="425" height="48" rx="6" fill="#161B22" stroke="#A371F7" stroke-width="1.5" />
+  <text x="242.5" y="248" text-anchor="middle" class="card-title">L4 · Proactive Outreach (/swarm)</text>
+  <text x="242.5" y="265" text-anchor="middle" class="card-sub">Web discovery · seen_companies &amp; cooldown · Graph/EML/IMAP Drafts</text>
+
+  <rect x="485" y="228" width="445" height="48" rx="6" fill="#161B22" stroke="#3FB950" stroke-width="1.5" />
+  <text x="707.5" y="248" text-anchor="middle" class="card-title">L5 · Tracking &amp; Export</text>
+  <text x="707.5" y="265" text-anchor="middle" class="card-sub">Pipeline funnel snapshot · On-demand Excel (.xlsx) · Artifact logs</text>
+
+  <!-- Vertical internal arrows in Band 2 -->
+  <line x1="130" y1="206" x2="130" y2="224" stroke="#8B949E" stroke-width="1.2" stroke-dasharray="3 2.5" marker-end="url(#arrow-muted)" />
+  <text x="138" y="220" class="edge-label">seen_companies</text>
+
+  <line x1="585" y1="206" x2="585" y2="224" stroke="#3FB950" stroke-width="1.4" marker-end="url(#arrow-green)" />
+  <text x="593" y="220" class="edge-label">scores &amp; funnel</text>
+
+  <line x1="822" y1="206" x2="822" y2="224" stroke="#8B949E" stroke-width="1.2" stroke-dasharray="3 2.5" marker-end="url(#arrow-muted)" />
+  <text x="830" y="220" class="edge-label">.docx artifacts</text>
+
+  <!-- Band 3: Shared Core & Local State -->
+  <rect x="18" y="304" width="924" height="90" rx="8" fill="#010409" stroke="#21262D" stroke-width="1" />
+  <text x="30" y="321" class="band-title">3. SHARED CORE &amp; LOCAL STATE</text>
+
+  <!-- Shared Core -->
+  <rect x="30" y="330" width="275" height="52" rx="6" fill="#161B22" stroke="#8B949E" stroke-width="1.2" />
+  <text x="167.5" y="351" text-anchor="middle" class="card-title">Shared Core (shared/)</text>
+  <text x="167.5" y="369" text-anchor="middle" class="card-sub">RunController · cv_builder · JSONL logs</text>
+
+  <!-- SQLite WAL -->
+  <rect x="335" y="330" width="320" height="52" rx="6" fill="#161B22" stroke="#D29922" stroke-width="1.5" />
+  <text x="495" y="351" text-anchor="middle" class="card-title">SQLite WAL (data/jobs.db)</text>
+  <text x="495" y="369" text-anchor="middle" class="card-sub">jobs · url_cache · seen_companies · ledger · api_*</text>
+
+  <!-- Config & Assets -->
+  <rect x="685" y="330" width="245" height="52" rx="6" fill="#161B22" stroke="#8B949E" stroke-width="1.2" />
+  <text x="807.5" y="351" text-anchor="middle" class="card-title">Config &amp; Assets (config/ · data/)</text>
+  <text x="807.5" y="369" text-anchor="middle" class="card-sub">YAML rules · CVs · .docx · .eml drafts</text>
+
+  <!-- Inter-band vertical connectors -->
+  <line x1="117" y1="97" x2="117" y2="124" stroke="#58A6FF" stroke-width="1.5" marker-end="url(#arrow-blue)" />
+  <line x1="822" y1="97" x2="822" y2="124" stroke="#2DD4BF" stroke-width="1.5" marker-end="url(#arrow-teal)" />
+  <line x1="167" y1="330" x2="167" y2="290" stroke="#8B949E" stroke-width="1.3" marker-end="url(#arrow-muted)" />
+  <line x1="495" y1="286" x2="495" y2="326" stroke="#D29922" stroke-width="1.5" marker-end="url(#arrow-amber)" />
+  <line x1="807" y1="330" x2="807" y2="290" stroke="#8B949E" stroke-width="1.3" marker-end="url(#arrow-muted)" />
+</svg>
