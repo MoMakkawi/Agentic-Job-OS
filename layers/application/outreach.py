@@ -1017,6 +1017,30 @@ def _format_stream_event(line: str, state: dict[str, Any]) -> Optional[str]:
     return items[0] if items else None
 
 
+def compute_effective_agy_timeout(
+    base_timeout_sec: float,
+    *,
+    limit: int,
+    default_limit: int = 12,
+    timeout_override: Optional[float] = None,
+) -> float:
+    """Return effective agy timeout in seconds (0.0 = no timeout).
+
+    Automatically scales positive base timeouts when `limit` exceeds `default_limit`
+    (+35s per extra company) so large swarms have time for discovery + assembly.
+    """
+    if timeout_override is not None:
+        val = float(timeout_override)
+        return 0.0 if val <= 0 else max(10.0, val)
+    base = float(base_timeout_sec)
+    if base <= 0:
+        return 0.0
+    ref_limit = max(1, int(default_limit))
+    if int(limit) > ref_limit:
+        return base + (int(limit) - ref_limit) * 35.0
+    return max(10.0, base)
+
+
 def run_agy_swarm(
     prompt: str,
     *,
@@ -1079,7 +1103,9 @@ def run_agy_swarm(
     start_time = time.monotonic()
     last_output_time = start_time
     last_tty_tick = 0.0
-    deadline = start_time + max(1.0, float(timeout_sec))
+    deadline: Optional[float] = (
+        None if float(timeout_sec) <= 0 else (start_time + max(1.0, float(timeout_sec)))
+    )
     output_seen = False
     is_tty = bool(stream_output and sys.stdout is not None and hasattr(sys.stdout, "isatty") and sys.stdout.isatty())
     status_active = False
@@ -1120,18 +1146,22 @@ def run_agy_swarm(
                         pass
                 raise RunCancelledError("Stop requested while running agy swarm.")
 
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                _clear_status_line()
-                _terminate_proc()
-                try:
-                    proc.wait(timeout=2.0)
-                except Exception:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    _clear_status_line()
+                    _terminate_proc()
                     try:
-                        proc.kill()
+                        proc.wait(timeout=2.0)
                     except Exception:
-                        pass
-                raise TimeoutError(f"`{agy_command}` timed out after {timeout_sec:.0f}s.")
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                    raise TimeoutError(f"`{agy_command}` timed out after {timeout_sec:.0f}s.")
+                wait_timeout = min(0.25, remaining)
+            else:
+                wait_timeout = 0.25
 
             if (
                 stream_output
@@ -1147,7 +1177,7 @@ def run_agy_swarm(
                     pass
 
             try:
-                stream_name, line = event_queue.get(timeout=min(0.25, remaining))
+                stream_name, line = event_queue.get(timeout=wait_timeout)
             except queue.Empty:
                 if stream_output:
                     now_m = time.monotonic()
@@ -1156,7 +1186,10 @@ def run_agy_swarm(
                         if (now_m - last_tty_tick) >= 1.0:
                             workers = state.get("active_workers") or []
                             who = ", ".join(workers) if workers else "coordinator"
+                            max_cols = max(20, shutil.get_terminal_size((100, 24)).columns - 1)
                             status_txt = f"  ... Working [{who}] ({_fmt_mmss(elapsed)} elapsed)"
+                            if len(status_txt) > max_cols:
+                                status_txt = status_txt[: max_cols - 3] + "..."
                             pad = max(0, last_status_len - len(status_txt))
                             sys.stdout.write("\r" + status_txt + (" " * pad))
                             sys.stdout.flush()
@@ -1611,7 +1644,7 @@ class OutreachService:
     ) -> str:
         """Render the exact `/swarm` prompt without launching `agy` or touching the DB/provider."""
         cfg = self.agentic_config.outreach
-        eff_limit = max(1, int(limit if limit is not None else cfg.daily_limit))
+        eff_limit = max(1, int(limit if limit is not None else cfg.weekly_limit))
         tpl_path, strict = self._resolve_prompt_template(prompt_file_override)
         fallback_email = ""
         try:
@@ -1698,6 +1731,7 @@ class OutreachService:
         attach_cv: Optional[bool] = None,
         cv_file_override: Optional[str | Path] = None,
         attach_motivation_letter: Optional[bool] = None,
+        timeout_override: Optional[float] = None,
     ) -> OutreachRunReport:
         t0 = time.monotonic()
         cfg = self.agentic_config.outreach
@@ -1720,7 +1754,8 @@ class OutreachService:
             raise ValueError(
                 f"Unsupported draft provider '{provider_name}'. Supported providers: graph, eml, imap."
             )
-        eff_limit = max(1, int(limit if limit is not None else cfg.daily_limit))
+        explicit_limit = limit is not None
+        eff_limit = max(1, int(limit if explicit_limit else cfg.weekly_limit))
         eff_lookback = max(0, int(lookback_days_override if lookback_days_override is not None else cfg.lookback_days))
         output_json = Path(from_json) if from_json else Path(cfg.output_json)
         db_path = Path(self.app_config.storage.db_path)
@@ -1730,6 +1765,48 @@ class OutreachService:
         report.account = account_cfg.alias
 
         with single_run_lock("swarm", runtime_dir=self.runtime_dir, command="swarm"):
+            if not explicit_limit and not dry_run and cfg.limit_window_days > 0 and db_path.exists():
+                used = JobStorage(db_path).count_recent_outreach_companies(cfg.limit_window_days)
+                remaining = max(0, cfg.weekly_limit - used)
+                if remaining == 0:
+                    log_event(
+                        logger,
+                        20,
+                        (
+                            f"Weekly outreach limit reached ({used}/{cfg.weekly_limit} companies in the last "
+                            f"{cfg.limit_window_days}d). Pass --limit N to override or edit "
+                            f"outreach.weekly_limit in config/agentic.yaml."
+                        ),
+                        event="swarm_quota_reached",
+                        used=used,
+                        weekly_limit=cfg.weekly_limit,
+                        window_days=cfg.limit_window_days,
+                    )
+                    report.elapsed_sec = time.monotonic() - t0
+                    return report
+                if used > 0:
+                    log_event(
+                        logger,
+                        20,
+                        (
+                            f"Weekly outreach quota: {used}/{cfg.weekly_limit} used in last "
+                            f"{cfg.limit_window_days}d — targeting remaining {remaining} company(ies)."
+                        ),
+                        event="swarm_quota_remaining",
+                        used=used,
+                        remaining=remaining,
+                        weekly_limit=cfg.weekly_limit,
+                        window_days=cfg.limit_window_days,
+                    )
+                    eff_limit = remaining
+
+            eff_timeout = compute_effective_agy_timeout(
+                cfg.agy_timeout_sec,
+                limit=eff_limit,
+                default_limit=cfg.weekly_limit,
+                timeout_override=timeout_override,
+            )
+
             # Fail fast before spending minutes on live `/swarm` discovery.
             provider: Optional[BaseDraftProvider] = None
             if not dry_run:
@@ -1755,10 +1832,11 @@ class OutreachService:
             attach_label = "+".join(attach_parts) if attach_parts else "none"
             mode_tag = " [DRY-RUN]" if dry_run else (" [SCHEDULED]" if scheduled else "")
 
+            timeout_label = f"{eff_timeout:.0f}s" if eff_timeout > 0 else "none"
             log_event(
                 logger,
                 20,
-                f"Swarm started{mode_tag} | limit={eff_limit} | provider={provider_name} ({account_cfg.alias}) | attach={attach_label}",
+                f"Swarm started{mode_tag} | limit={eff_limit} | timeout={timeout_label} | provider={provider_name} ({account_cfg.alias}) | attach={attach_label}",
                 event="swarm_start",
                 provider=provider_name,
                 account=account_cfg.alias,
@@ -1808,7 +1886,7 @@ class OutreachService:
                         rc, _stdout, stderr = _DEFAULT_AGY_RUNNER(
                             prompt,
                             agy_command=cfg.agy_command,
-                            timeout_sec=cfg.agy_timeout_sec,
+                            timeout_sec=eff_timeout,
                             stream_output=not scheduled,
                             log_path=agy_log_path,
                             watch_output_path=output_json,
@@ -1817,7 +1895,7 @@ class OutreachService:
                         rc, _stdout, stderr = self._agy_runner(
                             prompt,
                             agy_command=cfg.agy_command,
-                            timeout_sec=cfg.agy_timeout_sec,
+                            timeout_sec=eff_timeout,
                         )
                 except RunCancelledError:
                     report.stopped = True

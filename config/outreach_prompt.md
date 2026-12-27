@@ -21,13 +21,13 @@ Available placeholders (use double braces; literal JSON `{ ... }` is safe):
 /swarm Proactive French-market job outreach discovery, intelligence gathering, and drafting.
 
 MISSION:
-Discover, research, and draft tailored unsolicited applications for **at least {{limit}}** (aim for **12–15 verified companies** if `{{limit}}` is lower) target companies in France matching the candidate profile below. Do not stop early if some candidates lack public emails or overlap with the exclusion list—keep searching and replacing until you hit the full target count of net-new, fully verified companies.
+Discover, research, and draft tailored unsolicited applications for **{{limit}}** target companies in France matching the candidate profile below. Do not stop early if some candidates lack public emails or overlap with the exclusion list—keep searching and replacing until you hit the full target count of net-new, fully verified companies.
 
 ### 1. DISCOVERY & SOURCING (LIVE WEB ONLY)
 - **DO NOT** read, open, or query `data/jobs.db`.
 - **HARD DEDUPLICATION (NO REPEATS):** Never include any company listed in `{{excluded_companies}}` or already present in `{{output_json_path}}`. Match by company name, normalized brand name (ignore SAS/Inc./Group/France), website root domain, and email domain. If a search result overlaps, discard it immediately and pull a replacement.
 - **Search nationwide across France** (no preferred city; do not bias toward Paris only—actively include hubs like Lyon, Toulouse, Nantes, Lille, Grenoble, Bordeaux, Sophia Antipolis, Strasbourg, Rennes, and industrial corridors).
-- **Parallel search strategy to hit >10 companies:** Split discovery across diverse sectors matching the candidate's profile (B2B SaaS & AI platforms, industrial/manufacturing tech, automotive/mobility & supply chain digitization, IoT/smart systems, and deep-tech scale-ups). Over-discover 20+ candidates first so you can drop any company that is excluded or lacks a live-verified email and still deliver **>10 complete drafts**.
+- **Parallel search strategy to hit {{limit}} companies:** Split discovery across diverse sectors matching the candidate's profile (B2B SaaS & AI platforms, industrial/manufacturing tech, automotive/mobility & supply chain digitization, IoT/smart systems, and deep-tech scale-ups). Over-discover 20+ candidates first so you can drop any company that is excluded or lacks a live-verified email and still deliver **{{limit}} complete drafts**.
 - **Language priority:** Strongly **prefer English-speaking / international companies** in France (international teams, scale-ups, B2B SaaS, or industrial tech whose careers/product site is in English, matching the candidate's C1 English). Strictly French-speaking companies are acceptable as a fallback when strongly aligned.
 
 ### 2. LIVE VERIFICATION & MOTIVATION-LETTER INTELLIGENCE

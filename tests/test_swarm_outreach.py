@@ -141,7 +141,9 @@ def test_outreach_config_loading_and_account_resolution():
     out = cfg.outreach
 
     assert out.enabled is True
-    assert out.daily_limit == 12
+    assert out.weekly_limit == 10
+    assert out.limit_window_days == 7
+    assert out.daily_limit == 10
     assert out.lookback_days == 30
     assert out.word_count_range == (80, 120)
     assert out.languages == ["fr", "en"]
@@ -1015,7 +1017,7 @@ def test_outreach_prompt_template_rendering_and_extra_instructions(tmp_path: Pat
     assert "{{signature_block}}" not in rendered
     assert "{{excluded_companies}}" not in rendered
     assert "{{" not in rendered and "}}" not in rendered
-    assert "for **at least 3**" in rendered
+    assert "for **3**" in rendered
     assert "85" in rendered and "115" in rendered
     assert str((tmp_path / "out.json").resolve()) in rendered
     assert '"drafts": [' in rendered
@@ -1768,3 +1770,114 @@ def test_signature_post_check_appends_missing_name_and_phone_with_warning(capsys
     )
     assert unchanged == complete
     assert capsys.readouterr().out == ""
+
+
+def test_compute_effective_agy_timeout_and_zero_config(tmp_path: Path):
+    from layers.agentic.config import load_agentic_config
+    from layers.application.outreach import compute_effective_agy_timeout
+
+    assert compute_effective_agy_timeout(900.0, limit=12, default_limit=12) == 900.0
+    assert compute_effective_agy_timeout(900.0, limit=50, default_limit=12) == 2230.0
+    assert compute_effective_agy_timeout(0.0, limit=50, default_limit=12) == 0.0
+    assert compute_effective_agy_timeout(900.0, limit=50, default_limit=12, timeout_override=0) == 0.0
+    assert compute_effective_agy_timeout(900.0, limit=50, default_limit=12, timeout_override=1200) == 1200.0
+
+    cfg_file = tmp_path / "agentic.yaml"
+    cfg_file.write_text(
+        "version: '1.0'\noutreach:\n  daily_limit: 12\n  agy_timeout_sec: 0\n",
+        encoding="utf-8",
+    )
+    loaded = load_agentic_config(cfg_file)
+    assert loaded.outreach.agy_timeout_sec == 0.0
+    assert loaded.outreach.weekly_limit == 12
+    assert loaded.outreach.limit_window_days == 7
+
+
+def test_weekly_outreach_quota_enforcement(tmp_path: Path):
+    from datetime import datetime, timedelta, timezone
+    from shared.models import load_config
+
+    db_path = tmp_path / "jobs.db"
+    output_json = tmp_path / "out.json"
+    eml_dir = tmp_path / "drafts"
+    token_cache = tmp_path / "ms_cache.bin"
+    app_cfg_path, agentic_cfg_path = _write_temp_configs(
+        tmp_path,
+        db_path=db_path,
+        output_json=output_json,
+        eml_dir=eml_dir,
+        token_cache=token_cache,
+    )
+    app_cfg = load_config(app_cfg_path)
+    agentic_cfg = load_agentic_config(agentic_cfg_path, app_config=app_cfg)
+    agentic_cfg.outreach.weekly_limit = 10
+    agentic_cfg.outreach.limit_window_days = 7
+    agentic_cfg.outreach.default_provider = "eml"
+    agentic_cfg.outreach.attachments.attach_cv = False
+    agentic_cfg.outreach.attachments.attach_motivation_letter = False
+
+    storage = JobStorage(db_path)
+    now = datetime.now(timezone.utc)
+    recent_ts = (now - timedelta(days=2)).replace(microsecond=0).isoformat()
+    old_ts = (now - timedelta(days=10)).replace(microsecond=0).isoformat()
+
+    # Record 6 distinct recent companies (plus a duplicate email on company 1) and 2 older than 7 days
+    for i in range(1, 7):
+        storage.record_outreach_draft(
+            company=f"Recent Co {i}",
+            recipient_email=f"ceo@recent{i}.fr",
+            drafted_at=recent_ts,
+        )
+    storage.record_outreach_draft(
+        company="Recent Co 1",
+        recipient_email="talent@recent1.fr",
+        drafted_at=recent_ts,
+    )
+    for i in range(1, 3):
+        storage.record_outreach_draft(
+            company=f"Old Co {i}",
+            recipient_email=f"ceo@old{i}.fr",
+            drafted_at=old_ts,
+        )
+
+    assert storage.count_recent_outreach_companies(7) == 6
+    assert storage.count_recent_outreach_companies(0) == 0
+
+    seen_prompts: list[str] = []
+
+    def _fake_agy(prompt: str, agy_command: str = "agy", timeout_sec: float = 60.0):
+        seen_prompts.append(prompt)
+        out_path = Path(agentic_cfg.outreach.output_json)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps({"drafts": []}), encoding="utf-8")
+        return 0, "", ""
+
+    svc = OutreachService(
+        app_cfg,
+        agentic_cfg,
+        runtime_dir=tmp_path / "runtime",
+        agy_runner=_fake_agy,
+    )
+    # 6/10 used -> should target remaining 4
+    svc.run(dry_run=False, provider_override="eml")
+    assert len(seen_prompts) == 1
+    assert "**4**" in seen_prompts[0]
+
+    # Explicit override bypasses remaining calculation
+    svc.run(dry_run=False, limit=3, provider_override="eml")
+    assert len(seen_prompts) == 2
+    assert "**3**" in seen_prompts[1]
+
+    # Fill to 10/10 used -> default run skips agy immediately
+    for i in range(7, 11):
+        storage.record_outreach_draft(
+            company=f"Recent Co {i}",
+            recipient_email=f"ceo@recent{i}.fr",
+            drafted_at=recent_ts,
+        )
+    assert storage.count_recent_outreach_companies(7) == 10
+    report = svc.run(dry_run=False, provider_override="eml")
+    assert len(seen_prompts) == 2  # agy was NOT called again
+    assert report.saved == 0
+
+

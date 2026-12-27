@@ -107,7 +107,8 @@ cv_tailoring:
 # Proactive French-market outreach via Antigravity CLI swarm (drafts only, never sends)
 outreach:
   enabled: true
-  daily_limit: 12
+  weekly_limit: 10       # Max net-new companies per rolling window (editable anytime)
+  limit_window_days: 7   # Rolling window in days (7 = per week, 1 = per day, 0 = per-run cap only)
   lookback_days: 30
   word_count_range: [80, 120]
   languages: ["fr", "en"]
@@ -116,7 +117,7 @@ outreach:
   output_json: "data/runtime/swarm_outreach.json"
   eml_output_dir: "data/drafts"
   agy_command: "agy"
-  agy_timeout_sec: 900
+  agy_timeout_sec: 900  # Base timeout for weekly_limit; auto-scales for larger --limit runs (0 = no timeout)
   prompt_template: "config/outreach_prompt.md"
   extra_instructions: ""
   attachments:

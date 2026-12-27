@@ -80,6 +80,12 @@ def register_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Do not render/attach a .docx motivation letter to outreach drafts.",
     )
+    p.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help="Override agy swarm timeout in seconds (0 = no timeout; default auto-scales with --limit).",
+    )
     p.add_argument("--runtime-dir", default=None, help=argparse.SUPPRESS)
     p.set_defaults(handler=handle)
 
@@ -125,6 +131,7 @@ def handle(args: argparse.Namespace) -> int:
             attach_cv=attach_cv_override,
             cv_file_override=args.cv_file,
             attach_motivation_letter=attach_letter_override,
+            timeout_override=args.timeout,
         )
     except RunAlreadyActiveError as exc:
         log_event(logger, 30, f"swarm_skipped_locked: {exc}", event="swarm_skipped_locked")

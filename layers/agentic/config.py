@@ -217,7 +217,8 @@ class OutreachAttachmentsConfig:
 @dataclass
 class OutreachConfig:
     enabled: bool = True
-    daily_limit: int = 12
+    weekly_limit: int = 10
+    limit_window_days: int = 7
     lookback_days: int = 30
     word_count_range: tuple[int, int] = (80, 120)
     languages: list[str] = field(default_factory=lambda: ["fr", "en"])
@@ -231,6 +232,11 @@ class OutreachConfig:
     extra_instructions: str = ""
     attachments: OutreachAttachmentsConfig = field(default_factory=OutreachAttachmentsConfig)
     accounts: dict[str, OutreachAccountConfig] = field(default_factory=_default_outreach_accounts)
+
+    @property
+    def daily_limit(self) -> int:
+        """Backward-compatible alias for `weekly_limit`."""
+        return self.weekly_limit
 
     def resolve_account(self, alias: Optional[str] = None) -> OutreachAccountConfig:
         target = (alias or self.default_account or "").strip().lower()
@@ -485,7 +491,11 @@ def load_agentic_config(
     default_account = str(out_raw.get("default_account", "hotmail") or "hotmail").strip().lower()
     outreach_cfg = OutreachConfig(
         enabled=_as_opt_bool(out_raw.get("enabled"), True) if "enabled" in out_raw else True,
-        daily_limit=max(1, int(out_raw.get("daily_limit", out_raw.get("limit", 12)))),
+        weekly_limit=max(
+            1,
+            int(out_raw.get("weekly_limit", out_raw.get("daily_limit", out_raw.get("limit", 10)))),
+        ),
+        limit_window_days=max(0, int(out_raw.get("limit_window_days", 7))),
         lookback_days=max(0, int(out_raw.get("lookback_days", 30))),
         word_count_range=word_count_range,
         languages=out_languages,
@@ -494,7 +504,11 @@ def load_agentic_config(
         output_json=str(out_raw.get("output_json", "data/runtime/swarm_outreach.json") or "data/runtime/swarm_outreach.json").strip(),
         eml_output_dir=str(out_raw.get("eml_output_dir", "data/drafts") or "data/drafts").strip(),
         agy_command=str(out_raw.get("agy_command", "agy") or "agy").strip(),
-        agy_timeout_sec=max(10.0, float(out_raw.get("agy_timeout_sec", 900.0))),
+        agy_timeout_sec=(
+            0.0
+            if float(out_raw.get("agy_timeout_sec", 900.0)) <= 0
+            else max(10.0, float(out_raw.get("agy_timeout_sec", 900.0)))
+        ),
         prompt_template=str(out_raw.get("prompt_template", "config/outreach_prompt.md") or "").strip(),
         extra_instructions=str(out_raw.get("extra_instructions", "") or "").strip(),
         attachments=att_cfg,

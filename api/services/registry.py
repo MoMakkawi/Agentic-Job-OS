@@ -499,7 +499,9 @@ def _outreach_summary(config: SearchConfig) -> dict[str, Any]:
             "enabled": acfg.outreach.enabled,
             "default_provider": acfg.outreach.default_provider,
             "default_account": acfg.outreach.default_account,
-            "daily_limit": acfg.outreach.daily_limit,
+            "weekly_limit": acfg.outreach.weekly_limit,
+            "limit_window_days": acfg.outreach.limit_window_days,
+            "daily_limit": acfg.outreach.weekly_limit,
             "lookback_days": acfg.outreach.lookback_days,
             "drafts_only": True,
         }

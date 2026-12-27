@@ -1697,6 +1697,24 @@ class JobStorage:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def count_recent_outreach_companies(self, window_days: int = 7) -> int:
+        """Count distinct companies drafted in `outreach_ledger` within the last `window_days` days."""
+        if int(window_days) <= 0:
+            return 0
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(days=int(window_days))
+        ).replace(microsecond=0).isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(DISTINCT company_norm) AS cnt
+                FROM outreach_ledger
+                WHERE drafted_at >= ? AND company_norm != ''
+                """,
+                (cutoff,),
+            ).fetchone()
+        return int(row["cnt"] or 0) if row is not None else 0
+
     # ------------------------------------------------------------------
     # Persistent company deduplication ledger (`seen_companies`)
     # ------------------------------------------------------------------
