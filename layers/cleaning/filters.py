@@ -14,6 +14,7 @@ from layers.scraping.utils.geo import (
     is_entry_level_title,
     is_in_france,
     keyword_matches_text,
+    normalize_keyword_token,
 )
 
 if TYPE_CHECKING:
@@ -69,7 +70,7 @@ def _compile_keywords_index(keywords: tuple[str, ...]) -> tuple[frozenset[str], 
         kw_slug = fold_and_slugify(raw_kw)
         if not kw_slug:
             continue
-        parts = kw_slug.split("-")
+        parts = [normalize_keyword_token(p) for p in kw_slug.split("-") if p]
         if len(parts) == 1:
             singles.add(parts[0])
         else:
@@ -106,7 +107,7 @@ def _match_keywords_compiled(
     text_slug = fold_and_slugify(text)
     if not text_slug:
         return False
-    text_tokens = set(text_slug.split("-"))
+    text_tokens = {normalize_keyword_token(t) for t in text_slug.split("-") if t}
     if single_tokens and (text_tokens & single_tokens):
         return True
     if multi_by_anchor:

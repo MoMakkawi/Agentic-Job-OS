@@ -200,6 +200,43 @@ def _format_months(months: int) -> str:
     return f"{years:.1f} years"
 
 
+_NON_EXP_BEFORE_RE = re.compile(
+    r"(?:depuis|il\s+y\s+a|for|during|pendant|fondee?s?|creee?s?|presente?s?|agee?s?\s+de|garantie|validite)"
+    r"\s*(?:(?:plus\s+de|moins\s+de|more\s+than|over|nearly|pres\s+de|environ|almost)\s+)?"
+    r"(?:de\s+|d['’ ]?)?$",
+    re.IGNORECASE,
+)
+_NON_EXP_AFTER_RE = re.compile(
+    r"^\s*(?:d['’ ]?\s*(?:histoire|existence|innovation)|of\s+(?:history|innovation|heritage)|in\s+business)\b",
+    re.IGNORECASE,
+)
+_PLUS_PREFIX_RE = re.compile(r"^(?:plus\s+de|more\s+than)\b", re.IGNORECASE)
+
+
+def _is_non_experience_years_match(
+    folded: str,
+    start: int,
+    end: int,
+    match_text: str,
+    years_value: Optional[int] = None,
+) -> bool:
+    """Return True when a matched '<N> ans/years' phrase refers to company longevity or non-experience."""
+    before = folded[max(0, start - 40) : start]
+    after = folded[end : min(len(folded), end + 45)]
+    if _NON_EXP_BEFORE_RE.search(before):
+        return True
+    if _NON_EXP_AFTER_RE.search(after):
+        return True
+    if (
+        years_value is not None
+        and years_value >= 15
+        and _PLUS_PREFIX_RE.search(match_text or "")
+        and "exp" not in after.lower()
+    ):
+        return True
+    return False
+
+
 def extract_years_required(
     description: str,
     title: str = "",
@@ -233,31 +270,35 @@ def extract_years_required(
         folded = fold_accents(text)
 
         # Range match (e.g. "0 à 2 ans", "1-3 years")
-        m = _YEARS_RANGE_RE.search(folded)
-        if m:
+        for m in _YEARS_RANGE_RE.finditer(folded):
             lo, hi = int(m.group(1)), int(m.group(2))
-            if 0 <= lo <= hi <= 20:
+            if 0 <= lo <= hi <= 20 and not _is_non_experience_years_match(
+                folded, m.start(), m.end(), m.group(0), lo
+            ):
                 return f"{lo}-{hi} years"
 
         # Minimum prefix (e.g. "minimum 2 ans", "at least 3 years")
-        m = _YEARS_MIN_PREFIX_RE.search(folded)
-        if m:
+        for m in _YEARS_MIN_PREFIX_RE.finditer(folded):
             n = int(m.group(1))
-            if 0 <= n <= 20:
+            if 0 <= n <= 20 and not _is_non_experience_years_match(
+                folded, m.start(), m.end(), m.group(0), n
+            ):
                 return f"{n}+ years"
 
         # Plus suffix (e.g. "2+ ans", "3 years minimum")
-        m = _YEARS_PLUS_RE.search(folded)
-        if m:
+        for m in _YEARS_PLUS_RE.finditer(folded):
             n = int(m.group(1) or m.group(2))
-            if 0 <= n <= 20:
+            if 0 <= n <= 20 and not _is_non_experience_years_match(
+                folded, m.start(), m.end(), m.group(0), n
+            ):
                 return f"{n}+ years"
 
         # Exact experience phrase (e.g. "2 ans d'expérience")
-        m = _YEARS_EXACT_EXP_RE.search(folded)
-        if m:
+        for m in _YEARS_EXACT_EXP_RE.finditer(folded):
             n = int(m.group(1))
-            if 0 <= n <= 20:
+            if 0 <= n <= 20 and not _is_non_experience_years_match(
+                folded, m.start(), m.end(), m.group(0), n
+            ):
                 if n == 0:
                     return "0 years (Entry-level)"
                 return "1 year" if n == 1 else f"{n} years"

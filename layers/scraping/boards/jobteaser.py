@@ -57,11 +57,16 @@ _JT_SITEMAP_URL_RE = re.compile(
 _JT_EMPLOYMENT_TYPE_MAP = {
     "CDI": "CDI",
     "PERMANENT": "CDI",
+    "PERMANENT CONTRACT": "CDI",
+    "FULL TIME POSITION": "CDI",
+    "FULL-TIME POSITION": "CDI",
     "CDD": "CDD",
     "TEMPORARY": "CDD",
     "FIXED_TERM": "CDD",
     "FIXED-TERM": "CDD",
     "FIXED TERM": "CDD",
+    "FIXED-TERM CONTRACT": "CDD",
+    "FIXED TERM CONTRACT": "CDD",
     "STAGE": "Stage",
     "INTERN": "Stage",
     "INTERNSHIP": "Stage",
@@ -70,6 +75,14 @@ _JT_EMPLOYMENT_TYPE_MAP = {
     "APPRENTICESHIP": "Alternance",
     "VIE": "VIE",
     "VIA": "VIE",
+    "V.I.E": "VIE",
+    "V.I.E.": "VIE",
+    "V.I.A": "VIE",
+    "V.I.A.": "VIE",
+    "GRADUATE PROGRAM": "Graduate Program",
+    "GRADUATE PROGRAMME": "Graduate Program",
+    "STUDENT JOB": "Student Job",
+    "WORKING STUDENT": "Student Job",
     "FREELANCE": "Freelance",
     "CONTRACTOR": "Freelance",
 }
@@ -359,7 +372,7 @@ def filter_jobteaser_sitemap_entries(
     filters = filters_from_config(config)
     fetched_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
-    matched: list[tuple[int, int, str, dict[str, str]]] = []
+    matched: list[tuple[int, int, int, str, dict[str, str]]] = []
     seen_urls: set[str] = set()
 
     for url, lastmod in raw_entries:
@@ -369,7 +382,7 @@ def filter_jobteaser_sitemap_entries(
 
         defer_geo_to_detail = bool(
             filters.france_only
-            and parsed["language"] == "fr"
+            and parsed["language"] in ("fr", "en")
             and not parsed["location"]
             and not has_foreign_marker(parsed["slug"], strict_short_codes=False)
         )
@@ -393,10 +406,11 @@ def filter_jobteaser_sitemap_entries(
 
         seen_urls.add(parsed["url"])
         has_explicit_loc = 1 if parsed["location"] else 0
+        is_fr_locale = 1 if parsed["language"] == "fr" else 0
         junior_rank = 1 if is_explicit_junior_title(parsed["slug"]) else 0
-        matched.append((has_explicit_loc, junior_rank, parsed["posted_date"], parsed))
+        matched.append((has_explicit_loc, is_fr_locale, junior_rank, parsed["posted_date"], parsed))
 
-    matched.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    matched.sort(key=lambda item: (item[0], item[1], item[2], item[3]), reverse=True)
     if max_jobs and max_jobs > 0:
         matched = matched[:max_jobs]
 
@@ -416,7 +430,7 @@ def filter_jobteaser_sitemap_entries(
             content_hash="",
             status=JobStatus.NEW.value,
         )
-        for _, _, _, parsed in matched
+        for _, _, _, _, parsed in matched
     ]
 
 

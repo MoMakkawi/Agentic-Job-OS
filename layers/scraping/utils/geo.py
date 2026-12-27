@@ -492,7 +492,7 @@ _JUNIOR_TITLE_PATTERNS = re.compile(
 _CONTRACT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Stage", re.compile(r"\b(?:stage|stagiaire|cesure|fin[- ]d[- ]etudes|internship|intern|praktikum)\b", re.IGNORECASE)),
     ("Alternance", re.compile(r"\b(?:alternance|alternant|alternante|apprentissage|apprenti|apprentice|apprenticeship|werkstudent|contrat[- ]pro)\b", re.IGNORECASE)),
-    ("VIE", re.compile(r"\b(?:vie|via)\b", re.IGNORECASE)),
+    ("VIE", re.compile(r"\b(?:vie|via|v\s+i\s+e|v\s+i\s+a)\b", re.IGNORECASE)),
     ("Freelance", re.compile(r"\b(?:freelance|independant|consultant[- ]independant)\b", re.IGNORECASE)),
     ("CDD", re.compile(r"\bcdd\b", re.IGNORECASE)),
     ("CDI", re.compile(r"\bcdi\b", re.IGNORECASE)),
@@ -502,7 +502,7 @@ _CONTRACT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 _POSTAL_CODE_RE = re.compile(r"\b(0[1-9]|[1-8]\d|9[0-5])\d{3}\b")
 _DEPT_PARENS_RE = re.compile(r"\(\s*(0[1-9]|[1-8]\d|9[0-5])\s*\)")
 _DEPT_SUFFIX_RE = re.compile(
-    r"^(.*?)\s*[-–—]\s*(0[1-9]|[1-8]\d|9[0-5]|2[AB]|97[1-6])\s*$",
+    r"^(.+?)\s+[-–—]\s+(0[1-9]|[1-8]\d|9[0-5]|2[AB]|97[1-6])\s*$",
     re.IGNORECASE,
 )
 
@@ -687,8 +687,41 @@ def infer_contract_from_text(text: str) -> str:
     return ""
 
 
+_KEYWORD_STEM_MAP: dict[str, str] = {
+    "cheffe": "chef",
+    "cheffes": "chef",
+    "chargee": "charge",
+    "chargees": "charge",
+    "consultante": "consultant",
+    "consultantes": "consultant",
+    "coordinatrice": "coordinateur",
+    "coordinatrices": "coordinateur",
+    "fonctionnelle": "fonctionnel",
+    "fonctionnelles": "fonctionnel",
+    "ingenieure": "ingenieur",
+    "ingenieures": "ingenieur",
+    "operationnelle": "operationnel",
+    "operationnelles": "operationnel",
+    "digitale": "digital",
+    "digitales": "digital",
+    "numeriques": "numerique",
+}
+
+
+def normalize_keyword_token(token: str) -> str:
+    """Normalize French feminine/inclusive and plural role tokens to a canonical stem."""
+    tok = (token or "").strip().lower()
+    if not tok:
+        return ""
+    if tok in _KEYWORD_STEM_MAP:
+        return _KEYWORD_STEM_MAP[tok]
+    if len(tok) >= 5 and tok.endswith("s") and not tok.endswith(("ss", "us", "is", "ops")):
+        return tok[:-1]
+    return tok
+
+
 def keyword_matches_text(keyword: str, text: str) -> bool:
-    """Accent-insensitive whole-word keyword matcher supporting slugs and titles."""
+    """Accent-insensitive whole-word keyword matcher supporting slugs, plurals, and inclusive forms."""
     kw_slug = fold_and_slugify(keyword)
     if not kw_slug:
         return False
@@ -699,6 +732,6 @@ def keyword_matches_text(keyword: str, text: str) -> bool:
     if f"-{kw_slug}-" in f"-{text_slug}-":
         return True
 
-    kw_tokens = kw_slug.split("-")
-    text_tokens = set(text_slug.split("-"))
+    kw_tokens = [normalize_keyword_token(t) for t in kw_slug.split("-") if t]
+    text_tokens = {normalize_keyword_token(t) for t in text_slug.split("-") if t}
     return all(tok in text_tokens for tok in kw_tokens)

@@ -196,6 +196,86 @@ def test_main_enriches_existing_undescribed_jobteaser_row(tmp_path, monkeypatch)
     assert stored.status in (JobStatus.SHORTLISTED.value, JobStatus.REJECTED.value)
 
 
+def test_enriching_filtered_out_undescribed_row_resets_status_and_clears_cleaning(tmp_path):
+    from layers.scraping.service import persist_or_enrich_offer
+    from layers.scraping.utils.dedup import DedupIndex
+    from shared.models import RunStats
+
+    db_path = tmp_path / "jobs.db"
+    storage = JobStorage(db_path)
+    jt_url = "https://www.jobteaser.com/fr/job-offers/99999999-5555-5555-5555-555555555555-mbda-chef-de-projet-paris"
+
+    stub = JobOffer(
+        job_id="99999999-5555-5555-5555-555555555555",
+        source="jobteaser",
+        title="Mbda Chef de Projet",
+        company="",
+        location="",
+        contract_type="",
+        posted_date="2026-12-25",
+        url=jt_url,
+        description="",
+        language="fr",
+        fetched_at="2026-12-26T21:00:00+00:00",
+        content_hash="",
+        status=JobStatus.FILTERED_OUT.value,
+    )
+    storage.insert_job(stub)
+    storage.save_cleaning_result(
+        url=jt_url,
+        status=JobStatus.FILTERED_OUT.value,
+        gate_version="abc123",
+        category="missing_metadata",
+        reason="missing company",
+    )
+    assert storage.get_cleaning_record(jt_url) is not None
+
+    desc = (
+        "MBDA recrute un Chef de projet junior en CDI à Paris pour piloter les projets techniques "
+        "et accompagner les équipes produit."
+    )
+    enriched = JobOffer(
+        job_id="99999999-5555-5555-5555-555555555555",
+        source="jobteaser",
+        title="Chef de projet Junior H/F",
+        company="MBDA",
+        location="Paris",
+        contract_type="CDI",
+        posted_date="2026-12-25",
+        url=jt_url,
+        description=desc,
+        language="fr",
+        fetched_at="2026-12-27T10:00:00+00:00",
+        content_hash=compute_content_hash(desc),
+        status=JobStatus.NEW.value,
+        easy_apply="No",
+        years_required="Not specified",
+    )
+
+    stats = RunStats()
+    dedup_index = DedupIndex([stub])
+    existing_undescribed = {jt_url: stub}
+    known_described: set[str] = set()
+    persist_or_enrich_offer(
+        enriched,
+        storage=storage,
+        dedup_index=dedup_index,
+        existing_undescribed_by_url=existing_undescribed,
+        known_described_urls=known_described,
+        fuzzy_threshold=0.85,
+        stats=stats,
+    )
+
+    stored = storage.find_job(url=jt_url)
+    assert stored is not None
+    assert stored.status == JobStatus.NEW.value
+    assert stored.company == "MBDA"
+    assert stored.contract_type == "CDI"
+    assert stored.description == desc
+    assert storage.get_cleaning_record(jt_url) is None
+    assert jt_url in known_described
+
+
 def test_main_catch_only_and_recurring_resighting_touch_seen(tmp_path: Path, monkeypatch):
     import yaml
     import main as main_mod

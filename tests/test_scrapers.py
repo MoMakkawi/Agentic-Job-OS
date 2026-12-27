@@ -127,16 +127,20 @@ def test_jobteaser_sitemap_parsing_and_filtering():
         ("https://www.jobteaser.com/fr/job-offers/22222222-d217-4bc2-81f2-80a3f31eb980-acme-senior-product-manager-cdi-paris", "2026-12-19T10:00:00+01:00"),
         # Drop: Foreign (Munich)
         ("https://www.jobteaser.com/fr/job-offers/33333333-d217-4bc2-81f2-80a3f31eb980-siemens-product-manager-munich", "2026-12-19T10:00:00+01:00"),
-        # Drop: Missing location evidence
+        # Drop: Foreign /en/ (Berlin)
+        ("https://www.jobteaser.com/en/job-offers/55555555-d217-4bc2-81f2-80a3f31eb980-uber-product-manager-berlin", "2026-12-19T10:00:00+01:00"),
+        # Keep (deferred to Stage B JSON-LD): unlocated /en/ slug without foreign marker
         ("https://www.jobteaser.com/en/job-offers/44444444-d217-4bc2-81f2-80a3f31eb980-wordappeal-editorial-project-manager", "2026-12-05T02:18:18+01:00"),
     ]
     offers = filter_jobteaser_sitemap_entries(raw, config)
-    assert len(offers) == 1
+    assert len(offers) == 2
     assert offers[0].job_id == "1c62f5a1-d217-4bc2-81f2-80a3f31eb980"
     assert offers[0].location == "Paris"
+    assert offers[1].job_id == "44444444-d217-4bc2-81f2-80a3f31eb980"
+    assert offers[1].location == ""
 
 
-def test_jobteaser_keeps_unlocated_fr_slugs_and_drops_foreign_or_unlocated_en():
+def test_jobteaser_keeps_unlocated_fr_and_en_slugs_and_drops_foreign_markers():
     config = SearchConfig(
         keywords=["Digital Transformation", "Product Manager", "Project Manager"],
         contract_types=["CDI", "CDD"],
@@ -149,13 +153,67 @@ def test_jobteaser_keeps_unlocated_fr_slugs_and_drops_foreign_or_unlocated_en():
         ("https://www.jobteaser.com/fr/job-offers/49720f03-35ea-4383-aa7b-b9931511c9e5-ey-consultant-debutant-digital-transformation-f-h", "2026-12-20T10:00:00+01:00"),
         # Drop: /fr/ slug with explicit foreign city (Bruxelles)
         ("https://www.jobteaser.com/fr/job-offers/55555555-35ea-4383-aa7b-b9931511c9e5-acme-product-manager-bruxelles", "2026-12-20T10:00:00+01:00"),
-        # Drop: /en/ slug with no city evidence
-        ("https://www.jobteaser.com/en/job-offers/44444444-d217-4bc2-81f2-80a3f31eb980-wordappeal-editorial-project-manager", "2026-12-05T02:18:18+01:00"),
+        # Keep (deferred to Stage B JSON-LD): /en/ slug with no city and no foreign marker (sorted after /fr/)
+        ("https://www.jobteaser.com/en/job-offers/44444444-d217-4bc2-81f2-80a3f31eb980-wordappeal-editorial-project-manager", "2026-12-21T02:18:18+01:00"),
+        # Drop: /en/ slug with foreign marker (m-w-d)
+        ("https://www.jobteaser.com/en/job-offers/66666666-d217-4bc2-81f2-80a3f31eb980-bosch-product-manager-m-w-d", "2026-12-21T02:18:18+01:00"),
+        # Drop: /en/ slug with foreign city (London)
+        ("https://www.jobteaser.com/en/job-offers/77777777-d217-4bc2-81f2-80a3f31eb980-acme-product-manager-london", "2026-12-21T02:18:18+01:00"),
+        # Drop: /en/ slug with hyphenated v-i-e contract
+        ("https://www.jobteaser.com/en/job-offers/88888888-d217-4bc2-81f2-80a3f31eb980-socgen-v-i-e-project-manager", "2026-12-21T02:18:18+01:00"),
     ]
     offers = filter_jobteaser_sitemap_entries(raw, config)
-    assert len(offers) == 1
-    assert offers[0].job_id == "49720f03-35ea-4383-aa7b-b9931511c9e5"
-    assert offers[0].location == ""
+    assert [o.job_id for o in offers] == [
+        "49720f03-35ea-4383-aa7b-b9931511c9e5",
+        "44444444-d217-4bc2-81f2-80a3f31eb980",
+    ]
+    assert all(o.location == "" for o in offers)
+
+
+def test_jobteaser_en_contract_badges_and_dept_slug_bug():
+    from layers.scraping.boards.jobteaser import parse_jobteaser_detail_page
+
+    # Full-time position badge in English -> CDI
+    html_ft = """
+    <html><head><script type="application/ld+json">{
+      "@type":"JobPosting","title":"Editorial project manager",
+      "hiringOrganization":{"name":"WordAppeal"},
+      "jobLocation":{"address":{"addressCountry":"France","addressLocality":"Paris"}},
+      "employmentType":"FULL_TIME",
+      "description":"<p>Editorial project manager role in Paris.</p>"
+    }</script></head><body>
+      <span data-testid="jobad-DetailView__CandidacyDetails__contract">Full time position</span>
+    </body></html>
+    """
+    p_ft = parse_jobteaser_detail_page(
+        html_ft,
+        "https://www.jobteaser.com/en/job-offers/4eab31c3-ec7b-4052-b104-f3269cbd60e5-wordappeal-editorial-project-manager",
+    )
+    assert p_ft["contract_type"] == "CDI"
+
+    # Fixed-term contract badge -> CDD
+    html_cdd = html_ft.replace("Full time position", "Fixed-term contract")
+    p_cdd = parse_jobteaser_detail_page(
+        html_cdd,
+        "https://www.jobteaser.com/en/job-offers/4eab31c3-ec7b-4052-b104-f3269cbd60e5-wordappeal-editorial-project-manager",
+    )
+    assert p_cdd["contract_type"] == "CDD"
+
+    # Graduate Program badge -> Graduate Program (rejected when only CDI/CDD accepted)
+    html_gp = html_ft.replace("Full time position", "Graduate Program")
+    p_gp = parse_jobteaser_detail_page(
+        html_gp,
+        "https://www.jobteaser.com/fr/job-offers/1681644b-b09b-4030-8151-e142ea6921a9-ey-consultant-debutant",
+    )
+    assert p_gp["contract_type"] == "Graduate Program"
+
+    # Full hyphenated slug ending in -35 must NOT treat the whole slug as location
+    parsed_slug = parse_jobteaser_sitemap_url(
+        "https://www.jobteaser.com/fr/job-offers/ad611831-27b9-42a8-9c2d-5c592f87c143-lactalis-chef-de-produit-marketing-junior-b2b-h-f-bourgbarre-35",
+        lastmod="2026-12-25T10:00:00+01:00",
+    )
+    assert parsed_slug is not None
+    assert parsed_slug["location"] == ""
 
 
 def test_jobteaser_preserves_city_over_region():

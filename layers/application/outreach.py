@@ -266,7 +266,8 @@ def build_swarm_prompt(
     name = str(profile.get("name") or "Candidate").strip()
     headline = str(profile.get("headline") or "").strip()
     summary = str(profile.get("summary") or "").strip()
-    target_roles = profile.get("target_roles") or []
+    raw_targets = [*(profile.get("target_roles") or []), *(filters.get("keywords") or [])]
+    target_roles = list(dict.fromkeys(str(x).strip() for x in raw_targets if str(x or "").strip()))
     industries = profile.get("preferred_industries") or []
     achievements = profile.get("achievements") or []
     experiences = profile.get("experiences") or []
@@ -294,8 +295,11 @@ def build_swarm_prompt(
         f"- Summary: {summary}" if summary else "- Summary: (not specified)",
         f"- Spoken languages: {lang_summary}",
         f"- Preferred industries: {', '.join(str(x) for x in industries[:12])}" if industries else "- Preferred industries: (open)",
-        "Target roles:",
-        _format_bullets(target_roles, max_items=20),
+        (
+            f"- Target roles ({len(target_roles)} from filters.yaml/profile): {', '.join(target_roles)}"
+            if len(target_roles) > 20
+            else "Target roles:\n" + _format_bullets(target_roles, max_items=20)
+        ),
         "Verified achievements (use only real facts):",
         _format_bullets(achievements, max_items=8),
         "Recent experience:",

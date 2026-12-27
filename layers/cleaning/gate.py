@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 from layers.cleaning.filters import JobFilters, filter_detailed_offer
+from layers.scraping.utils.extractor import _is_non_experience_years_match
 from layers.scraping.utils.geo import has_foreign_marker, is_in_france
 from layers.scoring.config import GateConfig
 from layers.cleaning.languages import assess_languages, detect_language_requirements
@@ -65,26 +66,33 @@ def extract_years_bounds(years_required: str, description: str = "") -> tuple[Op
         if description:
             candidates.append(description[:2500])
 
-    for raw in candidates:
+    for idx, raw in enumerate(candidates):
+        is_desc_fallback = idx > 0
         txt = norm(raw)
         if not txt or txt.strip() == "not specified":
             continue
-        m = _RANGE_RE.search(txt)
-        if m:
+        for m in _RANGE_RE.finditer(txt):
             lo, hi = int(m.group(1)), int(m.group(2))
-            if 0 <= lo <= hi <= 25:
+            if 0 <= lo <= hi <= 25 and (
+                not is_desc_fallback
+                or not _is_non_experience_years_match(txt, m.start(), m.end(), m.group(0), lo)
+            ):
                 return lo, hi
-        m = _PLUS_OR_MIN_RE.search(txt)
-        if m:
+        for m in _PLUS_OR_MIN_RE.finditer(txt):
             n = int(m.group(1) or m.group(2) or m.group(3))
-            if 0 <= n <= 25:
+            if 0 <= n <= 25 and (
+                not is_desc_fallback
+                or not _is_non_experience_years_match(txt, m.start(), m.end(), m.group(0), n)
+            ):
                 return n, None
         if _ENTRY_RE.search(txt):
             return 0, 1
-        m = _SINGLE_YEARS_RE.search(txt)
-        if m:
+        for m in _SINGLE_YEARS_RE.finditer(txt):
             n = int(m.group(1))
-            if 0 <= n <= 25:
+            if 0 <= n <= 25 and (
+                not is_desc_fallback
+                or not _is_non_experience_years_match(txt, m.start(), m.end(), m.group(0), n)
+            ):
                 return n, n
     return None, None
 

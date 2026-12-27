@@ -18,7 +18,7 @@ from layers.scoring.aggregate import recommend_action
 from layers.scoring.config import ScoringConfig
 from layers.scoring.profile import CandidateProfile, profile_evidence_text
 from layers.scoring.skills import extract_skills
-from layers.scraping.utils.geo import fold_accents
+from layers.scraping.utils.geo import fold_accents, keyword_matches_text
 from shared.control import RunCancelledError, is_stop_requested
 from shared.logging import get_logger, log_event
 from shared.models import JobOffer, SearchConfig
@@ -94,7 +94,7 @@ def _title_fit(title: str, profile: CandidateProfile, config: SearchConfig) -> f
     t_norm = norm(title).strip()
     if not t_norm:
         return 0.0
-    targets = list(profile.target_roles or []) or list(config.keywords or [])
+    targets = list(dict.fromkeys([*(profile.target_roles or []), *(config.keywords or [])]))
     if not targets:
         return 55.0
     t_tokens = set(t_norm.replace("-", " ").split())
@@ -103,9 +103,8 @@ def _title_fit(title: str, profile: CandidateProfile, config: SearchConfig) -> f
         g_norm = norm(tgt).strip()
         if not g_norm:
             continue
-        if g_norm in t_norm:
-            best = max(best, 100.0)
-            continue
+        if g_norm in t_norm or keyword_matches_text(tgt, title):
+            return 100.0
         g_tokens = set(g_norm.replace("-", " ").split())
         if g_tokens and g_tokens.issubset(t_tokens):
             best = max(best, 90.0)

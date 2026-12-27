@@ -27,6 +27,7 @@ from shared.db import JobStorage
 from shared.llm import resolve_llm_provider
 from shared.logging import get_logger, log_event
 from shared.models import JobOffer, JobStatus, RunStats, SearchConfig
+from shared.text import sha1_of
 
 logger = get_logger("scoring")
 
@@ -110,7 +111,12 @@ def run_score(
     t_start = time.time()
     scfg = scoring_cfg.scoring
     scoring_ver = scoring_cfg.scoring_hash or scoring_cfg.version
-    prof_ver = profile.version or "empty"
+    kw_sig = ",".join(config.keywords or ())
+    prof_ver = (
+        sha1_of(profile.version or "empty", kw_sig)
+        if kw_sig
+        else (profile.version or "empty")
+    )
     shortlist_min = int(scfg.shortlist_min_score)
     existing_evals = storage.get_all_evaluations()
 

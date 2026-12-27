@@ -190,13 +190,14 @@ def persist_or_enrich_offer(
             required_languages=job.required_languages,
             language_levels=job.language_levels,
             overwrite_metadata=True,
+            reset_filtered_status=True,
         )
         dedup_index.remove_url(job.url)
         res = dedup_index.check(job, fuzzy_threshold=fuzzy_threshold)
         if res.is_duplicate:
             if res.matched_url:
                 storage.touch_seen(res.matched_url)
-            if existing_row.status == JobStatus.NEW.value:
+            if existing_row.status in (JobStatus.NEW.value, JobStatus.FILTERED_OUT.value):
                 job.status = JobStatus.DUPLICATE.value
                 storage.mark_duplicate(
                     job.url,
@@ -209,7 +210,7 @@ def persist_or_enrich_offer(
         else:
             job.status = (
                 JobStatus.NEW.value
-                if existing_row.status == JobStatus.NEW.value
+                if existing_row.status in (JobStatus.NEW.value, JobStatus.FILTERED_OUT.value)
                 else existing_row.status
             )
             dedup_index.add(job)

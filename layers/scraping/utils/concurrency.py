@@ -385,7 +385,7 @@ class HostRateLimiterRegistry:
         if max_rps is None:
             return self._noop
 
-        interval = min(avg_delay, max(0.05, 1.0 / max_rps))
+        interval = max(avg_delay, 1.0 / max_rps, 0.05)
         host = self._hostname(url)
         if not host:
             return self._noop

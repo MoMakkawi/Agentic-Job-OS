@@ -118,6 +118,58 @@ def test_extract_years_required():
     assert extract_years_required("Description", jsonld={"experienceRequirements": {"monthsOfExperience": 0}}) == "0 years (Entry-level)"
     assert extract_years_required("A role involving roadmap management, SQL analyses, and stakeholder alignment.") == "Not specified"
     assert extract_years_required("") == ""
+    # Company longevity / history must NOT trigger experience years false positives
+    assert (
+        extract_years_required(
+            "Depuis plus de 20 ans, Abylsen s'impose comme un acteur majeur du conseil en ingénierie."
+        )
+        == "Not specified"
+    )
+    assert (
+        extract_years_required(
+            "For more than 15 years, Acme has built enterprise software for global clients."
+        )
+        == "Not specified"
+    )
+    # Genuine experience requirements must still be extracted even after company history
+    assert (
+        extract_years_required(
+            "Depuis plus de 20 ans, Notre groupe innove. Vous justifiez d'au moins 5 ans d'expérience en gestion de projet."
+        )
+        == "5+ years"
+    )
+    assert (
+        extract_years_required(
+            "Plus de 5 ans d'expérience en gestion de projet sont requis pour ce poste."
+        )
+        == "5+ years"
+    )
+
+
+def test_keyword_matching_plurals_and_inclusive_french():
+    from layers.cleaning.filters import JobFilters
+    from layers.scraping.utils.geo import keyword_matches_text
+
+    filters = JobFilters(
+        keywords=[
+            "Chef de projet",
+            "Chargé de projet",
+            "Chargé de mission",
+            "Produit",
+            "Consultant Digital",
+        ]
+    )
+    cases = [
+        ("Chef de projet", "apave-chef-de-projets-qualification-essais-h-f"),
+        ("Chef de projet", "cheffe-de-projet-digital-paris"),
+        ("Chargé de projet", "chargee-de-projets-immobiliers-h-f"),
+        ("Chargé de mission", "charge-e-de-missions-rh-h-f"),
+        ("Produit", "galec-category-manager-charge-e-de-produits"),
+        ("Consultant Digital", "consultant-e-strategie-digitale-paris"),
+    ]
+    for kw, text in cases:
+        assert keyword_matches_text(kw, text) is True, f"keyword_matches_text({kw!r}, {text!r})"
+        assert filters.matches_keywords(text) is True, f"filters.matches_keywords({text!r})"
 
 
 

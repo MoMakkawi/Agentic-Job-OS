@@ -285,6 +285,23 @@ def test_prescore_ranks_matching_offer_above_poor_match():
     assert by_url[good.url].pre_score > by_url[bad.url].pre_score + 25
 
 
+def test_title_fit_merges_filters_keywords_with_target_roles():
+    from layers.scoring.prescore import _title_fit
+
+    # 1. Non-empty profile.target_roles merges with config.keywords (does not mask them)
+    profile_with_roles = _default_profile(target_roles=["Product Manager"])
+    cfg_merged = SearchConfig(keywords=["Supply Chain", "Consultant", "Chef de projet"])
+    assert _title_fit("Ingénieur Supply Chain", profile_with_roles, cfg_merged) == 100.0
+    assert _title_fit("Consultante Stratégie Junior", profile_with_roles, cfg_merged) == 100.0
+    assert _title_fit("Chef de projets IT", profile_with_roles, cfg_merged) == 100.0
+
+    # 2. Empty profile.target_roles inherits directly from config.keywords
+    profile_empty_roles = _default_profile(target_roles=[])
+    cfg_kw = SearchConfig(keywords=["Supply Chain", "Transformation"])
+    assert _title_fit("Chargé de Transformation Data", profile_empty_roles, cfg_kw) == 100.0
+    assert _title_fit("Boulanger", profile_empty_roles, cfg_kw) < 50.0
+
+
 def test_aggregate_weights_caps_and_quote_validation():
     weights = {
         "role_fit": 20, "must_have_skills": 25, "experience_fit": 15,

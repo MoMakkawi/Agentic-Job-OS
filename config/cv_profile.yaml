@@ -10,28 +10,9 @@ summary: >-
   AI transformation, standardization, and value creation.
 total_years_experience: 2.0
 
-target_roles:
-  - "Product Manager"
-  - "Product Owner"
-  - "Junior Product Manager"
-  - "Product Builder"
-  - "Product Excellence"
-  - "Project Manager"
-  - "Chef de projet"
-  - "Chef de projet digital"
-  - "Digital Transformation"
-  - "Transformation digitale"
-  - "Transformation numérique"
-  - "AI Transformation"
-  - "Business Analyst"
-  - "Analyste fonctionnel"
-  - "AMOA"
-  - "PMO"
-  - "Operations Analyst"
-  - "BizOps"
-  - "Solutions Consultant"
-  - "Implementation Consultant"
-  - "Change Management"
+# Automatically inherits all `keywords` from config/filters.yaml (single source of truth).
+# Add any extra custom titles here only if you want them merged on top of filters.yaml.
+target_roles: []
 
 # Confirmed spoken languages (CEFR: A1, A2, B1, B2, C1, C2, or Native).
 languages:

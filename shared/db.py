@@ -693,13 +693,17 @@ class JobStorage:
         required_languages: str = "",
         language_levels: str = "",
         overwrite_metadata: bool = False,
+        reset_filtered_status: bool = False,
     ) -> None:
         """Update description, language, content_hash, extracted metadata, and base fields.
 
         When overwrite_metadata=False (default), only blank base fields are filled.
         When overwrite_metadata=True, non-empty incoming values replace existing base fields.
+        When reset_filtered_status=True, rows currently in FILTERED_OUT are reset to NEW
+        and their stale FILTERED_OUT job_cleaning entry is removed so Layer 2a re-evaluates them.
         """
         overwrite = 1 if overwrite_metadata else 0
+        reset_filtered = 1 if reset_filtered_status else 0
         now_iso = _utc_now_iso()
         with self._connect() as conn:
             conn.execute(
@@ -717,6 +721,7 @@ class JobStorage:
                     years_required = CASE WHEN ? != '' THEN ? ELSE years_required END,
                     required_languages = CASE WHEN ? != '' THEN ? ELSE required_languages END,
                     language_levels = CASE WHEN ? != '' THEN ? ELSE language_levels END,
+                    status = CASE WHEN ? = 1 AND status = 'FILTERED_OUT' THEN 'NEW' ELSE status END,
                     last_seen_at = ?,
                     updated_at = ?
                 WHERE url = ?
@@ -734,11 +739,17 @@ class JobStorage:
                     years_required, years_required,
                     required_languages, required_languages,
                     language_levels, language_levels,
+                    reset_filtered,
                     now_iso,
                     now_iso,
                     url,
                 ),
             )
+            if reset_filtered_status:
+                conn.execute(
+                    "DELETE FROM job_cleaning WHERE url = ? AND decision = 'FILTERED_OUT'",
+                    (url,),
+                )
 
     def mark_duplicate(
         self,

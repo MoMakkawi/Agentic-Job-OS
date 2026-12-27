@@ -428,6 +428,7 @@ def test_host_rate_limiter_and_registry():
     )
     assert l1 is l2
     assert l1 is not l3
+    assert l1.current_interval >= 1.5
 
 
 def test_compiled_filters_parity_and_mutation_safety():
