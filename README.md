@@ -9,7 +9,7 @@
     <img src="https://img.shields.io/badge/Dashboard-React%2018%20%2B%20TS-61DAFB?logo=react&logoColor=black" alt="React 18 + TypeScript" />
     <img src="https://img.shields.io/badge/Scraper-Scrapling-0E7490" alt="Scrapling" />
     <img src="https://img.shields.io/badge/Storage-SQLite%20WAL-003B57?logo=sqlite&logoColor=white" alt="SQLite WAL" />
-    <img src="https://img.shields.io/badge/Tests-299%20passing-16A34A" alt="Tests" />
+    <img src="https://img.shields.io/badge/Tests-304%20passing-16A34A" alt="Tests" />
     <img src="https://img.shields.io/badge/Mode-Human--in--the--Loop-4F46E5" alt="Human in the Loop" />
   </p>
 
@@ -27,7 +27,7 @@
 
 | Module | Highlights |
 | :--- | :--- |
-| **Discovery** (`layers/scraping/`) | 5 job boards, 24 ATS APIs, and 37 direct company scrapers (8 reusable adapters); AIMD concurrency, resumable checkpoints, outage guard, 3-layer dedup, and `seen_companies` registry. |
+| **Discovery** (`layers/scraping/`) | 6 job boards (HelloWork, Glassdoor, JobTeaser, WTTJ, StartupMap, Station F), 24 ATS APIs, and 37 direct company scrapers (8 reusable adapters); AIMD concurrency, resumable checkpoints, outage guard, 3-layer dedup, and `seen_companies` registry. |
 | **Cleaning Gate** (`layers/cleaning/`) | Rule engine over `filters.yaml`, `scoring.yaml`, and `cv_profile.yaml` (geo, contract, experience, language, work-mode, recency); version-hashed caching and reversible soft-filtering (`FILTERED_OUT`). |
 | **Offline Scoring** (`layers/scoring/`) | Zero-LLM local scorer combining bilingual TF-IDF similarity, skill coverage, title/tool fit, and logistics into transparent `A`–`D` tiers with `--explain`. |
 | **Agentic Letters** (`layers/agentic/`) | Plan → Draft → Critic → Render loop producing table-free executive A4 `.docx` letters with clickable links; pluggable LLMs (`ragarenn` + `ollama` failover, OpenAI, Gemini, Anthropic) and deterministic grounding checks. |
@@ -78,7 +78,7 @@ Agentic-Job-OS/
 ├── stitch/                  # Design system (DESIGN.md), Tailwind config, logo & HTML references
 ├── docs/API.md              # Full REST API & deployment reference
 ├── data/                    # Local DB, CVs, letters, drafts, logs & runtime (gitignored)
-├── tests/                   # 299 unit & integration tests (incl. 33 in tests/api/)
+├── tests/                   # 304 unit & integration tests (incl. 33 in tests/api/)
 ├── Dockerfile               # Container image (non-root user + healthcheck)
 ├── docker-compose.yml       # Loopback-bound API + optional split-worker profile
 └── .env.example             # Environment variable template
@@ -187,7 +187,7 @@ cv_pdf_filename: "Resume.pdf"
 **Run Tests & Build:**
 
 ```powershell
-python -m pytest -q            # 299 tests passing (isolated SQLite, mocked external calls)
+python -m pytest -q            # 304 tests passing (isolated SQLite, mocked external calls)
 python -m pytest tests/api -q  # 33 REST API tests
 cd dashboard && npm run build  # TypeScript check + Vite production bundle
 ```
