@@ -1,20 +1,27 @@
-<p align="left">
-  <img src="stitch/images/agentic_logo_simple.jpg" alt="Agentic Job OS Logo" width="64" />
-</p>
+<div align="center">
+  <img src="stitch/images/agentic_logo_simple.jpg" alt="Agentic Job OS Logo" width="76" />
+  <h1>Agentic Job OS</h1>
+  <p>A local-first, <strong>human-in-the-loop</strong> job search operating system — combining multi-source scraping, offline CV scoring, agentic Word letters, proactive outreach drafts, a FastAPI backend, and a React workbench.</p>
 
-# Agentic Job OS
+  <p>
+    <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python 3.10+" />
+    <img src="https://img.shields.io/badge/API-FastAPI%20%2Fapi%2Fv1%2F-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
+    <img src="https://img.shields.io/badge/Dashboard-React%2018%20%2B%20TS-61DAFB?logo=react&logoColor=black" alt="React 18 + TypeScript" />
+    <img src="https://img.shields.io/badge/Scraper-Scrapling-0E7490" alt="Scrapling" />
+    <img src="https://img.shields.io/badge/Storage-SQLite%20WAL-003B57?logo=sqlite&logoColor=white" alt="SQLite WAL" />
+    <img src="https://img.shields.io/badge/Tests-299%20passing-16A34A" alt="Tests" />
+    <img src="https://img.shields.io/badge/Mode-Human--in--the--Loop-4F46E5" alt="Human in the Loop" />
+  </p>
 
-A local-first, **human-in-the-loop** job search operating system — combining multi-source scraping, offline CV scoring, agentic Word letters, proactive outreach drafts, a FastAPI backend, and a React workbench.
-
-![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/API-FastAPI%20%2Fapi%2Fv1%2F-009688?logo=fastapi&logoColor=white)
-![React 18 + TypeScript](https://img.shields.io/badge/Dashboard-React%2018%20%2B%20TS-61DAFB?logo=react&logoColor=black)
-![Scrapling](https://img.shields.io/badge/Scraper-Scrapling-0E7490)
-![SQLite WAL](https://img.shields.io/badge/Storage-SQLite%20WAL-003B57?logo=sqlite&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-299%20passing-16A34A)
-![Human in the Loop](https://img.shields.io/badge/Mode-Human--in--the--Loop-4F46E5)
-
-[Capabilities](#capabilities) · [Architecture](#architecture) · [Workbench Dashboard](#workbench-dashboard) · [Quick Start](#quick-start) · [Configuration](#configuration) · [Testing](#extending--testing)
+  <p>
+    <a href="#capabilities">Capabilities</a> ·
+    <a href="#architecture">Architecture</a> ·
+    <a href="#workbench-dashboard">Workbench Dashboard</a> ·
+    <a href="#quick-start">Quick Start</a> ·
+    <a href="#configuration">Configuration</a> ·
+    <a href="#extending--testing">Testing</a>
+  </p>
+</div>
 
 ## Capabilities
 
