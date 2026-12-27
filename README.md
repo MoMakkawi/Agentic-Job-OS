@@ -33,47 +33,47 @@ A local-first, **human-in-the-loop** job search operating system — combining m
 
 ```mermaid
 flowchart TB
-    subgraph Interfaces["1. Clients & Entrypoints"]
-        CLI["CLI (main.py · cli/)\nscrape · clean · score · agent · swarm · track · stop"]
-        UI["React Workbench (dashboard/)\nOverview · Job Detail · Outreach · Logs · Settings\nLive Progress Banner · Excel Filters · .docx Editor"]
+    subgraph Entry["Clients & Control Plane"]
+        direction LR
+        CLI["CLI\nmain.py · cli/"]:::client
+        UI["React Workbench\ndashboard/ · 5 Screens"]:::client
+        API["FastAPI /api/v1/\n11 Routers · Auth · SPA"]:::api
+        WK["Worker & Scheduler\nQueue · Progress · Cron"]:::api
+        UI --> API --> WK
     end
 
-    subgraph ControlPlane["2. API & Async Control Plane (api/)"]
-        API["FastAPI Monolith (/api/v1/ · 11 Routers)\nSingle-Owner Auth · Rate Limit · Redaction · SPA Host"]
-        Worker["Background Worker & Scheduler (api/worker/)\n6-State Queue · Cron Leader Lock · ExecutionProgressTracker"]
+    subgraph Layers["Modular Domain Layers (layers/)"]
+        direction LR
+        L1["1. Scraping\n5 Boards · 24 ATS · 37 Sites"]:::layer
+        L2["2. Cleaning\nGeo · Lang · Work-Mode"]:::layer
+        L3["3. Scoring\nTF-IDF · Skills · A–D"]:::layer
+        L4["4. Agentic Letters\nPlan → Critic → .docx"]:::layer
+        L5["5. Outreach\n/swarm · Drafts Only"]:::layer
+        L6["6. Tracking\nFunnel · .xlsx"]:::layer
+        L1 --> L2 --> L3 --> L4
+        L3 --> L6
+        L1 -. "seen_companies" .-> L5
+        L4 -. ".docx" .-> L5
     end
 
-    subgraph Pipeline["3. Modular Domain Layers (layers/)"]
-        L1["L1 · Scraping (layers/scraping/)\n5 Boards · 24 ATS · 37 Direct Sites (8 Adapters)\nAIMD Concurrency · NetworkGuard · 3-Layer Dedup"]
-        L2["L2a · Cleaning Gate (layers/cleaning/)\nGeo · Contract · Experience · Language · Work-Mode"]
-        L3["L2b · Offline Scoring (layers/scoring/)\nBilingual CV Parser · TF-IDF · Skill & Title Fit · Tiers A-D"]
-        L4["L3 · Agentic Letters (layers/agentic/)\nPlan -> Draft -> Verify/Critic -> Render A4 .docx\nRAGaRenn -> Ollama Failover · OpenAI · Gemini · Anthropic"]
-        L5["L4 · Proactive Outreach (layers/application/)\nAntigravity /swarm -> seen_companies & Cooldown Filter\nGraph (Mail.ReadWrite) · EML · IMAP Drafts | UI Manual Send"]
-        L6["L5 · Tracking (layers/tracking/)\nFunnel Snapshot · On-Demand .xlsx Export"]
+    subgraph Foundation["Shared Core & Local State"]
+        direction LR
+        SH["Shared Core\nRunController · cv_builder · Logs"]:::core
+        DB[("SQLite WAL (jobs.db)\njobs · url_cache · seen_companies\nartifacts · ledger · api_*")]:::db
+        CFG["Config & Assets\nYAML · CVs · Letters · Drafts"]:::core
     end
 
-    subgraph Storage["4. Shared Foundation & Local State (shared/ · config/ · data/)"]
-        Shared["Shared Core (shared/)\nRunController (Stop/Locks) · cv_builder (LaTeX->PDF) · JSONL Logger"]
-        DB[("SQLite WAL (data/jobs.db)\njobs · job_cleaning · job_evaluations · url_cache\nseen_companies · agent_artifacts · outreach_ledger · api_*")]
-        Assets["Config & Local Artifacts (config/ · data/)\nYAML Rules & Prompts · Bilingual CVs · .docx Letters · .eml Drafts"]
-    end
+    CLI --> Layers
+    WK --> Layers
+    Layers --> DB
+    WK --> DB
+    CFG --> SH --> Layers
 
-    UI -->|"REST /api/v1/"| API
-    API -->|"Enqueue / Cancel"| Worker
-    Worker -->|"Executes"| Pipeline
-    CLI -->|"Direct Runs"| Pipeline
-    CLI --> Shared
-
-    L1 --> L2 --> L3 --> L4
-    L3 --> L6
-    L1 -. "seen_companies" .-> L5
-    L4 -. "outreach .docx" .-> L5
-
-    Pipeline --> DB
-    Worker --> DB
-    API --> DB
-    Assets --> Shared
-    Shared --> Pipeline
+    classDef client fill:#161B22,stroke:#58A6FF,stroke-width:1.5px,color:#E6EDF3
+    classDef api fill:#161B22,stroke:#2DD4BF,stroke-width:1.5px,color:#E6EDF3
+    classDef layer fill:#161B22,stroke:#A371F7,stroke-width:1.5px,color:#E6EDF3
+    classDef core fill:#161B22,stroke:#8B949E,stroke-width:1.2px,color:#E6EDF3
+    classDef db fill:#161B22,stroke:#D29922,stroke-width:1.5px,color:#E6EDF3
 ```
 
 **Offer lifecycle:** `NEW` → `CLEANED` / `FILTERED_OUT` → `SHORTLISTED` / `SCORED` / `REJECTED` → `DRAFTED` → `APPLIED` *(plus `DUPLICATE`).*
