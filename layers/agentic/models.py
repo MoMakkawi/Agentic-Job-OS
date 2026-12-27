@@ -48,6 +48,10 @@ class AgentContext:
     evidence_text: str
     evaluation: Optional[dict[str, Any]] = None
     cleaning: Optional[dict[str, Any]] = None
+    company_overview: str = ""
+    alignment_rationale: str = ""
+    outreach_hook: str = ""
+    recipient_name: str = ""
 
 
 @dataclass

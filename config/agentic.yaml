@@ -107,7 +107,7 @@ cv_tailoring:
 # Proactive French-market outreach via Antigravity CLI swarm (drafts only, never sends)
 outreach:
   enabled: true
-  daily_limit: 5
+  daily_limit: 12
   lookback_days: 30
   word_count_range: [80, 120]
   languages: ["fr", "en"]

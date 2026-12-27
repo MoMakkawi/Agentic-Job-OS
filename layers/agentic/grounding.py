@@ -326,8 +326,18 @@ def verify_letter_draft(
         if folded_company not in folded_text and not any(tok in folded_text for tok in company_tokens):
             report.violations.append(f"Company name '{company}' is not mentioned in the letter.")
 
-    # 6. Numeric grounding check against CV + profile + JD
-    combined_evidence = f"{ctx.evidence_text}\n\n{ctx.job.description or ''}"
+    # 6. Numeric grounding check against CV + profile + JD (+ outreach company context)
+    combined_evidence = "\n\n".join(
+        part
+        for part in (
+            ctx.evidence_text,
+            ctx.job.description or "",
+            ctx.company_overview or "",
+            ctx.alignment_rationale or "",
+            ctx.outreach_hook or "",
+        )
+        if part
+    )
     evidence_nums = _build_evidence_number_set(combined_evidence)
     evidence_norm = re.sub(r"\s+", " ", combined_evidence.lower().replace(",", "."))
     for claim in extract_numeric_claims(body_text):

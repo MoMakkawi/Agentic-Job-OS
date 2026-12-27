@@ -217,7 +217,7 @@ class OutreachAttachmentsConfig:
 @dataclass
 class OutreachConfig:
     enabled: bool = True
-    daily_limit: int = 5
+    daily_limit: int = 12
     lookback_days: int = 30
     word_count_range: tuple[int, int] = (80, 120)
     languages: list[str] = field(default_factory=lambda: ["fr", "en"])
@@ -485,7 +485,7 @@ def load_agentic_config(
     default_account = str(out_raw.get("default_account", "hotmail") or "hotmail").strip().lower()
     outreach_cfg = OutreachConfig(
         enabled=_as_opt_bool(out_raw.get("enabled"), True) if "enabled" in out_raw else True,
-        daily_limit=max(1, int(out_raw.get("daily_limit", 5))),
+        daily_limit=max(1, int(out_raw.get("daily_limit", out_raw.get("limit", 12)))),
         lookback_days=max(0, int(out_raw.get("lookback_days", 30))),
         word_count_range=word_count_range,
         languages=out_languages,

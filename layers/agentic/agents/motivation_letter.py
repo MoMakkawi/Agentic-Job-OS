@@ -64,6 +64,23 @@ def _format_eval_context(ctx: AgentContext) -> str:
     return "\n".join(lines) if lines else "(No prior scoring record available.)"
 
 
+def _format_company_context(ctx: AgentContext) -> str:
+    ev = ctx.evaluation or {}
+    overview = _clean_str(ctx.company_overview or ev.get("company_overview"))
+    rationale = _clean_str(ctx.alignment_rationale or ev.get("alignment_rationale"))
+    hook = _clean_str(ctx.outreach_hook or ev.get("hook"))
+    if not overview and not rationale:
+        return ""
+    lines = ["Company Intelligence & Alignment Context (use directly; do not guess from a one-line hook):"]
+    if overview:
+        lines.append(f"- Company overview: {overview}")
+    if rationale:
+        lines.append(f"- Alignment rationale: {rationale}")
+    if hook:
+        lines.append(f"- Verified company signal: {hook}")
+    return "\n".join(lines)
+
+
 def _parse_plan(data: dict[str, Any], job_title: str, lang: str) -> LetterPlan:
     priorities = [str(x).strip() for x in (data.get("role_priorities") or []) if str(x or "").strip()][:4]
     evidence: list[dict[str, str]] = []
@@ -126,6 +143,14 @@ class MotivationLetterAgent(BaseAgent):
 
     def _plan(self, ctx: AgentContext) -> tuple[LetterPlan, LLMResponse]:
         lang_label = _lang_label(ctx.target_language)
+        company_ctx = _format_company_context(ctx)
+        company_ctx_block = f"\n{company_ctx}\n" if company_ctx else ""
+        company_ctx_note = (
+            "\nGround `role_priorities`, `selected_evidence`, and `positioning_angle` directly in the "
+            "`Company overview` and `Alignment rationale` above instead of guessing from a one-line hook."
+            if company_ctx
+            else ""
+        )
         prompt = f"""Analyze the job offer and candidate CV to plan a crisp, one-page motivation letter in {lang_label}.
 
 Job Offer:
@@ -137,7 +162,7 @@ Job Offer:
 \"\"\"
 {(ctx.job.description or '')[:7000]}
 \"\"\"
-
+{company_ctx_block}
 Prior Scoring Insights:
 {_format_eval_context(ctx)}
 
@@ -156,7 +181,7 @@ Return a JSON object with this exact schema:
   "positioning_angle": "1 sentence explaining why this candidate fits this company/role",
   "subject_suggestion": "concise letter subject line in {lang_label}"
 }}
-Select 2 to 3 concrete CV facts only. Copy any numbers exactly as written in the CV."""
+Select 2 to 3 concrete CV facts only. Copy any numbers exactly as written in the CV.{company_ctx_note}"""
         data, resp = self.provider.generate_json(
             prompt,
             system_prompt=_system_guardrail(ctx.target_language),
@@ -171,6 +196,27 @@ Select 2 to 3 concrete CV facts only. Copy any numbers exactly as written in the
             f"- {item['cv_fact']} -> {item['relevance']}" for item in plan.selected_evidence
         ) or "- Use only verified facts from the CV."
         priorities_text = ", ".join(plan.role_priorities) or ctx.job.title
+        company_ctx = _format_company_context(ctx)
+        company_ctx_block = f"\n{company_ctx}\n" if company_ctx else ""
+        company_ctx_rule = (
+            "\n- Explicitly ground your tailoring in the `Company overview` and `Alignment rationale` provided above: "
+            "reference what the company builds/focuses on and connect those priorities directly to the candidate's real CV experience."
+            if company_ctx
+            else ""
+        )
+        recipient_name = _clean_str(ctx.recipient_name)
+        if ctx.target_language == "fr":
+            salutation_hint = (
+                f"'Bonjour {recipient_name},' (or 'Madame, Monsieur,' if formal fits better)"
+                if recipient_name
+                else "'Madame, Monsieur,'"
+            )
+        else:
+            salutation_hint = (
+                f"'Dear {recipient_name},' — NEVER French, even if the company is in France"
+                if recipient_name
+                else "'Dear Hiring Team,' (or 'Dear " + ctx.job.company + " Hiring Team,') — NEVER French, even if the company is in France"
+            )
 
         prompt = f"""Write a concise, tailored, natural-sounding motivation letter in **{lang_label}** that fits comfortably on **one A4 page**.
 
@@ -179,11 +225,11 @@ Strict requirements:
 - Total body length (opening + body_paragraphs + closing): strictly **{self.cfg.target_min_words} to {self.cfg.target_max_words} words** (hard max: {self.cfg.hard_max_words}).
 - Structure:
   - `subject`: crisp, concise subject line (under 85 characters).
-  - `salutation`: {"'Madame, Monsieur,'" if ctx.target_language == "fr" else "'Dear Hiring Team,' (or 'Dear " + ctx.job.company + " Hiring Team,') — NEVER French, even if the company is in France"}.
+  - `salutation`: {salutation_hint}.
   - `opening`: 2 crisp sentences expressing interest in the specific role at {ctx.job.company} (mention {ctx.job.company} explicitly; avoid clichés).
   - `body_paragraphs`: EXACTLY {self.cfg.max_body_paragraphs} concise, scannable paragraphs (3–4 sentences, ~65–85 words each — NO dense walls of text) mapping the selected CV evidence directly to the role priorities.
   - `closing`: 2 crisp sentences inviting discussion and thanking the reader.
-  - `sign_off`: {"'Cordialement,' or 'Bien cordialement,'" if ctx.target_language == "fr" else "'Best regards,' or 'Sincerely,' — NEVER French"} (do NOT repeat the candidate's name).
+  - `sign_off`: {"'Cordialement,' or 'Bien cordialement,'" if ctx.target_language == "fr" else "'Best regards,' or 'Sincerely,' — NEVER French"} (do NOT repeat the candidate's name).{company_ctx_rule}
 - Copy any numeric metrics EXACTLY as written in the CV. Do NOT invent or round metrics.
 - Idiomatic business tone: if writing in French, use natural French phrasing (e.g., "division" or "branche" instead of "la business group").
 - Plain prose only: no markdown (`**`, `##`), no bullet lists, no bracket placeholders like `[Your Name]`.
@@ -192,7 +238,7 @@ Role: {ctx.job.title} at {ctx.job.company} ({ctx.job.location}, {ctx.job.contrac
 Role priorities: {priorities_text}
 Positioning angle: {plan.positioning_angle}
 Suggested subject: {plan.subject_suggestion}
-
+{company_ctx_block}
 Selected CV Evidence to highlight:
 {evidence_lines}
 
@@ -220,6 +266,8 @@ Return a JSON object with this exact schema:
 
     def _critic(self, ctx: AgentContext, draft: LetterDraft) -> tuple[bool, list[str], LLMResponse]:
         lang_label = _lang_label(ctx.target_language)
+        company_ctx = _format_company_context(ctx)
+        company_ctx_block = f"\n{company_ctx}\n" if company_ctx else ""
         prompt = f"""Review the motivation letter draft strictly against the candidate CV and job description.
 
 Check for:
@@ -237,7 +285,7 @@ Job Description:
 \"\"\"
 {(ctx.job.description or '')[:4000]}
 \"\"\"
-
+{company_ctx_block}
 Draft to review:
 \"\"\"
 {draft.to_plain_text()}
@@ -266,6 +314,8 @@ Only set `approved` to false if there is a concrete factual grounding issue, sev
     ) -> tuple[LetterDraft, LLMResponse]:
         lang_label = _lang_label(ctx.target_language)
         issue_lines = "\n".join(f"- {iss}" for iss in issues)
+        company_ctx = _format_company_context(ctx)
+        company_ctx_block = f"\n{company_ctx}\n" if company_ctx else ""
         prompt = f"""Revise this {lang_label} motivation letter to fix EVERY issue listed below while keeping every claim 100% grounded in the candidate CV.
 
 Issues to fix:
@@ -279,7 +329,7 @@ Requirements:
 - Explicitly mention **{ctx.job.company}**.
 - `body_paragraphs`: max {self.cfg.max_body_paragraphs} concise, scannable paragraphs (3–4 sentences, ~65–85 words each).
 - If writing in French, use natural idiomatic business French (avoid anglicisms like "la business group").
-
+{company_ctx_block}
 Candidate CV:
 \"\"\"
 {ctx.cv_text[:7500]}

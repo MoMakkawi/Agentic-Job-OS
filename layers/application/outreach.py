@@ -12,10 +12,12 @@ import json
 import queue
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
@@ -49,7 +51,12 @@ from shared.cv_builder import ensure_cv_pdfs_up_to_date
 from shared.db import JobStorage
 from shared.logging import get_logger, log_event
 from shared.models import JobOffer, SearchConfig
-from shared.text import norm
+from shared.text import (
+    canonicalize_company_name,
+    extract_candidate_domains,
+    fold_accents,
+    norm,
+)
 
 logger = get_logger("outreach")
 
@@ -86,6 +93,14 @@ _NOREPLY_PREFIXES = (
 
 
 @dataclass
+class OutreachContact:
+    email: str
+    name: str = ""
+    title: str = ""
+    source_url: str = ""
+
+
+@dataclass
 class OutreachCandidate:
     company: str
     target_role: str
@@ -98,9 +113,19 @@ class OutreachCandidate:
     word_count: int
     warnings: list[str] = field(default_factory=list)
     recipient_emails: list[str] = field(default_factory=list)
+    recipient_contacts: list[OutreachContact] = field(default_factory=list)
+    location: str = ""
+    company_overview: str = ""
+    alignment_rationale: str = ""
 
     def all_recipients(self) -> list[str]:
         return list(self.recipient_emails) if self.recipient_emails else ([self.recipient_email] if self.recipient_email else [])
+
+    def primary_named_contact(self) -> Optional[OutreachContact]:
+        for contact in self.recipient_contacts:
+            if (contact.name or "").strip():
+                return contact
+        return None
 
 
 @dataclass
@@ -109,6 +134,7 @@ class OutreachRunReport:
     valid_count: int = 0
     dropped_count: int = 0
     drop_reasons: list[str] = field(default_factory=list)
+    skipped_seen: int = 0
     skipped_cooldown: int = 0
     saved: int = 0
     failed: int = 0
@@ -122,12 +148,254 @@ class OutreachRunReport:
     elapsed_sec: float = 0.0
 
 
+_GENERIC_GREETING_EN_RE = re.compile(
+    r"^(?:(?:hello|hi|dear)\s+(?:hiring\s+team|recruiting\s+team|talent\s+team|team|[^,\n]{1,60}?\s+team))\s*,",
+    flags=re.IGNORECASE,
+)
+_GENERIC_GREETING_FR_RE = re.compile(
+    r"^(?:madame\s*,?\s*monsieur|bonjour\s+(?:l['’]equipe(?:\s+[^,\n]{1,60})?|a\s+toute\s+l['’]equipe|a\s+l['’]equipe(?:\s+[^,\n]{1,60})?))\s*,",
+    flags=re.IGNORECASE,
+)
+_NULL_TEXT_VALUES = frozenset({"null", "none", "n/a", "na", "unknown", "-"})
+
+
+def _clean_optional_text(val: Any) -> str:
+    if val is None:
+        return ""
+    text = str(val).strip()
+    if not text or text.lower() in _NULL_TEXT_VALUES:
+        return ""
+    return text
+
+
 def _count_words(text: str) -> int:
     return len(_WORD_RE.findall(text or ""))
 
 
 def _norm_company_key(company: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", norm(company or "")).strip()
+    return canonicalize_company_name(company or "")
+
+
+def _load_seen_companies_readonly(db_path: Path) -> list[dict[str, Any]]:
+    """Load previously seen companies strictly read-only (never creates or mutates `jobs.db`)."""
+    p = Path(db_path)
+    if not p.is_file():
+        return []
+    uri = p.resolve().as_uri() + "?mode=ro"
+    rows_out: list[dict[str, Any]] = []
+    seen_canon: set[str] = set()
+    seen_domains: set[str] = set()
+
+    try:
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            tables = {
+                str(r["name"])
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "seen_companies" in tables:
+                for row in conn.execute(
+                    "SELECT canonical_name, root_domain, extra_domains_json, company, target_role, first_seen_at, status "
+                    "FROM seen_companies ORDER BY first_seen_at DESC, id DESC"
+                ).fetchall():
+                    primary = str(row["root_domain"] or "").strip().lower()
+                    extras_raw = row["extra_domains_json"] or "[]"
+                    try:
+                        extras = json.loads(extras_raw) if isinstance(extras_raw, str) else []
+                    except Exception:
+                        extras = []
+                    domains: list[str] = []
+                    for dom in (primary, *(str(d or "").strip().lower() for d in extras if d)):
+                        if dom and dom not in domains:
+                            domains.append(dom)
+                    canon = str(row["canonical_name"] or "").strip() or canonicalize_company_name(str(row["company"] or ""))
+                    if canon:
+                        seen_canon.add(canon)
+                    seen_domains.update(domains)
+                    rows_out.append(
+                        {
+                            "company": str(row["company"] or canon).strip(),
+                            "canonical_name": canon,
+                            "root_domain": primary,
+                            "domains": domains,
+                            "target_role": str(row["target_role"] or "").strip(),
+                            "first_seen_at": str(row["first_seen_at"] or "").strip(),
+                            "status": str(row["status"] or "discovered").strip(),
+                        }
+                    )
+            if "outreach_ledger" in tables:
+                for row in conn.execute(
+                    "SELECT company, recipient_email, target_role, source_url, drafted_at "
+                    "FROM outreach_ledger ORDER BY drafted_at DESC, id DESC"
+                ).fetchall():
+                    company = str(row["company"] or "").strip()
+                    canon = canonicalize_company_name(company)
+                    email = str(row["recipient_email"] or "").strip()
+                    src_url = str(row["source_url"] or "").strip()
+                    domains = extract_candidate_domains(
+                        source_url=src_url,
+                        recipient_emails=[email] if email else (),
+                    )
+                    if (canon and canon in seen_canon) or (domains and any(d in seen_domains for d in domains)):
+                        continue
+                    if not canon and not domains:
+                        continue
+                    if canon:
+                        seen_canon.add(canon)
+                    seen_domains.update(domains)
+                    rows_out.append(
+                        {
+                            "company": company or canon,
+                            "canonical_name": canon,
+                            "root_domain": domains[0] if domains else "",
+                            "domains": domains,
+                            "target_role": str(row["target_role"] or "").strip(),
+                            "first_seen_at": str(row["drafted_at"] or "").strip(),
+                            "status": "drafted",
+                        }
+                    )
+    except sqlite3.Error as exc:
+        logger.warning("Could not read seen companies from %s: %s", p, exc)
+    return rows_out
+
+
+def format_excluded_companies(
+    seen_rows: Sequence[dict[str, Any]],
+    extra_excluded: Sequence[str] = (),
+) -> str:
+    """Format previously seen and explicitly excluded companies for `{{excluded_companies}}`."""
+    lines: list[str] = []
+    seen_keys: set[str] = set()
+    for row in seen_rows or ():
+        if not isinstance(row, dict):
+            raw = str(row or "").strip()
+            if not raw:
+                continue
+            canon = canonicalize_company_name(raw)
+            key = canon or raw.lower()
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            lines.append(f"- {raw} (canonical: {canon})")
+            continue
+        company = str(row.get("company") or row.get("canonical_name") or "").strip()
+        canon = str(row.get("canonical_name") or canonicalize_company_name(company)).strip()
+        domains = list(row.get("domains") or [])
+        if not domains and row.get("root_domain"):
+            domains = [str(row["root_domain"]).strip().lower()]
+        if not company and not canon and not domains:
+            continue
+        key = f"{canon}|{','.join(sorted(domains))}"
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        meta_parts: list[str] = []
+        if canon:
+            meta_parts.append(f"canonical: {canon}")
+        if domains:
+            meta_parts.append(f"domains: {', '.join(domains)}")
+        if meta_parts:
+            lines.append(f"- {company or canon} ({' | '.join(meta_parts)})")
+        else:
+            lines.append(f"- {company}")
+
+    for raw in extra_excluded or ():
+        name = str(raw or "").strip()
+        if not name:
+            continue
+        canon = canonicalize_company_name(name)
+        key = canon or name.lower()
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        lines.append(f"- {name} (canonical: {canon})" if canon else f"- {name}")
+
+    return "\n".join(lines) if lines else "- (none yet)"
+
+
+def filter_seen_companies(
+    candidates: list[OutreachCandidate],
+    seen_rows: Sequence[dict[str, Any]],
+) -> tuple[list[OutreachCandidate], list[tuple[OutreachCandidate, str]]]:
+    """Deterministically drop candidates whose canonical_name or root_domain already exists in `seen_rows`."""
+    seen_by_canon: dict[str, str] = {}
+    seen_by_domain: dict[str, str] = {}
+    for row in seen_rows or ():
+        if not isinstance(row, dict):
+            continue
+        label = str(row.get("company") or row.get("canonical_name") or row.get("root_domain") or "").strip()
+        canon = str(row.get("canonical_name") or canonicalize_company_name(label)).strip()
+        if canon and canon not in seen_by_canon:
+            seen_by_canon[canon] = label or canon
+        domains = list(row.get("domains") or [])
+        if not domains and row.get("root_domain"):
+            domains = [str(row["root_domain"]).strip().lower()]
+        for dom in domains:
+            d = str(dom or "").strip().lower()
+            if d and d not in seen_by_domain:
+                seen_by_domain[d] = label or d
+
+    kept: list[OutreachCandidate] = []
+    dropped: list[tuple[OutreachCandidate, str]] = []
+    for cand in candidates:
+        canon = canonicalize_company_name(cand.company)
+        doms = extract_candidate_domains(
+            source_url=cand.source_url,
+            recipient_emails=cand.all_recipients(),
+        )
+        matched_parts: list[str] = []
+        if canon and canon in seen_by_canon:
+            matched_parts.append(f"canonical_name='{canon}' (matched '{seen_by_canon[canon]}')")
+        matched_doms = [d for d in doms if d in seen_by_domain]
+        if matched_doms:
+            dom = matched_doms[0]
+            matched_parts.append(f"root_domain='{dom}' (matched '{seen_by_domain[dom]}')")
+        if matched_parts:
+            reason = f"{cand.company}: duplicate in seen_companies ledger ({'; '.join(matched_parts)})"
+            dropped.append((cand, reason))
+        else:
+            kept.append(cand)
+    return kept, dropped
+
+
+def _personalize_greeting(
+    body: str,
+    contacts: Sequence[OutreachContact],
+    language: str,
+) -> str:
+    """Replace a generic team greeting with the primary named decision-maker when available."""
+    text = (body or "").lstrip("\ufeff")
+    named = next((c for c in contacts if _clean_optional_text(c.name)), None)
+    if named is None or not text.strip():
+        return body
+
+    full_name = _clean_optional_text(named.name)
+    first_line = text.splitlines()[0]
+    first_line_norm = norm(first_line)
+    full_name_norm = norm(full_name)
+    first_token = full_name_norm.split()[0] if full_name_norm else ""
+    if full_name_norm and (
+        full_name_norm in first_line_norm
+        or (len(first_token) >= 2 and re.search(rf"\b{re.escape(first_token)}\b", first_line_norm))
+    ):
+        return body
+
+    is_fr = (language or "").strip().lower().startswith("fr")
+    replacement = f"Bonjour {full_name}," if is_fr else f"Hello {full_name},"
+    if is_fr:
+        m = _GENERIC_GREETING_FR_RE.match(text)
+        if m is None:
+            # Handle accented "équipe" cleanly by checking normalized first line
+            norm_lead = fold_accents(first_line).lower()
+            m_norm = _GENERIC_GREETING_FR_RE.match(norm_lead)
+            if m_norm:
+                return replacement + text[m_norm.end() :]
+            return body
+        return replacement + text[m.end() :]
+    m = _GENERIC_GREETING_EN_RE.match(text)
+    if m:
+        return replacement + text[m.end() :]
+    return body
 
 
 def _is_valid_source_url(raw_url: str) -> tuple[bool, str]:
@@ -211,37 +479,93 @@ def _extract_outreach_contact(
     if cv_path and str(cv_path) not in raw_cv_paths:
         raw_cv_paths.append(str(cv_path))
 
+    profile_dict = _load_yaml_dict(profile_path)
+    yaml_name = str(profile_dict.get("name") or "").strip()
+    yaml_email = str(profile_dict.get("email") or "").strip()
+    yaml_phone = str(profile_dict.get("phone") or "").strip()
+
     try:
         profile = load_profile(profile_path, cv_path=cv_path or None, cv_paths=cv_paths)
         contact = extract_candidate_contact(profile, cv_raw_paths=raw_cv_paths, overrides=overrides)
-        full_name = (contact.full_name or "").strip()
-        email = (contact.email or fallback_email or "").strip()
-        phone = (contact.phone or "").strip()
+        full_name = (contact.full_name or yaml_name or "").strip()
+        email = (contact.email or yaml_email or fallback_email or "").strip()
+        phone = (contact.phone or yaml_phone or "").strip()
         return full_name, email, phone
     except Exception:
-        return "", (fallback_email or "").strip(), ""
+        return yaml_name, (yaml_email or fallback_email or "").strip(), yaml_phone
 
 
-def _ensure_contact_signature(body: str, *, email: str = "", phone: str = "") -> str:
-    """Append email/phone at the end of `body` if missing, without duplicating existing info."""
+def _ensure_contact_signature(
+    body: str,
+    *,
+    name: str = "",
+    email: str = "",
+    phone: str = "",
+    signature_block: str = "",
+    company: str = "",
+) -> str:
+    """Verify candidate name, email, and phone appear at the end of `body`; warn and append missing lines cleanly."""
     text = (body or "").rstrip()
+    clean_name = (name or "").strip()
     clean_email = (email or "").strip()
     clean_phone = (phone or "").strip()
 
+    non_empty_lines = [ln for ln in text.splitlines() if ln.strip()]
+    tail_from_lines = "\n".join(non_empty_lines[-5:]) if non_empty_lines else text
+    tail_from_chars = text[-220:] if len(text) > 220 else text
+    tail = tail_from_lines if len(tail_from_lines) >= len(tail_from_chars) else tail_from_chars
+
+    tail_norm = fold_accents(tail).lower()
+    tail_digits = re.sub(r"\D+", "", tail)
+
+    missing_fields: list[str] = []
     missing_lines: list[str] = []
-    if clean_email and clean_email.lower() not in text.lower():
+
+    if clean_name:
+        name_norm = fold_accents(clean_name).lower()
+        if name_norm not in tail_norm:
+            missing_fields.append("candidate_name")
+            missing_lines.append(clean_name)
+
+    if clean_email and clean_email.lower() not in tail.lower():
+        missing_fields.append("candidate_email")
         missing_lines.append(clean_email)
 
     if clean_phone:
         phone_digits = re.sub(r"\D+", "", clean_phone)
-        body_digits = re.sub(r"\D+", "", text)
         # Match full digits or last 9 digits (handles +33 6... vs 06... formatting variants)
-        tail_digits = phone_digits[-9:] if len(phone_digits) >= 9 else phone_digits
-        if tail_digits and tail_digits not in body_digits:
+        check_digits = phone_digits[-9:] if len(phone_digits) >= 9 else phone_digits
+        if check_digits and check_digits not in tail_digits:
+            missing_fields.append("candidate_phone")
             missing_lines.append(clean_phone)
 
     if not missing_lines:
         return text
+
+    label = company or "outreach draft"
+    logger.warning(
+        "%s: missing %s at end of email body; appending signature block.",
+        label,
+        ", ".join(missing_fields),
+    )
+
+    if signature_block and signature_block.strip():
+        sig_lines = [ln.strip() for ln in signature_block.splitlines() if ln.strip()]
+        append_lines: list[str] = []
+        for ln in sig_lines:
+            ln_norm = fold_accents(ln).lower()
+            ln_digits = re.sub(r"\D+", "", ln)
+            is_phone_ln = len(ln_digits) >= 8 and not re.search(r"[A-Za-z@]", ln)
+            if is_phone_ln:
+                tail_check = ln_digits[-9:] if len(ln_digits) >= 9 else ln_digits
+                if tail_check and tail_check in tail_digits:
+                    continue
+            elif ln_norm in tail_norm:
+                continue
+            append_lines.append(ln)
+        if append_lines:
+            return f"{text}\n" + "\n".join(append_lines)
+
     return f"{text}\n" + "\n".join(missing_lines)
 
 
@@ -258,6 +582,7 @@ def build_swarm_prompt(
     strict_template: bool = False,
     candidate_email: str = "",
     candidate_phone: str = "",
+    excluded_companies: Optional[Sequence[Any] | str] = None,
 ) -> str:
     """Build the `/swarm ...` prompt strictly grounded in `cv_profile.yaml` and `filters.yaml`."""
     profile = _load_yaml_dict(profile_path)
@@ -319,6 +644,11 @@ def build_swarm_prompt(
         constraint_lines.append(f"- Exclude companies: {', '.join(str(x) for x in exclude_companies[:20])}")
     targeting_constraints_block = "\n".join(constraint_lines)
 
+    if isinstance(excluded_companies, str):
+        excluded_block = excluded_companies.strip() or "- (none yet)"
+    else:
+        excluded_block = format_excluded_companies(excluded_companies or (), extra_excluded=exclude_companies)
+
     extra_block = (extra_instructions or "").strip()
     variables = {
         "limit": str(int(limit)),
@@ -333,6 +663,7 @@ def build_swarm_prompt(
         "signature_block": signature_block,
         "candidate_profile": candidate_profile_block,
         "targeting_constraints": targeting_constraints_block,
+        "excluded_companies": excluded_block,
         "extra_instructions": f"EXTRA INSTRUCTIONS:\n{extra_block}" if extra_block else "",
     }
 
@@ -351,13 +682,18 @@ def build_swarm_prompt(
             "MISSION:",
             "1. Search the LIVE internet in France for {{limit}} target companies matching the candidate profile below.",
             "   - DO NOT read, open, or query `data/jobs.db` to find companies or jobs.",
+            "   - Never repeat any company listed in `{{excluded_companies}}` (match by canonical name and root domain).",
             "   - Search anywhere in France (no preferred city — open to relocating nationwide; do not limit to Paris).",
             "   - Language priority: strongly prefer English-speaking / international companies in France (careers/product site in English, matching the candidate's C1 English). Strictly French-speaking companies are acceptable only as fallback when strongly aligned.",
             "2. For each company, verify on the live web:",
+            "   - `location`: city/region in France.",
             "   - `source_url`: a real, visited `https://` page (company news, careers page, product announcement, or job page).",
+            "   - `company_overview`: 2-3 concise sentences on what the company builds, its market, and recent focus.",
+            "   - `alignment_rationale`: 2-3 concrete sentences connecting the company's priorities to the candidate's profile.",
             "   - `target_role`: specific realistic entry-level role matching the candidate (respect contract types and max years).",
             "   - `hook`: one concrete, verifiable signal from `source_url` (product launch, expansion, AI/data initiative, hiring trend).",
-            "   - `recipient_emails`: JSON list of ALL explicitly published, live-verified contact/careers/talent/HR emails found for that company (up to 4 verified addresses).",
+            "   - `recipient_emails`: JSON list of ALL explicitly published, live-verified contact/careers/talent/HR/decision-maker emails found for that company (no artificial cap).",
+            "   - `recipient_contacts`: JSON list of `{email, name, title, source_url}` matching every email.",
             "     NEVER guess, infer, or fabricate personal email addresses (no invented firstname.lastname@company.fr). Skip any company without at least one verified published email.",
             "3. Draft a natural, human-written **unsolicited application** email for each company ({{min_words}}-{{max_words}} words for `body`, language in [{{languages}}] matching the company's language).",
             "   - Unsolicited application & clear job intent: state plainly in both the subject line and opening that this is an unsolicited application (FR: candidature spontanée / EN: unsolicited application) for a CDI/CDD opportunity in `target_role` — not just a casual chat.",
@@ -377,10 +713,14 @@ def build_swarm_prompt(
             '     "drafts": [',
             "       {",
             '         "company": "Company Name",',
+            '         "location": "City, France",',
             '         "target_role": "Role Title",',
             '         "source_url": "https://...",',
+            '         "company_overview": "2-3 concise sentences on what the company builds, its market, and recent focus.",',
+            '         "alignment_rationale": "2-3 concrete sentences explaining alignment with the candidate profile.",',
             '         "hook": "Concrete verified signal from source_url",',
-            '         "recipient_emails": ["careers@company.com", "talent@company.com"],',
+            '         "recipient_emails": ["ceo@company.com", "talent@company.com"],',
+            '         "recipient_contacts": [{"email": "ceo@company.com", "name": "Full Name or null", "title": "CEO", "source_url": "https://..."}],',
             '         "language": "en",',
             '         "subject": "Concise subject line",',
             '         "body": "Email body ({{min_words}}-{{max_words}} words)"',
@@ -393,6 +733,9 @@ def build_swarm_prompt(
             "",
             "TARGETING CONSTRAINTS (source of truth: config/filters.yaml):",
             "{{targeting_constraints}}",
+            "",
+            "EXCLUSION LIST (NEVER REPEAT):",
+            "{{excluded_companies}}",
             "",
             "{{extra_instructions}}",
         ]
@@ -906,6 +1249,7 @@ def validate_outreach_payload(
     valid: list[OutreachCandidate] = []
     drops: list[str] = []
     seen_companies: set[str] = set()
+    seen_domains: set[str] = set()
     seen_emails: set[str] = set()
 
     for idx, entry in enumerate(items, start=1):
@@ -921,6 +1265,9 @@ def validate_outreach_payload(
         language = str(entry.get("language") or "").strip().lower()
         subject = str(entry.get("subject") or "").strip()
         body = str(entry.get("body") or "").strip()
+        location = _clean_optional_text(entry.get("location"))
+        company_overview = _clean_optional_text(entry.get("company_overview"))
+        alignment_rationale = _clean_optional_text(entry.get("alignment_rationale"))
 
         raw_email_candidates: list[str] = []
         raw_list = entry.get("recipient_emails")
@@ -931,6 +1278,25 @@ def validate_outreach_payload(
         single_email = str(entry.get("recipient_email") or "").strip()
         if single_email:
             raw_email_candidates.append(single_email)
+
+        raw_contacts = entry.get("recipient_contacts") or []
+        parsed_contacts_raw: list[OutreachContact] = []
+        if isinstance(raw_contacts, list):
+            for c_item in raw_contacts:
+                if not isinstance(c_item, dict):
+                    continue
+                c_email = str(c_item.get("email") or "").strip()
+                if not c_email:
+                    continue
+                raw_email_candidates.append(c_email)
+                parsed_contacts_raw.append(
+                    OutreachContact(
+                        email=c_email,
+                        name=_clean_optional_text(c_item.get("name")),
+                        title=_clean_optional_text(c_item.get("title")),
+                        source_url=_clean_optional_text(c_item.get("source_url")),
+                    )
+                )
 
         label = f"{label} ({company or 'unknown'})"
 
@@ -954,6 +1320,7 @@ def validate_outreach_payload(
             drops.append(f"{label}: {url_err}")
             continue
 
+        # Preserve and deduplicate ALL verified emails with NO artificial cap.
         valid_emails: list[str] = []
         seen_local_emails: set[str] = set()
         first_email_err = "missing recipient_email"
@@ -984,16 +1351,50 @@ def validate_outreach_payload(
         if comp_key in seen_companies:
             drops.append(f"{label}: duplicate company in batch")
             continue
+
+        cand_domains = extract_candidate_domains(
+            source_url=source_url,
+            recipient_emails=valid_emails,
+        )
+        dup_dom = next((d for d in cand_domains if d in seen_domains), None)
+        if dup_dom is not None:
+            drops.append(f"{label}: duplicate company domain '{dup_dom}' in batch")
+            continue
+
         remaining_emails = [addr for addr in valid_emails if addr.lower() not in seen_emails]
         if not remaining_emails:
             drops.append(f"{label}: duplicate recipient_email in batch")
             continue
+
+        remaining_lower = {addr.lower() for addr in remaining_emails}
+        contacts_by_email: dict[str, OutreachContact] = {}
+        for c in parsed_contacts_raw:
+            ckey = c.email.lower()
+            if ckey not in remaining_lower:
+                continue
+            prev = contacts_by_email.get(ckey)
+            if prev is None:
+                contacts_by_email[ckey] = c
+            else:
+                # Merge richer metadata if duplicate contact entry appears
+                if not prev.name and c.name:
+                    prev.name = c.name
+                if not prev.title and c.title:
+                    prev.title = c.title
+                if not prev.source_url and c.source_url:
+                    prev.source_url = c.source_url
+        ordered_contacts = [
+            contacts_by_email[addr.lower()]
+            for addr in remaining_emails
+            if addr.lower() in contacts_by_email
+        ]
 
         warnings: list[str] = []
         if wc < min_w or wc > max_w:
             warnings.append(f"word count {wc} outside target range [{min_w}, {max_w}]")
 
         seen_companies.add(comp_key)
+        seen_domains.update(cand_domains)
         for addr in remaining_emails:
             seen_emails.add(addr.lower())
         valid.append(
@@ -1004,6 +1405,10 @@ def validate_outreach_payload(
                 hook=hook,
                 recipient_email=remaining_emails[0],
                 recipient_emails=remaining_emails,
+                recipient_contacts=ordered_contacts,
+                location=location,
+                company_overview=company_overview,
+                alignment_rationale=alignment_rationale,
                 language=language,
                 subject=subject,
                 body=body,
@@ -1042,20 +1447,24 @@ def generate_outreach_motivation_letter(
     evidence_text = profile_evidence_text(profile)
     cv_text = profile.cv_for_language(cand.language) or profile.compact_text(max_items=80)
 
-    description = "\n\n".join(
-        [
-            f"Target role: {cand.target_role} at {cand.company}",
-            f"Source: {cand.source_url}",
-            f"Verified company signal / hook: {cand.hook}",
-            f"Outreach email context:\n{cand.body}",
-        ]
-    )
+    desc_parts = [
+        f"Target role: {cand.target_role} at {cand.company}" + (f" ({cand.location})" if cand.location else ""),
+        f"Source: {cand.source_url}",
+    ]
+    if cand.company_overview:
+        desc_parts.append(f"Company overview: {cand.company_overview}")
+    if cand.alignment_rationale:
+        desc_parts.append(f"Alignment rationale: {cand.alignment_rationale}")
+    desc_parts.append(f"Verified company signal / hook: {cand.hook}")
+    desc_parts.append(f"Outreach email context:\n{cand.body}")
+    description = "\n\n".join(desc_parts)
+
     pseudo_job = JobOffer(
         job_id=f"outreach-{cand.company[:20]}",
         source="swarm_outreach",
         title=cand.target_role,
         company=cand.company,
-        location="France",
+        location=cand.location or "France",
         contract_type="CDI",
         posted_date="",
         url=cand.source_url,
@@ -1064,6 +1473,7 @@ def generate_outreach_motivation_letter(
         fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         content_hash="",
     )
+    primary_contact = cand.primary_named_contact()
     ctx = AgentContext(
         job=pseudo_job,
         profile=profile,
@@ -1071,6 +1481,10 @@ def generate_outreach_motivation_letter(
         target_language=cand.language,
         cv_text=cv_text,
         evidence_text=evidence_text,
+        company_overview=cand.company_overview,
+        alignment_rationale=cand.alignment_rationale,
+        outreach_hook=cand.hook,
+        recipient_name=(primary_contact.name if primary_contact else ""),
     )
     provider = llm_provider or create_provider_with_fallback(agentic_config.llm)
     agent = MotivationLetterAgent(provider, cfg=agentic_config.motivation_letter)
@@ -1118,9 +1532,25 @@ def _print_dry_run_drafts(
             else "WOULD SAVE DRAFT"
         )
         print(f"\n[{idx}] {cand.company} — {cand.target_role}  [{status_tag}]")
+        if cand.location:
+            print(f"    Location: {cand.location}")
         print(f"    To:       {', '.join(cand.all_recipients())}")
+        if cand.recipient_contacts:
+            formatted_contacts = [
+                f"{c.name} ({c.title}) <{c.email}>" if c.name and c.title else (
+                    f"{c.name} <{c.email}>" if c.name else (
+                        f"{c.title} <{c.email}>" if c.title else c.email
+                    )
+                )
+                for c in cand.recipient_contacts
+            ]
+            print(f"    Contacts: {'; '.join(formatted_contacts)}")
         print(f"    Source:   {cand.source_url}")
         print(f"    Language: {cand.language} | Words: {cand.word_count}")
+        if cand.company_overview:
+            print(f"    Overview: {cand.company_overview}")
+        if cand.alignment_rationale:
+            print(f"    Align:    {cand.alignment_rationale}")
         print(f"    Hook:     {cand.hook}")
         print(f"    Subject:  {cand.subject}")
         att_labels = (planned_attachments or {}).get(cand.recipient_email.lower()) or []
@@ -1194,6 +1624,7 @@ class OutreachService:
             self.app_config.profile_path,
             fallback_email=fallback_email,
         )
+        seen_rows = _load_seen_companies_readonly(Path(self.app_config.storage.db_path))
         return build_swarm_prompt(
             profile_path=self.app_config.profile_path,
             filters_path=self.app_config.filters_path,
@@ -1206,6 +1637,7 @@ class OutreachService:
             strict_template=strict,
             candidate_email=cand_email,
             candidate_phone=cand_phone,
+            excluded_companies=seen_rows,
         )
 
     def _resolve_existing_cv_for_language(
@@ -1337,12 +1769,14 @@ class OutreachService:
                 from_json=str(output_json) if from_json else "",
             )
 
-            _, cand_email, cand_phone = _extract_outreach_contact(
+            cand_name, cand_email, cand_phone = _extract_outreach_contact(
                 self.app_config,
                 self.agentic_config,
                 self.app_config.profile_path,
                 fallback_email=account_cfg.address,
             )
+            signature_block = "\n".join(x for x in (cand_name, cand_email, cand_phone) if x)
+            seen_rows = _load_seen_companies_readonly(db_path)
 
             if from_json:
                 if not output_json.exists():
@@ -1365,6 +1799,7 @@ class OutreachService:
                     strict_template=strict_tpl,
                     candidate_email=cand_email,
                     candidate_phone=cand_phone,
+                    excluded_companies=seen_rows,
                 )
                 logger.info("Raw agy log: %s", agy_log_path)
 
@@ -1412,26 +1847,51 @@ class OutreachService:
                 word_count_range=cfg.word_count_range,
                 allowed_languages=cfg.languages,
             )
+            valid_candidates, seen_drops = filter_seen_companies(valid_candidates, seen_rows)
+            report.skipped_seen = len(seen_drops)
+
+            for reason in drop_reasons:
+                logger.warning("Dropped outreach candidate: %s", reason)
+            for dropped_cand, reason in seen_drops:
+                drop_reasons.append(reason)
+                log_event(
+                    logger,
+                    30,
+                    f"Dropped duplicate company (seen ledger): {reason}",
+                    event="swarm_draft_dropped_seen",
+                    company=dropped_cand.company,
+                    canonical_name=canonicalize_company_name(dropped_cand.company),
+                    source_url=dropped_cand.source_url,
+                )
+
             report.valid_count = len(valid_candidates)
             report.dropped_count = len(drop_reasons)
             report.drop_reasons = drop_reasons
             report.candidates = valid_candidates
 
-            for reason in drop_reasons:
-                logger.warning("Dropped outreach candidate: %s", reason)
             for cand in valid_candidates:
-                cand.body = _ensure_contact_signature(cand.body, email=cand_email, phone=cand_phone)
+                cand.body = _personalize_greeting(cand.body, cand.recipient_contacts, cand.language)
+                cand.body = _ensure_contact_signature(
+                    cand.body,
+                    name=cand_name,
+                    email=cand_email,
+                    phone=cand_phone,
+                    signature_block=signature_block,
+                    company=cand.company,
+                )
+                cand.word_count = _count_words(cand.body)
                 for warn in cand.warnings:
                     logger.warning("%s: %s", cand.company, warn)
 
             log_event(
                 logger,
                 20,
-                f"Validated {report.valid_count}/{report.raw_count} draft(s) ({report.dropped_count} dropped)",
+                f"Validated {report.valid_count}/{report.raw_count} draft(s) ({report.dropped_count} dropped, {report.skipped_seen} seen)",
                 event="swarm_validation",
                 raw=report.raw_count,
                 valid=report.valid_count,
                 dropped=report.dropped_count,
+                skipped_seen=report.skipped_seen,
             )
 
             if dry_run:
@@ -1522,6 +1982,13 @@ class OutreachService:
                             break
                     if hit is not None:
                         report.skipped_cooldown += 1
+                        storage.record_seen_company(
+                            company=cand.company,
+                            source_url=cand.source_url,
+                            recipient_emails=recipients,
+                            target_role=cand.target_role,
+                            status="skipped",
+                        )
                         log_event(
                             logger,
                             20,
@@ -1622,6 +2089,13 @@ class OutreachService:
                             draft_ref=draft_ref,
                             word_count=cand.word_count,
                         )
+                    storage.record_seen_company(
+                        company=cand.company,
+                        source_url=cand.source_url,
+                        recipient_emails=recipients,
+                        target_role=cand.target_role,
+                        status="drafted",
+                    )
                     report.saved += 1
                     report.draft_refs.append(draft_ref)
                     att_summary = ", ".join(p.name for p in attachments) if attachments else "none"
