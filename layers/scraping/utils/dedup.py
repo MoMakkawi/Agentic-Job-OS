@@ -69,6 +69,10 @@ _DETAIL_URL_RE = re.compile(
     r"(?:/job-offers/[^/]+|/companies/[^/]+/jobs/[^/]+|/fr-fr/emplois/\d+\.html|/job/[^/]+)",
     re.IGNORECASE,
 )
+_SMARTRECRUITERS_POSTING_RE = re.compile(
+    r"^https?://jobs\.smartrecruiters\.com/([^/]+)/(\d+)(?:-[^/?#]*)?$",
+    re.IGNORECASE,
+)
 
 
 def canonicalize_url(url: str) -> str:
@@ -106,6 +110,19 @@ def canonicalize_url(url: str) -> str:
         query = urlencode(kept_params)
 
     return urlunsplit((scheme, netloc, path, query, ""))
+
+
+def url_dedup_aliases(url: str) -> set[str]:
+    """Return canonical URL plus normalized alias keys for cross-format URL matching."""
+    canon = canonicalize_url(url)
+    if not canon:
+        return set()
+    keys = {canon}
+    sr_match = _SMARTRECRUITERS_POSTING_RE.match(canon)
+    if sr_match:
+        slug, posting_id = sr_match.group(1), sr_match.group(2)
+        keys.add(f"https://jobs.smartrecruiters.com/{slug.lower()}/{posting_id}")
+    return keys
 
 
 def normalize_text(text: str) -> str:

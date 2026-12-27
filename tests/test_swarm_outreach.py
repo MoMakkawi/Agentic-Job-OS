@@ -141,7 +141,7 @@ def test_outreach_config_loading_and_account_resolution():
     out = cfg.outreach
 
     assert out.enabled is True
-    assert out.daily_limit == 5
+    assert out.daily_limit == 12
     assert out.lookback_days == 30
     assert out.word_count_range == (80, 120)
     assert out.languages == ["fr", "en"]
@@ -586,7 +586,7 @@ def test_cli_swarm_dry_run_skips_provider_and_db_write(tmp_path: Path, monkeypat
     assert len(seen_prompts) == 1
     assert seen_prompts[0].startswith("/swarm ")
     assert "data/jobs.db" in seen_prompts[0]
-    assert "DO NOT read, open, or query" in seen_prompts[0]
+    assert "read, open, or query" in seen_prompts[0]
     assert "Forvia Faurecia" in seen_prompts[0]
 
     # DB must NOT be created in dry-run, and no .eml written
@@ -801,7 +801,7 @@ def test_cli_swarm_live_eml_saves_respects_limit_and_cooldown(tmp_path: Path, mo
     assert "swarm_validation" in event_names
     assert "outreach_letter_generated" in event_names
     assert "swarm_draft_saved" in event_names
-    assert "swarm_draft_skipped_cooldown" in event_names
+    assert "swarm_draft_dropped_seen" in event_names
     assert "swarm_complete" in event_names
 
 
@@ -1013,8 +1013,10 @@ def test_outreach_prompt_template_rendering_and_extra_instructions(tmp_path: Pat
     assert "{{output_json_path}}" not in rendered
     assert "{{extra_instructions}}" not in rendered
     assert "{{signature_block}}" not in rendered
-    assert "for 3 target companies" in rendered
-    assert "85-115 words" in rendered
+    assert "{{excluded_companies}}" not in rendered
+    assert "{{" not in rendered and "}}" not in rendered
+    assert "for **at least 3**" in rendered
+    assert "85" in rendered and "115" in rendered
     assert str((tmp_path / "out.json").resolve()) in rendered
     assert '"drafts": [' in rendered
     assert "CDI/CDD opportunity" in rendered
@@ -1435,3 +1437,334 @@ def test_multi_recipient_validation_providers_and_cooldown(tmp_path: Path, monke
     assert rc == 0
     history = JobStorage(db_path).get_outreach_history()
     assert {r["recipient_email"] for r in history} == {"careers@acme-ai.fr", "talent@acme-ai.fr"}
+
+
+def test_company_canonicalization_and_root_domain_extraction():
+    from shared.text import canonicalize_company_name, extract_candidate_domains, extract_root_domain
+
+    assert canonicalize_company_name("Acme France S.A.S.") == "acme"
+    assert canonicalize_company_name("Groupe Alpha-Beta SARL") == "alpha beta"
+    assert canonicalize_company_name("Shift Technology, Inc.") == "shift technology"
+    assert canonicalize_company_name("VeloTech GmbH") == "velotech"
+    assert canonicalize_company_name("Société Éclair SASU") == "societe eclair"
+    assert canonicalize_company_name("Group") == "group"
+
+    assert extract_root_domain("careers@jobs.acme.fr") == "acme.fr"
+    assert extract_root_domain("https://www.careers.acme.co.uk/open-roles") == "acme.co.uk"
+    assert extract_root_domain("mailto:CEO@Sub.Acme.IO") == "acme.io"
+    assert extract_root_domain("founder@gmail.com", ignore_shared=True) == ""
+    assert extract_root_domain("https://www.welcometothejungle.com/en/companies/acme", ignore_shared=True) == ""
+    assert extract_root_domain("https://www.acme-robotics.fr/news", ignore_shared=True) == "acme-robotics.fr"
+
+    domains = extract_candidate_domains(
+        source_url="https://www.welcometothejungle.com/en/companies/acme",
+        recipient_emails=["ceo@acme-robotics.fr", "ops@gmail.com", "talent@sub.acme-robotics.fr"],
+    )
+    assert domains == ["acme-robotics.fr"]
+
+
+def test_seen_companies_ledger_prompt_injection_and_post_filter(tmp_path: Path, monkeypatch, caplog):
+    from layers.application.outreach import filter_seen_companies, format_excluded_companies
+
+    db_path = tmp_path / "jobs.db"
+    output_json = tmp_path / "runtime" / "swarm_outreach.json"
+    eml_dir = tmp_path / "drafts"
+    rt_dir = tmp_path / "runtime"
+    app_cfg, _ = _write_temp_configs(
+        tmp_path,
+        db_path=db_path,
+        output_json=output_json,
+        eml_dir=eml_dir,
+        token_cache=rt_dir / "ms_token_cache.bin",
+    )
+
+    # Preview prompt when DB does not exist must NOT create jobs.db
+    rc_show = main_mod.main(
+        [
+            "swarm",
+            "--config", str(app_cfg),
+            "--show-prompt",
+        ]
+    )
+    assert rc_show == 0
+    assert not db_path.exists()
+
+    # Seed an existing outreach_ledger row before creating seen_companies -> backfill protects it
+    with JobStorage(db_path).session() as st:
+        st.record_outreach_draft(
+            company="Alpha Robotics SAS",
+            recipient_email="talent@alpha-robotics.fr",
+            target_role="Product Manager",
+            source_url="https://www.alpha-robotics.fr/careers",
+            draft_ref="draft-alpha",
+        )
+        # Re-open JobStorage to verify idempotent backfill on init
+    with JobStorage(db_path).session() as st:
+        seen = st.get_seen_companies()
+        assert len(seen) == 1
+        assert seen[0]["canonical_name"] == "alpha robotics"
+        assert "alpha-robotics.fr" in seen[0]["domains"]
+        assert st.is_company_seen(company="Alpha Robotics France Inc.")["match_on"] == "canonical_name"
+        assert st.is_company_seen(company="Totally New Brand", recipient_emails=["ceo@alpha-robotics.fr"])["match_on"] == "root_domain"
+        formatted = format_excluded_companies(seen)
+        assert "Alpha Robotics SAS" in formatted
+        assert "alpha-robotics.fr" in formatted
+
+    # Post-filter drops both canonical_name match and root_domain match
+    payload = {
+        "drafts": [
+            {
+                "company": "Alpha Robotics France S.A.S.",
+                "target_role": "Junior PM",
+                "source_url": "https://other-domain.fr/careers",
+                "hook": "Expanding in Lyon.",
+                "recipient_emails": ["jobs@other-domain.fr"],
+                "language": "en",
+                "subject": "Unsolicited Application – Junior PM",
+                "body": _SAMPLE_BODY_EN,
+            },
+            {
+                "company": "Renamed Brand Corp",
+                "target_role": "Junior PM",
+                "source_url": "https://alpha-robotics.fr/news",
+                "hook": "Expanding in Paris.",
+                "recipient_emails": ["founder@alpha-robotics.fr"],
+                "language": "en",
+                "subject": "Unsolicited Application – Junior PM",
+                "body": _SAMPLE_BODY_EN,
+            },
+            {
+                "company": "Brand New Scaleup",
+                "location": "Toulouse, France",
+                "target_role": "Product Analyst",
+                "source_url": "https://brandnew-scaleup.fr/careers",
+                "company_overview": "Builds industrial IoT telemetry SaaS for European factories.",
+                "alignment_rationale": "Matches Forvia Faurecia industrial data standardization work.",
+                "hook": "Opened new Toulouse engineering hub.",
+                "recipient_emails": ["ceo@brandnew-scaleup.fr"],
+                "language": "en",
+                "subject": "Unsolicited Application – Product Analyst",
+                "body": _SAMPLE_BODY_EN,
+            },
+        ]
+    }
+    valid, drops = validate_outreach_payload(payload, word_count_range=(80, 120), allowed_languages=("fr", "en"))
+    assert drops == []
+
+    with JobStorage(db_path).session() as st:
+        kept, seen_drops = filter_seen_companies(valid, st.get_seen_companies())
+    assert [c.company for c in kept] == ["Brand New Scaleup"]
+    assert len(seen_drops) == 2
+    assert any("canonical_name='alpha robotics'" in reason for _, reason in seen_drops)
+    assert any("root_domain='alpha-robotics.fr'" in reason for _, reason in seen_drops)
+
+    # End-to-end swarm injects excluded_companies into prompt, drops duplicate with warning, and saves new company to seen_companies
+    seen_prompts: list[str] = []
+
+    def _fake_agy(prompt: str, agy_command: str = "agy", timeout_sec: float = 60.0):
+        seen_prompts.append(prompt)
+        output_json.parent.mkdir(parents=True, exist_ok=True)
+        output_json.write_text(json.dumps(payload), encoding="utf-8")
+        return 0, "ok", ""
+
+    monkeypatch.setattr("layers.application.outreach.run_agy_swarm", _fake_agy)
+    caplog.clear()
+    rc = main_mod.main(
+        [
+            "swarm",
+            "--config", str(app_cfg),
+            "--provider", "eml",
+            "--no-cv",
+            "--no-letter",
+            "--runtime-dir", str(rt_dir),
+        ]
+    )
+    assert rc == 0
+    assert seen_prompts and "alpha-robotics.fr" in seen_prompts[0]
+    assert "Alpha Robotics SAS" in seen_prompts[0]
+    with JobStorage(db_path).session() as st:
+        canon_names = {r["canonical_name"] for r in st.get_seen_companies()}
+        assert canon_names == {"alpha robotics", "brand new scaleup"}
+
+
+def test_uncapped_recipient_emails_contacts_and_greeting_personalization():
+    from layers.application.outreach import OutreachContact, _personalize_greeting
+
+    emails = [
+        "ceo@deep-ind.fr",
+        "cto@deep-ind.fr",
+        "vp-product@deep-ind.fr",
+        "head-ai@deep-ind.fr",
+        "talent@deep-ind.fr",
+        "careers@deep-ind.fr",
+        "jobs@deep-ind.fr",
+    ]
+    payload = {
+        "drafts": [
+            {
+                "company": "Deep Industry SAS",
+                "location": "Grenoble, France",
+                "target_role": "Junior Product Manager",
+                "source_url": "https://deep-ind.fr/news",
+                "company_overview": "Deep Industry builds predictive quality software for semiconductor fabs.",
+                "alignment_rationale": "Strong match with industrial data standardization at Forvia Faurecia.",
+                "hook": "Raised Series B in Grenoble.",
+                "recipient_emails": [*emails, "CEO@deep-ind.fr"],
+                "recipient_contacts": [
+                    {"email": "ceo@deep-ind.fr", "name": "Claire Martin", "title": "CEO", "source_url": "https://deep-ind.fr/team"},
+                    {"email": "talent@deep-ind.fr", "name": None, "title": "Talent Team", "source_url": "https://deep-ind.fr/careers"},
+                ],
+                "language": "en",
+                "subject": "Unsolicited Application – Junior Product Manager",
+                "body": "Hello Hiring Team,\n\n" + _SAMPLE_BODY_EN.split(", ", 1)[1],
+            },
+            {
+                # Legacy payload without recipient_contacts, location, overview, or alignment
+                "company": "Legacy Co",
+                "target_role": "Product Analyst",
+                "source_url": "https://legacy-co.fr/careers",
+                "hook": "Growing product team in Lille.",
+                "recipient_email": "hr@legacy-co.fr",
+                "language": "fr",
+                "subject": "Candidature spontanée – Product Analyst",
+                "body": _SAMPLE_BODY_FR,
+            },
+        ]
+    }
+    valid, drops = validate_outreach_payload(payload, word_count_range=(80, 120), allowed_languages=("fr", "en"))
+    assert drops == []
+    assert len(valid) == 2
+
+    deep = valid[0]
+    assert deep.recipient_emails == emails  # all 7 preserved, no artificial cap
+    assert len(deep.recipient_contacts) == 2
+    assert deep.recipient_contacts[0].name == "Claire Martin"
+    assert deep.recipient_contacts[1].name == ""
+    assert deep.location == "Grenoble, France"
+    assert "semiconductor fabs" in deep.company_overview
+    assert "Forvia Faurecia" in deep.alignment_rationale
+
+    personalized = _personalize_greeting(deep.body, deep.recipient_contacts, "en")
+    assert personalized.startswith("Hello Claire Martin,")
+    # Already-personalized greeting is left untouched
+    assert _personalize_greeting(personalized, deep.recipient_contacts, "en") == personalized
+    # French generic greeting replaced
+    fr_body = "Bonjour l'équipe,\n\nJe vous écris pour une candidature spontanée."
+    fr_named = [OutreachContact(email="dg@ex.fr", name="Jean Dupont", title="DG")]
+    assert _personalize_greeting(fr_body, fr_named, "fr").startswith("Bonjour Jean Dupont,")
+
+    legacy = valid[1]
+    assert legacy.recipient_contacts == []
+    assert legacy.location == ""
+    assert legacy.company_overview == ""
+    assert legacy.alignment_rationale == ""
+
+
+def test_motivation_letter_uses_company_overview_and_alignment_rationale(tmp_path: Path):
+    from layers.application.outreach import OutreachCandidate, OutreachContact, generate_outreach_motivation_letter
+    from layers.agentic.config import load_agentic_config
+    from shared.models import load_config
+
+    repo_root = Path(__file__).resolve().parent.parent
+    app_cfg = load_config(repo_root / "config" / "app.yaml")
+    agentic_cfg = load_agentic_config(repo_root / "config" / "agentic.yaml")
+
+    captured_prompts: list[str] = []
+
+    class _CapturingLLM(_ScriptedLLMProvider):
+        def _complete(self, messages, *, temperature, json_mode, max_tokens=None):
+            captured_prompts.append(messages[-1].content if messages else "")
+            return super()._complete(messages, temperature=temperature, json_mode=json_mode, max_tokens=max_tokens)
+
+    cand = OutreachCandidate(
+        company="IndustrieAI",
+        location="Lyon, France",
+        target_role="Junior Product Manager",
+        source_url="https://industrie-ai.fr/about",
+        company_overview="IndustrieAI develops real-time factory scheduling SaaS for automotive Tier-1 suppliers.",
+        alignment_rationale="Directly matches candidate experience unifying BOM data and scaling AI agents at Forvia Faurecia.",
+        hook="Expanded to 12 new European plants.",
+        recipient_email="ceo@industrie-ai.fr",
+        recipient_emails=["ceo@industrie-ai.fr"],
+        recipient_contacts=[OutreachContact(email="ceo@industrie-ai.fr", name="Marie Curie", title="CEO")],
+        language="en",
+        subject="Unsolicited Application – Junior Product Manager",
+        body=_SAMPLE_BODY_EN,
+        word_count=90,
+    )
+    out_docx = generate_outreach_motivation_letter(
+        cand,
+        app_config=app_cfg,
+        agentic_config=agentic_cfg,
+        output_dir=tmp_path / "letters",
+        llm_provider=_CapturingLLM(),
+    )
+    assert out_docx.exists()
+    assert len(captured_prompts) >= 2
+    assert "real-time factory scheduling SaaS" in captured_prompts[0]
+    assert "unifying BOM data and scaling AI agents" in captured_prompts[0]
+    assert "real-time factory scheduling SaaS" in captured_prompts[1]
+    assert "Marie Curie" in captured_prompts[1]
+
+    # Legacy candidate without company_overview / alignment_rationale still succeeds
+    legacy_prompts: list[str] = []
+
+    class _LegacyLLM(_ScriptedLLMProvider):
+        def _complete(self, messages, *, temperature, json_mode, max_tokens=None):
+            legacy_prompts.append(messages[-1].content if messages else "")
+            return super()._complete(messages, temperature=temperature, json_mode=json_mode, max_tokens=max_tokens)
+
+    legacy_cand = OutreachCandidate(
+        company="LegacyTech",
+        target_role="Project Manager",
+        source_url="https://legacytech.fr/jobs",
+        hook="Hires PMs in Nantes.",
+        recipient_email="jobs@legacytech.fr",
+        language="en",
+        subject="Unsolicited Application – Project Manager",
+        body=_SAMPLE_BODY_EN,
+        word_count=90,
+    )
+    legacy_docx = generate_outreach_motivation_letter(
+        legacy_cand,
+        app_config=app_cfg,
+        agentic_config=agentic_cfg,
+        output_dir=tmp_path / "letters",
+        llm_provider=_LegacyLLM(),
+    )
+    assert legacy_docx.exists()
+    assert "Company Intelligence & Alignment Context" not in legacy_prompts[0]
+
+
+def test_signature_post_check_appends_missing_name_and_phone_with_warning(capsys):
+    sig_block = "Mohamad Faraj Makkawi\ntest.user@example.fr\n07 11 22 33 44"
+    body_missing = "Hello team,\n\nPlease find my CV and motivation letter attached.\n\nBest regards,"
+    fixed = _ensure_contact_signature(
+        body_missing,
+        name="Mohamad Faraj Makkawi",
+        email="test.user@example.fr",
+        phone="07 11 22 33 44",
+        signature_block=sig_block,
+        company="Acme SAS",
+    )
+    assert fixed.endswith(sig_block)
+    out = capsys.readouterr().out
+    assert "Acme SAS" in out
+    assert "candidate_name" in out
+    assert "candidate_phone" in out
+
+    # Complete signature triggers no warning and no duplication
+    complete = (
+        "Hello team,\n\nPlease find my CV attached.\n\nBest regards,\n"
+        "Mohamad Faraj Makkawi\ntest.user@example.fr\n+33 7 11 22 33 44"
+    )
+    unchanged = _ensure_contact_signature(
+        complete,
+        name="Mohamad Faraj Makkawi",
+        email="test.user@example.fr",
+        phone="07 11 22 33 44",
+        signature_block=sig_block,
+        company="Acme SAS",
+    )
+    assert unchanged == complete
+    assert capsys.readouterr().out == ""

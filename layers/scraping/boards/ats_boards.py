@@ -11,7 +11,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from scrapling.fetchers import (
     Fetcher,
@@ -170,10 +170,16 @@ def parse_greenhouse_jobs(
     company: str,
     config: SearchConfig,
     keyword_override: Optional[str] = None,
+    skip_url_fn: Optional[Callable[[str], bool]] = None,
 ) -> list[JobOffer]:
     filters = filters_from_config(config)
     offers: list[JobOffer] = []
     for item in payload.get("jobs") or []:
+        url = str(item.get("absolute_url") or "")
+        if not url:
+            continue
+        if skip_url_fn is not None and skip_url_fn(url):
+            continue
         title = str(item.get("title") or "").strip()
         loc_obj = item.get("location") or {}
         location = str(loc_obj.get("name") or "").strip() if isinstance(loc_obj, dict) else str(loc_obj)
@@ -199,9 +205,6 @@ def parse_greenhouse_jobs(
 
         desc = _html_to_text(str(item.get("content") or ""))
         job_id = str(item.get("id") or "")
-        url = str(item.get("absolute_url") or "")
-        if not url:
-            continue
         offer = _build_offer(
             job_id=f"gh-{job_id}" if job_id else "",
             provider="greenhouse",
@@ -225,10 +228,16 @@ def parse_ashby_jobs(
     company: str,
     config: SearchConfig,
     keyword_override: Optional[str] = None,
+    skip_url_fn: Optional[Callable[[str], bool]] = None,
 ) -> list[JobOffer]:
     filters = filters_from_config(config)
     offers: list[JobOffer] = []
     for item in payload.get("jobs") or []:
+        url = str(item.get("jobUrl") or item.get("applyUrl") or "")
+        if not url:
+            continue
+        if skip_url_fn is not None and skip_url_fn(url):
+            continue
         title = str(item.get("title") or "").strip()
         primary_loc = str(item.get("location") or "").strip()
         secondary = item.get("secondaryLocations") or []
@@ -262,9 +271,6 @@ def parse_ashby_jobs(
         desc = str(item.get("descriptionPlain") or "").strip()
         if not desc and item.get("descriptionHtml"):
             desc = _html_to_text(str(item["descriptionHtml"]))
-        url = str(item.get("jobUrl") or item.get("applyUrl") or "")
-        if not url:
-            continue
         job_id = str(item.get("id") or "")
         offer = _build_offer(
             job_id=f"ashby-{job_id}" if job_id else "",
@@ -302,12 +308,18 @@ def parse_lever_jobs(
     company: str,
     config: SearchConfig,
     keyword_override: Optional[str] = None,
+    skip_url_fn: Optional[Callable[[str], bool]] = None,
 ) -> list[JobOffer]:
     filters = filters_from_config(config)
     items = payload if isinstance(payload, list) else []
     offers: list[JobOffer] = []
     for item in items:
         if not isinstance(item, dict):
+            continue
+        url = str(item.get("hostedUrl") or item.get("applyUrl") or "")
+        if not url:
+            continue
+        if skip_url_fn is not None and skip_url_fn(url):
             continue
         title = str(item.get("text") or "").strip()
         cats = item.get("categories") or {}
@@ -355,9 +367,6 @@ def parse_lever_jobs(
             desc_parts.append(str(item["additionalPlain"]).strip())
 
         desc = "\n\n".join(p for p in desc_parts if p).strip()
-        url = str(item.get("hostedUrl") or item.get("applyUrl") or "")
-        if not url:
-            continue
         job_id = str(item.get("id") or "")
         offer = _build_offer(
             job_id=f"lever-{job_id}" if job_id else "",
@@ -563,7 +572,13 @@ class ATSBoardsScraper(BaseScraper):
                 break
 
         if self._known_described_urls or self._cached_skip_urls:
+            before_count = len(matched_seeds)
             matched_seeds = [s for s in matched_seeds if not self._should_skip_url(s["url"])]
+            skipped = before_count - len(matched_seeds)
+            if skipped > 0:
+                self._info(
+                    f"[ats] {company} (smartrecruiters): skipping {skipped} already-saved/cached offer(s)."
+                )
         return matched_seeds
 
     def _fetch_sr_detail(
@@ -579,6 +594,10 @@ class ATSBoardsScraper(BaseScraper):
         slug = seed["slug"]
         company = seed["company"]
         canon_url = canonicalize_url(seed["url"])
+        if self._should_skip_url(canon_url):
+            if self._checkpoint is not None:
+                self._checkpoint.mark_candidate(self.source_name, canon_url, "SKIPPED")
+            return None
         detail_url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{seed['id']}"
         try:
             detail_data = self._fetch_json(detail_url, timeout_sec)
@@ -639,16 +658,34 @@ class ATSBoardsScraper(BaseScraper):
 
         if provider == "greenhouse":
             url = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
-            return parse_greenhouse_jobs(self._fetch_json(url, timeout_sec), company, config, keyword_override=keyword_override)
+            return parse_greenhouse_jobs(
+                self._fetch_json(url, timeout_sec),
+                company,
+                config,
+                keyword_override=keyword_override,
+                skip_url_fn=self._should_skip_url,
+            )
 
         if provider == "ashby":
             url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
-            return parse_ashby_jobs(self._fetch_json(url, timeout_sec), company, config, keyword_override=keyword_override)
+            return parse_ashby_jobs(
+                self._fetch_json(url, timeout_sec),
+                company,
+                config,
+                keyword_override=keyword_override,
+                skip_url_fn=self._should_skip_url,
+            )
 
         if provider == "lever":
             host = "api.eu.lever.co" if board.eu else "api.lever.co"
             url = f"https://{host}/v0/postings/{slug}?mode=json"
-            return parse_lever_jobs(self._fetch_json(url, timeout_sec), company, config, keyword_override=keyword_override)
+            return parse_lever_jobs(
+                self._fetch_json(url, timeout_sec),
+                company,
+                config,
+                keyword_override=keyword_override,
+                skip_url_fn=self._should_skip_url,
+            )
 
         if provider == "smartrecruiters":
             matched_seeds = self._fetch_smartrecruiters_seeds(

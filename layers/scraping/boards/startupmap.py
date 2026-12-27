@@ -759,6 +759,8 @@ class StartupMapScraper(BaseScraper):
             seed: dict[str, str],
         ) -> Optional[JobOffer]:
             canon_url = canonicalize_url(seed["url"])
+            if self._should_skip_url(canon_url):
+                return None
             self._info(
                 f"[startupmap] Fetching detail {idx}/{total}: "
                 f"{seed['company'] or 'Startup'} — {seed['title']}"

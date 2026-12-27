@@ -11,14 +11,14 @@ import threading
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Optional, Sequence
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from shared.models import JobOffer, JobStatus, RunStats
-from shared.text import norm
+from shared.text import canonicalize_company_name, extract_candidate_domains, extract_root_domain, norm
 
 TRACKER_COLUMNS = (
     "status",
@@ -473,6 +473,31 @@ class JobStorage:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_outreach_email_ts ON outreach_ledger(email_norm, drafted_at DESC)"
             )
+
+            # Persistent company deduplication ledger (never repeat previously discovered/drafted/sent/skipped companies).
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS seen_companies (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    canonical_name TEXT NOT NULL DEFAULT '',
+                    root_domain TEXT NOT NULL DEFAULT '',
+                    extra_domains_json TEXT NOT NULL DEFAULT '[]',
+                    company TEXT NOT NULL DEFAULT '',
+                    target_role TEXT NOT NULL DEFAULT '',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    first_seen_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'discovered'
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_seen_companies_canonical ON seen_companies(canonical_name)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_seen_companies_domain ON seen_companies(root_domain)"
+            )
+            self._backfill_seen_companies_conn(conn)
 
     @staticmethod
     def _row_to_job(row: sqlite3.Row) -> JobOffer:
@@ -1671,3 +1696,288 @@ class JobStorage:
                 (max(1, int(limit)),),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Persistent company deduplication ledger (`seen_companies`)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _decode_seen_row(row: sqlite3.Row) -> dict[str, Any]:
+        primary = str(row["root_domain"] or "").strip().lower()
+        extras_raw = row["extra_domains_json"] or "[]"
+        try:
+            extras = json.loads(extras_raw) if isinstance(extras_raw, str) else list(extras_raw)
+        except Exception:
+            extras = []
+        domains: list[str] = []
+        seen: set[str] = set()
+        for dom in (primary, *(str(d or "").strip().lower() for d in extras if d)):
+            if dom and dom not in seen:
+                seen.add(dom)
+                domains.append(dom)
+        return {
+            "id": int(row["id"]),
+            "canonical_name": str(row["canonical_name"] or ""),
+            "root_domain": primary,
+            "extra_domains": [d for d in domains if d != primary],
+            "domains": domains,
+            "company": str(row["company"] or ""),
+            "target_role": str(row["target_role"] or ""),
+            "source_url": str(row["source_url"] or ""),
+            "first_seen_at": str(row["first_seen_at"] or ""),
+            "updated_at": str(row["updated_at"] or ""),
+            "status": str(row["status"] or "discovered"),
+        }
+
+    @staticmethod
+    def _merge_seen_domains(
+        *,
+        root_domain: str = "",
+        extra_domains: Optional[Sequence[str]] = None,
+        source_url: str = "",
+        recipient_emails: Sequence[str] = (),
+    ) -> tuple[str, list[str]]:
+        merged: list[str] = []
+        seen: set[str] = set()
+        candidates: list[str] = []
+        if root_domain:
+            candidates.append(extract_root_domain(root_domain, ignore_shared=True))
+        for dom in extra_domains or ():
+            candidates.append(extract_root_domain(str(dom or ""), ignore_shared=True))
+        candidates.extend(
+            extract_candidate_domains(
+                source_url=source_url,
+                recipient_emails=recipient_emails,
+            )
+        )
+        for dom in candidates:
+            if dom and dom not in seen:
+                seen.add(dom)
+                merged.append(dom)
+        primary = merged[0] if merged else ""
+        return primary, merged[1:]
+
+    @classmethod
+    def _record_seen_company_conn(
+        cls,
+        conn: sqlite3.Connection,
+        *,
+        company: str,
+        root_domain: str = "",
+        extra_domains: Optional[Sequence[str]] = None,
+        target_role: str = "",
+        source_url: str = "",
+        recipient_emails: Sequence[str] = (),
+        status: str = "drafted",
+        first_seen_at: Optional[str] = None,
+    ) -> int:
+        clean_company = (company or "").strip()
+        canon = canonicalize_company_name(clean_company)
+        primary_dom, other_doms = cls._merge_seen_domains(
+            root_domain=root_domain,
+            extra_domains=extra_domains,
+            source_url=source_url,
+            recipient_emails=recipient_emails,
+        )
+        all_new_doms = [d for d in (primary_dom, *other_doms) if d]
+        if not canon and not all_new_doms:
+            return 0
+
+        existing_row: Optional[sqlite3.Row] = None
+        clauses: list[str] = []
+        params: list[Any] = []
+        if canon:
+            clauses.append("canonical_name = ?")
+            params.append(canon)
+        if primary_dom:
+            clauses.append("root_domain = ?")
+            params.append(primary_dom)
+        if clauses:
+            existing_row = conn.execute(
+                f"SELECT * FROM seen_companies WHERE {' OR '.join(clauses)} ORDER BY id ASC LIMIT 1",
+                params,
+            ).fetchone()
+
+        if existing_row is None and all_new_doms:
+            for row in conn.execute("SELECT * FROM seen_companies ORDER BY id ASC").fetchall():
+                decoded = cls._decode_seen_row(row)
+                if set(all_new_doms) & set(decoded["domains"]):
+                    existing_row = row
+                    break
+
+        now_iso = _utc_now_iso()
+        seen_ts = first_seen_at or now_iso
+        clean_status = (status or "discovered").strip().lower()
+        clean_role = (target_role or "").strip()
+        clean_url = (source_url or "").strip()
+
+        if existing_row is not None:
+            decoded = cls._decode_seen_row(existing_row)
+            merged_doms: list[str] = []
+            seen_doms: set[str] = set()
+            for dom in (*decoded["domains"], *all_new_doms):
+                if dom and dom not in seen_doms:
+                    seen_doms.add(dom)
+                    merged_doms.append(dom)
+            new_primary = decoded["root_domain"] or (merged_doms[0] if merged_doms else "")
+            new_extras = [d for d in merged_doms if d != new_primary]
+            new_canon = decoded["canonical_name"] or canon
+            new_company = decoded["company"] or clean_company
+            new_role = decoded["target_role"] or clean_role
+            new_url = decoded["source_url"] or clean_url
+            conn.execute(
+                """
+                UPDATE seen_companies
+                SET canonical_name = ?,
+                    root_domain = ?,
+                    extra_domains_json = ?,
+                    company = ?,
+                    target_role = ?,
+                    source_url = ?,
+                    updated_at = ?,
+                    status = ?
+                WHERE id = ?
+                """,
+                (
+                    new_canon,
+                    new_primary,
+                    json.dumps(new_extras, ensure_ascii=False),
+                    new_company,
+                    new_role,
+                    new_url,
+                    now_iso,
+                    clean_status,
+                    int(existing_row["id"]),
+                ),
+            )
+            return int(existing_row["id"])
+
+        cur = conn.execute(
+            """
+            INSERT INTO seen_companies (
+                canonical_name, root_domain, extra_domains_json,
+                company, target_role, source_url,
+                first_seen_at, updated_at, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                canon,
+                primary_dom,
+                json.dumps(other_doms, ensure_ascii=False),
+                clean_company,
+                clean_role,
+                clean_url,
+                seen_ts,
+                now_iso,
+                clean_status,
+            ),
+        )
+        return int(cur.lastrowid or 0)
+
+    @classmethod
+    def _backfill_seen_companies_conn(cls, conn: sqlite3.Connection) -> None:
+        """Idempotently seed `seen_companies` from any pre-existing `outreach_ledger` rows."""
+        has_ledger = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='outreach_ledger'"
+        ).fetchone()
+        if not has_ledger:
+            return
+        ledger_rows = conn.execute(
+            "SELECT company, recipient_email, target_role, source_url, drafted_at "
+            "FROM outreach_ledger ORDER BY drafted_at ASC, id ASC"
+        ).fetchall()
+        for r in ledger_rows:
+            company = str(r["company"] or "").strip()
+            email = str(r["recipient_email"] or "").strip()
+            src_url = str(r["source_url"] or "").strip()
+            canon = canonicalize_company_name(company)
+            doms = extract_candidate_domains(source_url=src_url, recipient_emails=[email] if email else ())
+            exists = False
+            if canon:
+                row = conn.execute(
+                    "SELECT 1 FROM seen_companies WHERE canonical_name = ? LIMIT 1",
+                    (canon,),
+                ).fetchone()
+                exists = row is not None
+            if not exists and doms:
+                row = conn.execute(
+                    "SELECT 1 FROM seen_companies WHERE root_domain = ? LIMIT 1",
+                    (doms[0],),
+                ).fetchone()
+                exists = row is not None
+            if not exists:
+                cls._record_seen_company_conn(
+                    conn,
+                    company=company,
+                    target_role=str(r["target_role"] or ""),
+                    source_url=src_url,
+                    recipient_emails=[email] if email else (),
+                    status="drafted",
+                    first_seen_at=str(r["drafted_at"] or "") or None,
+                )
+
+    def record_seen_company(
+        self,
+        *,
+        company: str,
+        root_domain: str = "",
+        extra_domains: Optional[Sequence[str]] = None,
+        target_role: str = "",
+        source_url: str = "",
+        recipient_emails: Sequence[str] = (),
+        status: str = "drafted",
+        first_seen_at: Optional[str] = None,
+    ) -> int:
+        """Insert or update a company in the persistent `seen_companies` deduplication ledger."""
+        with self._connect() as conn:
+            return self._record_seen_company_conn(
+                conn,
+                company=company,
+                root_domain=root_domain,
+                extra_domains=extra_domains,
+                target_role=target_role,
+                source_url=source_url,
+                recipient_emails=recipient_emails,
+                status=status,
+                first_seen_at=first_seen_at,
+            )
+
+    def get_seen_companies(self) -> list[dict[str, Any]]:
+        """Return all companies in `seen_companies`, ordered newest-first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM seen_companies ORDER BY first_seen_at DESC, id DESC"
+            ).fetchall()
+        return [self._decode_seen_row(r) for r in rows]
+
+    def is_company_seen(
+        self,
+        *,
+        company: str = "",
+        source_url: str = "",
+        recipient_emails: Sequence[str] = (),
+    ) -> Optional[dict[str, Any]]:
+        """Return the matching `seen_companies` entry if canonical_name or any root domain was seen."""
+        canon = canonicalize_company_name(company)
+        doms = set(
+            extract_candidate_domains(
+                source_url=source_url,
+                recipient_emails=recipient_emails,
+            )
+        )
+        if not canon and not doms:
+            return None
+        for entry in self.get_seen_companies():
+            canon_hit = bool(canon and entry["canonical_name"] and entry["canonical_name"] == canon)
+            domain_hit = bool(doms and (doms & set(entry["domains"])))
+            if canon_hit or domain_hit:
+                if canon_hit and domain_hit:
+                    match_on = "both"
+                elif canon_hit:
+                    match_on = "canonical_name"
+                else:
+                    match_on = "root_domain"
+                matched = dict(entry)
+                matched["match_on"] = match_on
+                return matched
+        return None

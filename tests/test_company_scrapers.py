@@ -1686,7 +1686,9 @@ def test_aumovio_scrape_company_pagination_filters_and_details(monkeypatch):
 
     offers, res = AumovioScraper().scrape_company(
         cfg,
-        known_described_urls={"https://jobs.smartrecruiters.com/Aumovio/744000999999999"},
+        known_described_urls={
+            "https://jobs.smartrecruiters.com/aumovio/744000999999999-product-manager-h-f"
+        },
     )
     assert res.scanned == 3
     assert res.matched_listings == 2

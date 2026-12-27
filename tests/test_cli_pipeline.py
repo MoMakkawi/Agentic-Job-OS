@@ -169,15 +169,16 @@ def test_main_enriches_existing_undescribed_jobteaser_row(tmp_path, monkeypatch)
     class _FakeJTScraper:
         def __init__(self):
             self._on_offer = None
+            self.seen_known = set()
 
         def configure_incremental(self, known_described_urls=None, on_offer=None):
-            assert jt_url not in (known_described_urls or set())
+            self.seen_known = set(known_described_urls or set())
+            assert jt_url in self.seen_known
             self._on_offer = on_offer
 
         def scrape(self, config, max_pages=None, max_jobs=None, keyword_override=None):
-            if self._on_offer is not None:
-                self._on_offer(enriched)
-            return [enriched]
+            # Existing DB URLs are skipped so no detail fetch is performed.
+            return []
 
     monkeypatch.setitem(main_mod.SCRAPERS, "jobteaser", _FakeJTScraper)
     exit_code = main_mod.main(["--config", str(cfg_path), "--source", "jobteaser"])
@@ -185,15 +186,8 @@ def test_main_enriches_existing_undescribed_jobteaser_row(tmp_path, monkeypatch)
 
     stored = storage.find_job(url=jt_url)
     assert stored is not None
-    assert stored.title == "Junior Product Manager"
-    assert stored.company == "Deloitte France"
-    assert stored.location == "Paris - 75"
-    assert stored.posted_date == "2026-12-18"
-    assert stored.easy_apply == "Yes"
-    assert stored.years_required == "0-2 years"
-    assert "Join Deloitte France" in stored.description
-    assert stored.match_score is not None
-    assert stored.status in (JobStatus.SHORTLISTED.value, JobStatus.REJECTED.value)
+    assert stored.description == ""
+    assert stored.status == JobStatus.NEW.value
 
 
 def test_enriching_filtered_out_undescribed_row_resets_status_and_clears_cleaning(tmp_path):
@@ -462,15 +456,16 @@ def test_main_enriches_existing_undescribed_wttj_row(tmp_path: Path, monkeypatch
     class _FakeWTTJScraper:
         def __init__(self):
             self._on_offer = None
+            self.seen_known = set()
 
         def configure_incremental(self, known_described_urls=None, on_offer=None):
-            assert wttj_url not in (known_described_urls or set())
+            self.seen_known = set(known_described_urls or set())
+            assert wttj_url in self.seen_known
             self._on_offer = on_offer
 
         def scrape(self, config, max_pages=None, max_jobs=None, keyword_override=None):
-            if self._on_offer is not None:
-                self._on_offer(enriched)
-            return [enriched]
+            # Existing DB URLs are skipped so no detail fetch is performed.
+            return []
 
     monkeypatch.setitem(main_mod.SCRAPERS, "welcometothejungle", _FakeWTTJScraper)
     exit_code = main_mod.main(["--config", str(cfg_path), "--source", "welcometothejungle"])
@@ -478,16 +473,75 @@ def test_main_enriches_existing_undescribed_wttj_row(tmp_path: Path, monkeypatch
 
     stored = storage.find_job(url=wttj_url)
     assert stored is not None
-    assert stored.title == "Junior Product Manager"
-    assert stored.company == "Orano"
-    assert stored.location == "Châtillon - 92"
-    assert stored.contract_type == "CDI"
-    assert stored.posted_date == "2026-12-18"
-    assert stored.easy_apply == "Yes"
-    assert stored.years_required == "0-1 year (Entry-level)"
-    assert "Join Orano" in stored.description
-    assert stored.match_score is not None
-    assert stored.status in (JobStatus.SHORTLISTED.value, JobStatus.REJECTED.value)
+    assert stored.description == ""
+    assert stored.status == JobStatus.NEW.value
+
+
+def test_main_dry_run_skips_existing_db_urls_without_writing(tmp_path: Path, monkeypatch):
+    import yaml
+    import main as main_mod
+
+    db_path = tmp_path / "jobs.db"
+    cfg_path = tmp_path / "config.yaml"
+    existing_url = "https://www.hellowork.com/fr-fr/emplois/424242.html"
+    storage = JobStorage(db_path)
+    existing_job = _make_job(
+        url=existing_url,
+        job_id="hw-424242",
+        title="Existing PM",
+        company="ExistingCo",
+        description="",
+    )
+    existing_job.status = JobStatus.FILTERED_OUT.value
+    storage.insert_job(existing_job)
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "sources": ["hellowork"],
+                "keywords": ["Product Manager"],
+                "storage": {
+                    "db_path": str(db_path),
+                    "excel_path": str(tmp_path / "jobs_tracker.xlsx"),
+                    "csv_path": str(tmp_path / "jobs_tracker.csv"),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    seen_calls: list[dict[str, object]] = []
+
+    class _FakeDryRunScraper:
+        def configure_incremental(
+            self,
+            known_described_urls=None,
+            on_offer=None,
+            cached_skip_urls=None,
+            on_url_outcome=None,
+            checkpoint=None,
+        ):
+            seen_calls.append(
+                {
+                    "known": set(known_described_urls or set()),
+                    "on_offer": on_offer,
+                    "cached": cached_skip_urls,
+                    "on_url_outcome": on_url_outcome,
+                    "checkpoint": checkpoint,
+                }
+            )
+
+        def scrape(self, config, max_pages=None, max_jobs=None, keyword_override=None):
+            return []
+
+    monkeypatch.setitem(main_mod.SCRAPERS, "hellowork", _FakeDryRunScraper)
+    assert main_mod.main(["--config", str(cfg_path), "--source", "hellowork", "--dry-run"]) == 0
+    assert len(seen_calls) == 1
+    assert existing_url in seen_calls[0]["known"]
+    assert seen_calls[0]["on_offer"] is None
+    assert seen_calls[0]["cached"] is None
+    assert seen_calls[0]["on_url_outcome"] is None
+    assert seen_calls[0]["checkpoint"] is None
+    assert len(storage.get_all_jobs()) == 1
 
 
 def test_main_parallel_sources_and_thread_safe_streaming(tmp_path: Path, monkeypatch):

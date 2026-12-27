@@ -239,8 +239,8 @@ def persist_or_enrich_offer(
         dedup_index.add(job)
         stats.new += 1
         storage.insert_job(job)
+    known_described_urls.add(job.url)
     if has_desc:
-        known_described_urls.add(job.url)
         existing_undescribed_by_url.pop(job.url, None)
     stats.fetched += 1
 
@@ -409,9 +409,9 @@ def run_scrape_pipeline(
     last_checkpoint = {"count": 0}
     dedup_index = DedupIndex(existing_jobs)
     known_described_urls = {
-        canonicalize_url(j.url)
+        canon
         for j in existing_jobs
-        if len((j.description or "").strip()) >= 40
+        if (canon := canonicalize_url(j.url))
     }
     existing_undescribed_by_url = {
         canonicalize_url(j.url): j
@@ -488,13 +488,9 @@ def run_scrape_pipeline(
         scraper = active_scrapers[src]()
         if hasattr(scraper, "set_stop_event"):
             scraper.set_stop_event(stop_event)
-        if not dry_run and storage is not None and hasattr(scraper, "configure_incremental"):
+        if hasattr(scraper, "configure_incremental"):
             with persist_lock:
                 known_snapshot = set(known_described_urls)
-            inc_kwargs: dict[str, object] = {
-                "known_described_urls": known_snapshot,
-                "on_offer": _on_streamed_offer,
-            }
             try:
                 sig_params = inspect.signature(scraper.configure_incremental).parameters
             except (TypeError, ValueError):
@@ -502,17 +498,24 @@ def run_scrape_pipeline(
             accepts_var_kw = any(
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
             )
-            if accepts_var_kw or "cached_skip_urls" in sig_params:
-                inc_kwargs["cached_skip_urls"] = cached_skip_urls
-            if accepts_var_kw or "on_url_outcome" in sig_params:
-                inc_kwargs["on_url_outcome"] = (
-                    lambda url, outcome, reason="": storage.record_url_outcome(
-                        url, src, outcome, reason=reason
+            if not dry_run and storage is not None:
+                inc_kwargs: dict[str, object] = {
+                    "known_described_urls": known_snapshot,
+                    "on_offer": _on_streamed_offer,
+                }
+                if accepts_var_kw or "cached_skip_urls" in sig_params:
+                    inc_kwargs["cached_skip_urls"] = cached_skip_urls
+                if accepts_var_kw or "on_url_outcome" in sig_params:
+                    inc_kwargs["on_url_outcome"] = (
+                        lambda url, outcome, reason="": storage.record_url_outcome(
+                            url, src, outcome, reason=reason
+                        )
                     )
-                )
-            if accepts_var_kw or "checkpoint" in sig_params:
-                inc_kwargs["checkpoint"] = checkpoint
-            scraper.configure_incremental(**inc_kwargs)
+                if accepts_var_kw or "checkpoint" in sig_params:
+                    inc_kwargs["checkpoint"] = checkpoint
+                scraper.configure_incremental(**inc_kwargs)
+            elif dry_run and known_snapshot:
+                scraper.configure_incremental(known_described_urls=known_snapshot)
         try:
             offers = scraper.scrape(
                 config=config,

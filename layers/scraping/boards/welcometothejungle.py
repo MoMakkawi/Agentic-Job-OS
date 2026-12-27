@@ -735,6 +735,8 @@ class WelcomeToTheJungleScraper(BaseScraper):
             seed_offer: JobOffer,
         ) -> Optional[JobOffer]:
             canon_url = canonicalize_url(seed_offer.url)
+            if self._should_skip_url(canon_url):
+                return None
             api_url = build_wttj_api_url(seed_offer.url)
             if not api_url:
                 return None

@@ -15,7 +15,12 @@ from layers.scraping.utils.concurrency import (
     AdaptiveConcurrencyController,
     compute_concurrency_plan,
 )
-from layers.scraping.utils.dedup import canonicalize_url, compute_content_hash, detect_language
+from layers.scraping.utils.dedup import (
+    canonicalize_url,
+    compute_content_hash,
+    detect_language,
+    url_dedup_aliases,
+)
 from layers.scraping.utils.extractor import extract_offer_metadata
 from layers.cleaning.filters import (
     filter_detailed_offer,
@@ -278,9 +283,13 @@ class BaseCompanyScraper(ABC):
         raw_jobs = config.scraper.max_jobs_per_run if max_jobs is None else max_jobs
         jobs_limit = raw_jobs if (raw_jobs and raw_jobs > 0) else 0
         filters = filters_from_config(config)
-        known_urls = {canonicalize_url(u) for u in (known_described_urls or set()) if u}
-        if cached_skip_urls:
-            known_urls.update(canonicalize_url(u) for u in cached_skip_urls if u)
+        known_urls: set[str] = set()
+        for u in known_described_urls or set():
+            if u:
+                known_urls.update(url_dedup_aliases(u))
+        for u in cached_skip_urls or set():
+            if u:
+                known_urls.update(url_dedup_aliases(u))
 
         collected: list[JobOffer] = []
         candidates: list[tuple[RawListing, str]] = []
@@ -336,7 +345,7 @@ class BaseCompanyScraper(ABC):
                     result.matched_listings += 1
                     final_loc = _preserve_specific_location(cleaned_loc, decision.location)
 
-                    if clean_url in known_urls:
+                    if any(k in known_urls for k in url_dedup_aliases(clean_url)):
                         result.skipped_known += 1
                         continue
 
@@ -464,5 +473,5 @@ class BaseCompanyScraper(ABC):
                 raise
 
         if result.skipped_known:
-            log(f"[{label}] Skipped {result.skipped_known} already-described offer(s).")
+            log(f"[{label}] Skipped {result.skipped_known} already-saved/cached offer(s).")
         return _finalize("stopped" if _stopped() else "ok")

@@ -576,6 +576,8 @@ class JobTeaserScraper(BaseScraper):
             seed_offer: JobOffer,
         ) -> Optional[JobOffer]:
             canon_url = canonicalize_url(seed_offer.url)
+            if self._should_skip_url(canon_url):
+                return None
             self._info(f"[jobteaser] Fetching detail {idx}/{total}: {seed_offer.title}")
             try:
                 det_html = client.get(seed_offer.url)

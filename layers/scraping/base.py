@@ -29,7 +29,7 @@ from layers.scraping.utils.concurrency import (
     HostRateLimiterRegistry,
     compute_concurrency_plan,
 )
-from layers.scraping.utils.dedup import canonicalize_url
+from layers.scraping.utils.dedup import canonicalize_url, url_dedup_aliases
 from shared.control import RunCancelledError, get_stop_event
 from shared.models import JobOffer, SearchConfig
 
@@ -1463,20 +1463,23 @@ class BaseScraper(ABC):
         checkpoint: Optional[Any] = None,
     ) -> None:
         """Configure resume-skipping, URL outcome cache, checkpointing, and per-offer callbacks."""
-        self._known_described_urls = {
-            canonicalize_url(u) for u in (known_described_urls or set()) if u
-        }
-        self._cached_skip_urls = {
-            canonicalize_url(u) for u in (cached_skip_urls or set()) if u
-        }
+        self._known_described_urls = set()
+        for u in known_described_urls or set():
+            if u:
+                self._known_described_urls.update(url_dedup_aliases(u))
+        self._cached_skip_urls = set()
+        for u in cached_skip_urls or set():
+            if u:
+                self._cached_skip_urls.update(url_dedup_aliases(u))
         self._on_offer = on_offer
         self._on_url_outcome = on_url_outcome
         self._checkpoint = checkpoint
 
     def _should_skip_url(self, url: str) -> bool:
-        canon = canonicalize_url(url)
-        return bool(
-            canon and (canon in self._known_described_urls or canon in self._cached_skip_urls)
+        keys = url_dedup_aliases(url)
+        return any(
+            k in self._known_described_urls or k in self._cached_skip_urls
+            for k in keys
         )
 
     def _record_outcome(self, url: str, outcome: str, reason: str = "") -> None:

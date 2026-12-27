@@ -199,3 +199,81 @@ def test_worker_startup_recovers_stale_executions(make_client):
 
         assert store.get_execution(rec_run["execution_id"])["status"] == "failed"  # type: ignore[index]
         assert store.get_execution(rec_cancel["execution_id"])["status"] == "cancelled"  # type: ignore[index]
+
+
+def test_execution_progress_tracker_and_live_api_payload(make_client):
+    from api.worker.progress import ExecutionProgressTracker, report_stage_complete, report_stage_start
+
+    # Unit check: parsing stdout lines updates sources, counters, and steps
+    tracker = ExecutionProgressTracker("exec_test", "workflow", "refresh_pipeline")
+    tracker.start_step("scrape", "Discovering offers...")
+    tracker.ingest_line("[parallel] Running 3 source(s) concurrently (hellowork,jobteaser,welcometothejungle)")
+    tracker.ingest_line("[jobteaser] Reading sitemap shard 3/9: https://example.com/s3.xml")
+    tracker.ingest_line("[jobteaser] Fetching detail 14/210: Junior Product Manager")
+    tracker.ingest_line("[wttj] Total collected: 42 full-description France offer(s).")
+    tracker.ingest_line("[checkpoint] Committed 50 streamed offer(s) (new=38, dups=12) to SQLite.")
+    tracker.complete_step("scrape")
+    tracker.ingest_line("Cleaning complete: evaluated=38, kept=30, filtered_out=8")
+    tracker.ingest_line("Scoring complete: scored=30, shortlisted=11")
+
+    snap = tracker.snapshot()
+    assert snap["workflow_label"] == "Full Refresh Pipeline"
+    assert snap["total_stages"] == 3
+    by_src = {s["key"]: s for s in snap["sources"]}
+    assert by_src["jobteaser"]["detail"] == "14/210"
+    assert by_src["welcometothejungle"]["status"] == "done"
+    assert by_src["welcometothejungle"]["detail"] == "42 collected"
+    assert snap["counters"]["new"] == 38
+    assert snap["counters"]["duplicates"] == 12
+    assert snap["counters"]["cleaned"] == 30
+    assert snap["counters"]["shortlisted"] == 11
+
+    # Integration check: worker exposes live progress & tees stdout milestones to execution logs
+    in_clean = threading.Event()
+    proceed = threading.Event()
+
+    def _wf_with_progress(_cfg, _storage, _params, _stop):
+        report_stage_start("scrape", "Scanning boards...")
+        print("[parallel] Running 2 source(s) concurrently (hellowork,jobteaser)")
+        print("[jobteaser] Matched 120 entry-level France offer(s) from 5000 sitemap entries.")
+        report_stage_complete("scrape", "+12 new · 3 dup", counters={"new": 12, "duplicates": 3})
+        report_stage_start("clean", "Running cleaning gate...")
+        in_clean.set()
+        proceed.wait(timeout=3.0)
+        report_stage_complete("clean", "10 cleaned · 2 filtered", counters={"cleaned": 10, "filtered_out": 2})
+        report_stage_start("score", "Scoring offers...")
+        report_stage_complete("score", "10 scored · 4 shortlisted", counters={"scored": 10, "shortlisted": 4})
+        return {
+            "scrape": {"exit_code": 0},
+            "clean": {"kept": 10, "filtered_out": 2},
+            "score": {"scored": 10, "shortlisted": 4},
+        }
+
+    client, _cfg, _ = make_client(workflow_overrides={"refresh_pipeline": _wf_with_progress})
+    with client:
+        r = client.post(
+            "/api/v1/workflows/refresh_pipeline/run",
+            headers=auth_headers(OPERATOR_TOKEN),
+            json={},
+        )
+        assert r.status_code == 202
+        exec_id = r.json()["execution_id"]
+
+        assert in_clean.wait(timeout=2.0)
+        live = client.get(f"/api/v1/executions/{exec_id}", headers=auth_headers(READ_TOKEN)).json()
+        assert live["progress"] is not None
+        assert live["progress"]["workflow_label"] == "Full Refresh Pipeline"
+        assert live["progress"]["stage"] == "clean"
+        assert live["progress"]["stage_index"] == 2
+        assert live["progress"]["total_stages"] == 3
+        live_sources = {s["key"]: s for s in live["progress"]["sources"]}
+        assert "jobteaser" in live_sources
+
+        proceed.set()
+        done = wait_for_execution_status(client, exec_id, {"completed"}, headers=auth_headers(READ_TOKEN))
+        assert done["progress"]["counters"]["shortlisted"] == 4
+
+        logs_resp = client.get(f"/api/v1/executions/{exec_id}/logs", headers=auth_headers(READ_TOKEN))
+        assert logs_resp.status_code == 200
+        messages = [it["message"] for it in logs_resp.json()["items"]]
+        assert any("Matched 120" in m for m in messages)

@@ -455,3 +455,23 @@ def test_storage_reset_database_backs_up_and_clears_files(tmp_path: Path):
     restored = JobStorage(backup_path)
     assert restored.find_job(url=original.url) is not None
 
+
+def test_url_dedup_aliases_smartrecruiters_slug_and_case():
+    from layers.scraping.utils.dedup import url_dedup_aliases
+
+    slugged = "https://jobs.smartrecruiters.com/Ubisoft2/744000165234384-data-steward-financial-planning-h-f-nb-"
+    bare = "https://jobs.smartrecruiters.com/Ubisoft2/744000165234384"
+    lower_bare = "https://jobs.smartrecruiters.com/ubisoft2/744000165234384"
+
+    a_slugged = url_dedup_aliases(slugged)
+    a_bare = url_dedup_aliases(bare)
+
+    assert slugged in a_slugged
+    assert lower_bare in a_slugged
+    assert bare in a_bare
+    assert lower_bare in a_bare
+    assert a_slugged.intersection(a_bare) == {lower_bare}
+    assert url_dedup_aliases("") == set()
+    non_sr = "https://www.hellowork.com/fr-fr/emplois/123456.html?utm_source=x"
+    assert url_dedup_aliases(non_sr) == {"https://www.hellowork.com/fr-fr/emplois/123456.html"}
+

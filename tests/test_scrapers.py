@@ -2641,3 +2641,165 @@ def test_load_sitemap_entries_retries_transient_timeout(monkeypatch):
     ]
     assert attempts["https://example.test/job_ads_sitemap1.xml"] == 2
 
+
+def test_ats_boards_skips_existing_urls_across_providers(monkeypatch):
+    from layers.scraping.boards import ats_boards as ats_mod
+    from shared.models import ATSBoardConfig, SearchConfig
+
+    cfg = SearchConfig(
+        keywords=["Product Manager", "Data Steward"],
+        locations=["Paris", "France"],
+        contract_types=["CDI"],
+        entry_level_only=False,
+        max_years_required=None,
+        ats_boards=[
+            ATSBoardConfig(provider="smartrecruiters", slug="Ubisoft2", company="Ubisoft"),
+            ATSBoardConfig(provider="ashby", slug="acme", company="Acme"),
+            ATSBoardConfig(provider="greenhouse", slug="ghco", company="GHCo"),
+            ATSBoardConfig(provider="lever", slug="levco", company="LevCo"),
+        ],
+    )
+    cfg.scraper.concurrency = 1
+
+    class _FakeResp:
+        def __init__(self, status: int, data):
+            self.status = status
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    requested_urls: list[str] = []
+
+    def _fake_get(url: str, **kwargs):
+        requested_urls.append(url)
+        if "api.smartrecruiters.com/v1/companies/Ubisoft2/postings?" in url:
+            return _FakeResp(
+                200,
+                {
+                    "totalFound": 2,
+                    "content": [
+                        {
+                            "id": "744000165234384",
+                            "name": "Data Steward",
+                            "location": {"city": "Paris", "country": "fr"},
+                            "typeOfEmployment": {"label": "Full-time"},
+                            "releasedDate": "2026-12-15T10:00:00Z",
+                        },
+                        {
+                            "id": "744000165299999",
+                            "name": "Product Manager",
+                            "location": {"city": "Paris", "country": "fr"},
+                            "typeOfEmployment": {"label": "Full-time"},
+                            "releasedDate": "2026-12-16T10:00:00Z",
+                        },
+                    ],
+                },
+            )
+        if url.endswith("/postings/744000165299999"):
+            return _FakeResp(
+                200,
+                {
+                    "postingUrl": "https://jobs.smartrecruiters.com/Ubisoft2/744000165299999-product-manager",
+                    "jobAd": {
+                        "sections": {
+                            "jobDescription": {
+                                "title": "Role",
+                                "text": "<p>Join Ubisoft Paris as a Product Manager working across teams.</p>",
+                            }
+                        }
+                    },
+                },
+            )
+        if "api.ashbyhq.com/posting-api/job-board/acme" in url:
+            return _FakeResp(
+                200,
+                {
+                    "jobs": [
+                        {
+                            "id": "a1",
+                            "title": "Product Manager",
+                            "location": "Paris, France",
+                            "employmentType": "FullTime",
+                            "jobUrl": "https://jobs.ashbyhq.com/acme/a1",
+                            "descriptionPlain": "Known Ashby role in Paris.",
+                        },
+                        {
+                            "id": "a2",
+                            "title": "Product Manager II",
+                            "location": "Paris, France",
+                            "employmentType": "FullTime",
+                            "jobUrl": "https://jobs.ashbyhq.com/acme/a2",
+                            "descriptionPlain": "New Ashby Product Manager role in Paris.",
+                        },
+                    ]
+                },
+            )
+        if "boards-api.greenhouse.io/v1/boards/ghco/jobs" in url:
+            return _FakeResp(
+                200,
+                {
+                    "jobs": [
+                        {
+                            "id": 1,
+                            "title": "Product Manager",
+                            "location": {"name": "Paris, France"},
+                            "absolute_url": "https://boards.greenhouse.io/ghco/jobs/1",
+                            "content": "<p>Known GH role.</p>",
+                        },
+                        {
+                            "id": 2,
+                            "title": "Product Manager",
+                            "location": {"name": "Paris, France"},
+                            "absolute_url": "https://boards.greenhouse.io/ghco/jobs/2",
+                            "content": "<p>New GH Product Manager role in Paris.</p>",
+                        },
+                    ]
+                },
+            )
+        if "api.lever.co/v0/postings/levco" in url:
+            return _FakeResp(
+                200,
+                [
+                    {
+                        "id": "l1",
+                        "text": "Product Manager",
+                        "categories": {"location": "Paris", "commitment": "Full-time"},
+                        "country": "FR",
+                        "hostedUrl": "https://jobs.lever.co/levco/l1",
+                        "descriptionPlain": "Known Lever role.",
+                    },
+                    {
+                        "id": "l2",
+                        "text": "Product Manager",
+                        "categories": {"location": "Paris", "commitment": "Full-time"},
+                        "country": "FR",
+                        "hostedUrl": "https://jobs.lever.co/levco/l2",
+                        "descriptionPlain": "New Lever Product Manager role in Paris.",
+                    },
+                ],
+            )
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    class _FakeFetcher:
+        get = staticmethod(_fake_get)
+
+    monkeypatch.setattr(ats_mod, "Fetcher", _FakeFetcher)
+
+    scraper = ats_mod.ATSBoardsScraper(logger=lambda _: None)
+    scraper.configure_incremental(
+        known_described_urls={
+            # Slugged SmartRecruiters URL from DB should skip bare list URL .../744000165234384
+            "https://jobs.smartrecruiters.com/Ubisoft2/744000165234384-data-steward-financial-planning-h-f-nb-",
+            "https://jobs.ashbyhq.com/acme/a1",
+            "https://boards.greenhouse.io/ghco/jobs/1",
+            "https://jobs.lever.co/levco/l1",
+        }
+    )
+
+    offers = scraper.scrape(cfg)
+    assert not any(u.endswith("/postings/744000165234384") for u in requested_urls)
+    assert any(u.endswith("/postings/744000165299999") for u in requested_urls)
+    ids = {o.job_id for o in offers}
+    assert ids == {"sr-744000165299999", "ashby-a2", "gh-2", "lever-l2"}
+
