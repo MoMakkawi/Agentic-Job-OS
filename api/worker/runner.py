@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import threading
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -15,6 +17,7 @@ from api.security.redaction import redact_string, redact_value
 from api.services.execution_service import ExecutionService
 from api.services.registry import ServiceRegistry
 from api.worker.cron import compute_next_run
+from api.worker.progress import ExecutionProgressTracker, set_active_tracker
 from api.worker.state_machine import ExecutionStatus
 from shared.control import RunCancelledError, RunController
 from shared.db import JobStorage
@@ -24,38 +27,119 @@ logger = get_logger("api.worker")
 
 
 class _ExecutionLogHandler(logging.Handler):
-    """Captures `jobos.*` logs emitted on the execution thread into `api_execution_logs`."""
+    """Captures `jobos.*` logs during an execution into progress tracker & `api_execution_logs`."""
 
-    def __init__(self, store: APIStore, execution_id: str, thread_id: int) -> None:
+    def __init__(
+        self,
+        store: APIStore,
+        execution_id: str,
+        tracker: ExecutionProgressTracker,
+    ) -> None:
         super().__init__(level=logging.INFO)
         self.store = store
         self.execution_id = execution_id
-        self.thread_id = thread_id
+        self.tracker = tracker
         self._guard = threading.local()
 
     def emit(self, record: logging.LogRecord) -> None:
-        if record.thread != self.thread_id:
-            return
-        if record.name.startswith("jobos.api.access"):
+        if record.name.startswith(("jobos.api.access", "jobos.api.worker")):
             return
         if getattr(self._guard, "in_emit", False):
             return
         self._guard.in_emit = True
         try:
             layer = record.name.split(".", 1)[1] if "." in record.name else record.name
+            raw_msg = record.getMessage()
+            should_persist, inferred_layer, inferred_level = self.tracker.ingest_line(
+                raw_msg,
+                layer=layer,
+                level=record.levelname,
+            )
+            if not should_persist:
+                return
             extra = getattr(record, "event_data", None)
             data = redact_value(extra) if isinstance(extra, dict) else {}
             self.store.append_execution_log(
                 self.execution_id,
-                level=record.levelname,
-                layer=layer,
-                message=redact_string(record.getMessage()),
+                level=inferred_level,
+                layer=inferred_layer,
+                message=redact_string(raw_msg),
                 data=data,
             )
         except Exception:
             pass
         finally:
             self._guard.in_emit = False
+
+
+class _ExecutionStdoutTee:
+    """Tees `sys.stdout` lines into ExecutionProgressTracker & `api_execution_logs`."""
+
+    def __init__(
+        self,
+        original: Any,
+        store: APIStore,
+        execution_id: str,
+        tracker: ExecutionProgressTracker,
+    ) -> None:
+        self._original = original
+        self._store = store
+        self._execution_id = execution_id
+        self._tracker = tracker
+        self._lock = threading.Lock()
+        self._buf = ""
+        self._guard = threading.local()
+
+    def _handle_line(self, line: str) -> None:
+        if not line or not line.strip():
+            return
+        if getattr(self._guard, "in_write", False):
+            return
+        self._guard.in_write = True
+        try:
+            should_persist, layer, level = self._tracker.ingest_line(line)
+            if should_persist:
+                self._store.append_execution_log(
+                    self._execution_id,
+                    level=level,
+                    layer=layer,
+                    message=redact_string(line.strip()),
+                    data={},
+                )
+        except Exception:
+            pass
+        finally:
+            self._guard.in_write = False
+
+    def write(self, s: str) -> int:
+        res = self._original.write(s)
+        if s:
+            lines: list[str] = []
+            with self._lock:
+                self._buf += s.replace("\r\n", "\n").replace("\r", "\n")
+                while "\n" in self._buf:
+                    line, self._buf = self._buf.split("\n", 1)
+                    lines.append(line)
+            for line in lines:
+                self._handle_line(line)
+        return res
+
+    def flush(self) -> None:
+        self._original.flush()
+
+    def drain(self) -> None:
+        with self._lock:
+            rem = self._buf
+            self._buf = ""
+        if rem.strip():
+            self._handle_line(rem)
+
+    def isatty(self) -> bool:
+        fn = getattr(self._original, "isatty", None)
+        return bool(fn()) if callable(fn) else False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._original, name)
 
 
 class ExecutionWorker:
@@ -88,8 +172,18 @@ class ExecutionWorker:
         self._scheduler_thread: Optional[threading.Thread] = None
         self._active_execution_id: Optional[str] = None
         self._active_controller: Optional[RunController] = None
+        self._live_progress: dict[str, ExecutionProgressTracker] = {}
+        self._finished_progress: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._is_scheduler_leader: bool = False
         self._running: bool = False
+
+    def get_progress(self, execution_id: str) -> Optional[dict[str, Any]]:
+        with self._state_lock:
+            live = self._live_progress.get(execution_id)
+            if live is not None:
+                return live.snapshot()
+            finished = self._finished_progress.get(execution_id)
+            return dict(finished) if finished is not None else None
 
     def start(self, *, recover_stale: bool = True) -> None:
         with self._state_lock:
@@ -210,9 +304,12 @@ class ExecutionWorker:
             enable_file_watch=False,
             show_hint=False,
         )
+        tracker = ExecutionProgressTracker(exec_id, kind, target_id)
         with self._state_lock:
             self._active_execution_id = exec_id
             self._active_controller = ctrl
+            self._live_progress[exec_id] = tracker
+        set_active_tracker(tracker)
 
         watcher_stop = threading.Event()
 
@@ -237,8 +334,11 @@ class ExecutionWorker:
         watcher.start()
 
         root_logger = logging.getLogger("jobos")
-        log_handler = _ExecutionLogHandler(self.store, exec_id, threading.get_ident())
+        log_handler = _ExecutionLogHandler(self.store, exec_id, tracker)
         root_logger.addHandler(log_handler)
+        orig_stdout = sys.stdout
+        stdout_tee = _ExecutionStdoutTee(orig_stdout, self.store, exec_id, tracker)
+        sys.stdout = stdout_tee
 
         try:
             if kind == "agent":
@@ -251,39 +351,50 @@ class ExecutionWorker:
             with ctrl:
                 result = executor(self.execution_service.config, self.storage, params, ctrl.stop_event)
 
+            stdout_tee.drain()
             cancelled = bool(
                 ctrl.stop_event.is_set()
                 or (isinstance(result, dict) and result.get("stopped") is True)
             )
             if cancelled:
+                stop_msg = ctrl.stop_reason or "Execution stopped cooperatively."
+                tracker.finalize(ExecutionStatus.CANCELLED.value, stop_msg)
                 self._finalize(
                     exec_id,
                     ExecutionStatus.CANCELLED,
                     result=result if isinstance(result, dict) else {"value": result},
                     error_code="CANCELLED",
-                    error_message=ctrl.stop_reason or "Execution stopped cooperatively.",
+                    error_message=stop_msg,
                 )
             else:
+                tracker.finalize(ExecutionStatus.COMPLETED.value, f"{tracker.workflow_label} completed.")
                 self._finalize(
                     exec_id,
                     ExecutionStatus.COMPLETED,
                     result=result if isinstance(result, dict) else {"value": result},
                 )
         except RunCancelledError as exc:
+            stdout_tee.drain()
+            msg = str(exc) or "Execution cancelled cooperatively."
+            tracker.finalize(ExecutionStatus.CANCELLED.value, msg)
             self._finalize(
                 exec_id,
                 ExecutionStatus.CANCELLED,
                 error_code="CANCELLED",
-                error_message=str(exc) or "Execution cancelled cooperatively.",
+                error_message=msg,
             )
         except APIError as exc:
+            stdout_tee.drain()
+            msg = redact_string(exc.message)
+            tracker.finalize(ExecutionStatus.FAILED.value, msg)
             self._finalize(
                 exec_id,
                 ExecutionStatus.FAILED,
                 error_code=exc.code,
-                error_message=redact_string(exc.message),
+                error_message=msg,
             )
         except Exception as exc:
+            stdout_tee.drain()
             logger.exception(
                 "Execution %s (%s:%s) failed: %s",
                 exec_id,
@@ -291,17 +402,26 @@ class ExecutionWorker:
                 target_id,
                 redact_string(str(exc)),
             )
+            msg = f"{type(exc).__name__}: {redact_string(str(exc))}"
+            tracker.finalize(ExecutionStatus.FAILED.value, msg)
             self._finalize(
                 exec_id,
                 ExecutionStatus.FAILED,
                 error_code="EXECUTION_ERROR",
-                error_message=f"{type(exc).__name__}: {redact_string(str(exc))}",
+                error_message=msg,
             )
         finally:
+            sys.stdout = orig_stdout
             watcher_stop.set()
             watcher.join(timeout=1.0)
             root_logger.removeHandler(log_handler)
+            set_active_tracker(None)
+            final_snap = tracker.snapshot()
             with self._state_lock:
+                self._live_progress.pop(exec_id, None)
+                self._finished_progress[exec_id] = final_snap
+                while len(self._finished_progress) > 20:
+                    self._finished_progress.popitem(last=False)
                 self._active_execution_id = None
                 self._active_controller = None
 

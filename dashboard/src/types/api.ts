@@ -145,6 +145,41 @@ export interface ExecutionAccepted {
   created_at: string;
 }
 
+export interface ExecutionStep {
+  id: string;
+  label: string;
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+  detail: string;
+}
+
+export interface ExecutionSourceStatus {
+  key: string;
+  label: string;
+  status: 'pending' | 'running' | 'done' | 'warning';
+  detail: string;
+}
+
+export interface ExecutionLogSnippet {
+  ts: string;
+  level: string;
+  layer: string;
+  message: string;
+}
+
+export interface ExecutionProgress {
+  workflow_label: string;
+  stage: string;
+  stage_index: number;
+  total_stages: number;
+  stage_label: string;
+  steps: ExecutionStep[];
+  current_activity: string;
+  sources: ExecutionSourceStatus[];
+  counters: Record<string, number>;
+  elapsed_sec: number;
+  recent_lines: ExecutionLogSnippet[];
+}
+
 export interface ExecutionRecord {
   execution_id: string;
   kind: string;
@@ -158,6 +193,7 @@ export interface ExecutionRecord {
   started_at: string | null;
   finished_at: string | null;
   updated_at: string;
+  progress?: ExecutionProgress | null;
 }
 
 export interface LogEntry {

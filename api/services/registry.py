@@ -11,6 +11,7 @@ from typing import Any, Callable, Optional, Type
 from pydantic import BaseModel, ValidationError
 
 from api.exceptions.errors import BadRequestError, NotFoundError, NotImplementedAPIError
+from api.worker.progress import get_active_tracker, report_stage_complete, report_stage_start
 from api.schemas.workflows import (
     CleanParams,
     CleanRestoreParams,
@@ -109,6 +110,7 @@ def _exec_motivation_letters(
 ) -> dict[str, Any]:
     from layers.agentic.service import AgenticService
 
+    report_stage_start("letter", "Planning & drafting motivation letter...")
     svc = AgenticService(_clone_config(config), storage)
     report = svc.generate_motivation_letters(
         job_identifier=params.get("job_identifier"),
@@ -127,6 +129,7 @@ def _exec_motivation_letters(
         dry_run=bool(params.get("dry_run", False)),
         stop_event=stop_event,
     )
+    report_stage_complete("letter", f"{report.generated} generated · {report.failed} failed")
     return {
         "selected": report.selected,
         "generated": report.generated,
@@ -169,6 +172,7 @@ def _exec_outreach_swarm(
         from_json_override = validate_safe_subpath(
             _workspace_root(cfg), str(params["from_json"]), field_name="from_json"
         )
+    report_stage_start("outreach", "Running proactive outreach swarm...")
     svc = OutreachService(cfg, agentic_cfg)
     report = svc.run(
         scheduled=True,
@@ -181,6 +185,7 @@ def _exec_outreach_swarm(
         attach_cv=params.get("attach_cv"),
         attach_motivation_letter=params.get("attach_motivation_letter"),
     )
+    report_stage_complete("outreach", f"{report.saved} drafted · {report.failed} failed")
     return {
         "raw_count": report.raw_count,
         "valid_count": report.valid_count,
@@ -234,6 +239,8 @@ def _exec_scrape(
 ) -> dict[str, Any]:
     from layers.scraping.service import run_scrape_pipeline
 
+    src_label = params.get("source", "all")
+    report_stage_start("scrape", f"Discovering offers ({src_label})...")
     cfg = _clone_config(config)
     # Never trigger unexpected Excel/CSV exports via API scrape
     cfg.storage.export_tracker = False
@@ -245,13 +252,13 @@ def _exec_scrape(
         _ = backup_path
         storage = JobStorage(cfg.storage.db_path)
 
-    existing_jobs = [] if params.get("dry_run") else storage.get_all_jobs()
+    existing_jobs = storage.get_all_jobs()
     workers_val = str(params["workers"]) if params.get("workers") is not None else None
     rc = run_scrape_pipeline(
         cfg,
         storage=None if params.get("dry_run") else storage,
         existing_jobs=existing_jobs,
-        source=params.get("source", "all"),
+        source=src_label,
         company_filter=params.get("companies") or [],
         dry_run=bool(params.get("dry_run", False)),
         skip_score=bool(params.get("skip_score", True)),
@@ -267,6 +274,13 @@ def _exec_scrape(
         export_tracker=False,
         no_export=True,
     )
+    tracker = get_active_tracker()
+    scrape_detail = ""
+    if tracker is not None:
+        c = tracker.counters_copy()
+        if c.get("new", 0) or c.get("duplicates", 0):
+            scrape_detail = f"+{c.get('new', 0)} new · {c.get('duplicates', 0)} dup"
+    report_stage_complete("scrape", scrape_detail or "Scrape finished")
     return {
         "exit_code": int(rc),
         "source": params.get("source", "all"),
@@ -283,10 +297,16 @@ def _exec_clean(
 ) -> dict[str, Any]:
     from layers.cleaning.service import CleaningService
 
+    report_stage_start("clean", "Running Layer 2a cleaning gate...")
     report = CleaningService(_clone_config(config), storage).run(
         dry_run=bool(params.get("dry_run", False)),
         force=bool(params.get("force", False)),
         stop_event=stop_event,
+    )
+    report_stage_complete(
+        "clean",
+        f"{report.kept} cleaned · {report.filtered_out} filtered",
+        counters={"cleaned": report.kept, "filtered_out": report.filtered_out},
     )
     return {
         "evaluated": report.evaluated,
@@ -348,10 +368,16 @@ def _exec_score(
 ) -> dict[str, Any]:
     from layers.scoring.service import ScoringService
 
+    report_stage_start("score", "Scoring offers against your CV...")
     report = ScoringService(_clone_config(config), storage).run(
         rescore=bool(params.get("force", False)),
         verbose=bool(params.get("verbose", False)),
         stop_event=stop_event,
+    )
+    report_stage_complete(
+        "score",
+        f"{report.scored} scored · {report.shortlisted} shortlisted",
+        counters={"scored": report.scored, "shortlisted": report.shortlisted},
     )
     return {
         "scored": report.scored,
@@ -389,6 +415,7 @@ def _exec_refresh_pipeline(
     params: dict[str, Any],
     stop_event: threading.Event,
 ) -> dict[str, Any]:
+    report_stage_start("scrape", "Discovering offers across configured sources...")
     scrape_res = _exec_scrape(
         config,
         storage,
@@ -402,23 +429,42 @@ def _exec_refresh_pipeline(
         },
         stop_event,
     )
+    tracker = get_active_tracker()
+    scrape_detail = ""
+    if tracker is not None:
+        c = tracker.counters_copy()
+        if c.get("new", 0) or c.get("duplicates", 0):
+            scrape_detail = f"+{c.get('new', 0)} new · {c.get('duplicates', 0)} dup"
+    report_stage_complete("scrape", scrape_detail or "Scrape finished")
     if stop_event.is_set():
         raise RunCancelledError("Cancelled after scrape stage.")
 
+    report_stage_start("clean", "Running Layer 2a cleaning gate...")
     clean_res = _exec_clean(
         config,
         storage,
         {"dry_run": False, "force": bool(params.get("force_clean", False))},
         stop_event,
     )
+    report_stage_complete(
+        "clean",
+        f"{clean_res['kept']} cleaned · {clean_res['filtered_out']} filtered",
+        counters={"cleaned": clean_res["kept"], "filtered_out": clean_res["filtered_out"]},
+    )
     if stop_event.is_set() or clean_res.get("stopped"):
         raise RunCancelledError("Cancelled after clean stage.")
 
+    report_stage_start("score", "Scoring offers against your CV...")
     score_res = _exec_score(
         config,
         storage,
         {"force": bool(params.get("force_score", False)), "verbose": False},
         stop_event,
+    )
+    report_stage_complete(
+        "score",
+        f"{score_res['scored']} scored · {score_res['shortlisted']} shortlisted",
+        counters={"scored": score_res["scored"], "shortlisted": score_res["shortlisted"]},
     )
     return {
         "scrape": scrape_res,

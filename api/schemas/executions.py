@@ -39,6 +39,7 @@ class ExecutionRecord(BaseModel):
     started_at: Optional[str] = None
     finished_at: Optional[str] = None
     updated_at: str
+    progress: Optional[dict[str, Any]] = None
 
 
 class ExecutionListResponse(BaseModel):

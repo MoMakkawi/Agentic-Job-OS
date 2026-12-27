@@ -18,6 +18,7 @@ logger = get_logger("api.access")
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
 _QUIET_GET_PATHS = frozenset(
     {
+        "/api/v1/jobs",
         "/api/v1/logs",
         "/api/v1/logs/stats",
         "/api/v1/system/tech-health",
@@ -121,9 +122,14 @@ class RequestIDMiddleware:
             if method == "GET" and status_code < 400 and (path in _QUIET_GET_PATHS or not path.startswith("/api/")):
                 return
             # Never log Authorization, Cookie, or query strings containing tokens
+            log_level = (
+                logging.ERROR
+                if status_code >= 500
+                else (logging.WARNING if status_code >= 400 else logging.INFO)
+            )
             log_event(
                 logger,
-                logging.INFO,
+                log_level,
                 f"{method} {path} -> {status_code} ({latency_ms:.1f}ms) [{req_id}]",
                 request_id=req_id,
                 method=method,

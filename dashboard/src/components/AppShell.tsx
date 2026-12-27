@@ -4,6 +4,51 @@ import { api, ApiClientError, getStoredToken, setStoredToken } from '../api/clie
 import { usePolling } from '../hooks/usePolling';
 import type { LogEntry, TechHealth } from '../types/api';
 
+const SHELL_CACHE_KEY = 'jobos_shell_cache_v1';
+
+interface ShellCache {
+  health: TechHealth | null;
+  drawerLogs: LogEntry[];
+  isCollapsed: boolean;
+  drawerHeight: number;
+}
+
+function readShellCache(): ShellCache | null {
+  try {
+    const raw = window.localStorage.getItem(SHELL_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ShellCache;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeShellCache(cache: ShellCache): void {
+  try {
+    window.localStorage.setItem(SHELL_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function isRoutineTechHealthLog(entry: LogEntry): boolean {
+  const layer = (entry.layer || '').toLowerCase();
+  const message = (entry.message || '').toLowerCase();
+  const isTechHealth =
+    layer.includes('tech_health') ||
+    layer.includes('tech-health') ||
+    layer.includes('tech health') ||
+    message.includes('/system/tech-health') ||
+    message.includes('/system/health') ||
+    message.includes('tech_health') ||
+    message.includes('tech health');
+  if (!isTechHealth) return false;
+  const rawLvl = (entry.level || 'INFO').toUpperCase();
+  return rawLvl !== 'WARN' && rawLvl !== 'WARNING' && rawLvl !== 'ERROR' && rawLvl !== 'CRITICAL';
+}
+
 function parseLogEntry(entry: LogEntry): {
   ts: string;
   level: string;
@@ -37,17 +82,37 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const isLogsPage = location.pathname === '/logs';
   const isOverviewActive = location.pathname === '/' || location.pathname.startsWith('/jobs/');
 
-  const [health, setHealth] = useState<TechHealth | null>(null);
-  const [drawerLogs, setDrawerLogs] = useState<LogEntry[]>([]);
+  const cachedShell = useState<ShellCache | null>(() => readShellCache())[0];
+  const [health, setHealth] = useState<TechHealth | null>(cachedShell?.health ?? null);
+  const [drawerLogs, setDrawerLogs] = useState<LogEntry[]>(cachedShell?.drawerLogs ?? []);
   const [authNeeded, setAuthNeeded] = useState(false);
   const [tokenInput, setTokenInput] = useState(getStoredToken());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Drawer resize / collapse state (collapsed by default on /logs and mobile phones)
-  const shouldStartCollapsed = isLogsPage || (typeof window !== 'undefined' && window.innerWidth < 768);
-  const [isCollapsed, setIsCollapsed] = useState(shouldStartCollapsed);
-  const [drawerHeight, setDrawerHeight] = useState(shouldStartCollapsed ? 34 : 136);
-  const [savedHeight, setSavedHeight] = useState(136);
+  const shouldStartCollapsed =
+    isLogsPage || (typeof window !== 'undefined' && window.innerWidth < 768);
+  const initialCollapsed = shouldStartCollapsed
+    ? true
+    : typeof cachedShell?.isCollapsed === 'boolean'
+      ? cachedShell.isCollapsed
+      : false;
+  const initialDrawerHeight = shouldStartCollapsed
+    ? 34
+    : typeof cachedShell?.drawerHeight === 'number' && cachedShell.drawerHeight >= 34
+      ? cachedShell.drawerHeight
+      : 136;
+  const [isCollapsed, setIsCollapsed] = useState(initialCollapsed);
+  const [drawerHeight, setDrawerHeight] = useState(initialDrawerHeight);
+  const [savedHeight, setSavedHeight] = useState(
+    initialDrawerHeight > 40 ? initialDrawerHeight : 136,
+  );
+
+  useEffect(() => {
+    if (!isLogsPage && typeof window !== 'undefined' && window.innerWidth >= 768) {
+      writeShellCache({ health, drawerLogs, isCollapsed, drawerHeight });
+    }
+  }, [health, drawerLogs, isCollapsed, drawerHeight, isLogsPage]);
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -133,6 +198,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const checks = health?.checks;
   const okCount = health?.ok_count ?? 4;
   const totalCount = health?.total_count ?? 4;
+  const hasTechHealthIssue = health !== null && okCount < totalCount;
+  const hasTechHealthError =
+    hasTechHealthIssue &&
+    (checks?.sources === false || checks?.db_wal === false || checks?.cv_pdf === false);
+  const techHealthLevelLabel = hasTechHealthError ? 'ERROR' : 'WARNING';
+  const visibleDrawerLogs = drawerLogs.filter((entry) => !isRoutineTechHealthLog(entry));
 
   const navClass = (active: boolean) =>
     active
@@ -282,62 +353,60 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </nav>
       </div>
 
-      {/* Clean Tech Health KPI Block */}
-      <div className="border-t border-border">
-        <Link
-          to="/settings"
-          onClick={onClose}
-          className="px-md py-sm hover:bg-surface-hover flex flex-col gap-xs"
-          title="View full Tech Health in Settings"
-        >
-          <div className="flex items-center justify-between">
-            <span className="font-label text-label-sm text-on-surface-secondary uppercase">
-              Tech Health
-            </span>
-            <span
-              className={`font-mono text-mono-xs ${
-                okCount === totalCount ? 'text-on-tier-a' : 'text-on-tier-c'
-              }`}
-            >
-              {okCount}/{totalCount} OK
-            </span>
-          </div>
-          <div className="grid grid-cols-2 gap-x-sm gap-y-xs font-mono text-mono-xs tabular-nums">
-            <span className="inline-flex items-center gap-xs text-on-canvas">
+      {/* Tech Health Alert Block (hidden while all checks are healthy) */}
+      {hasTechHealthIssue && (
+        <div className="border-t border-border">
+          <Link
+            to="/settings"
+            onClick={onClose}
+            className={`px-md py-sm hover:bg-surface-hover flex flex-col gap-xs ${
+              hasTechHealthError ? 'bg-danger-solid/[0.06]' : 'bg-warning-solid/[0.06]'
+            }`}
+            title="View full Tech Health in Settings"
+          >
+            <div className="flex items-center justify-between gap-xs">
+              <span className="font-label text-label-sm text-on-surface-secondary uppercase">
+                Tech Health
+              </span>
               <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  checks?.sources !== false ? 'bg-success-solid' : 'bg-danger-solid'
+                className={`px-1.5 py-0.5 rounded-xs border font-mono text-[10px] leading-none font-medium ${
+                  hasTechHealthError
+                    ? 'border-danger-solid/50 bg-danger-solid/15 text-on-tier-d'
+                    : 'border-warning-solid/50 bg-warning-solid/15 text-on-tier-c'
                 }`}
-              />
-              <span>Sources</span>
-            </span>
-            <span className="inline-flex items-center gap-xs text-on-canvas">
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  checks?.db_wal !== false ? 'bg-success-solid' : 'bg-danger-solid'
-                }`}
-              />
-              <span>DB WAL</span>
-            </span>
-            <span className="inline-flex items-center gap-xs text-on-canvas">
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  checks?.ragarenn !== false ? 'bg-success-solid' : 'bg-warning-solid'
-                }`}
-              />
-              <span>RAGaRenn</span>
-            </span>
-            <span className="inline-flex items-center gap-xs text-on-canvas">
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  checks?.cv_pdf !== false ? 'bg-success-solid' : 'bg-danger-solid'
-                }`}
-              />
-              <span>CV PDF</span>
-            </span>
-          </div>
-        </Link>
-      </div>
+              >
+                {techHealthLevelLabel}
+              </span>
+            </div>
+            <div className="flex flex-col gap-1 font-mono text-mono-xs tabular-nums">
+              {checks?.sources === false && (
+                <span className="inline-flex items-center gap-xs text-on-tier-d">
+                  <span className="w-1.5 h-1.5 rounded-full bg-danger-solid shrink-0" />
+                  <span>Sources error</span>
+                </span>
+              )}
+              {checks?.db_wal === false && (
+                <span className="inline-flex items-center gap-xs text-on-tier-d">
+                  <span className="w-1.5 h-1.5 rounded-full bg-danger-solid shrink-0" />
+                  <span>DB WAL error</span>
+                </span>
+              )}
+              {checks?.ragarenn === false && (
+                <span className="inline-flex items-center gap-xs text-on-tier-c">
+                  <span className="w-1.5 h-1.5 rounded-full bg-warning-solid shrink-0" />
+                  <span>RAGaRenn warning</span>
+                </span>
+              )}
+              {checks?.cv_pdf === false && (
+                <span className="inline-flex items-center gap-xs text-on-tier-d">
+                  <span className="w-1.5 h-1.5 rounded-full bg-danger-solid shrink-0" />
+                  <span>CV PDF missing</span>
+                </span>
+              )}
+            </div>
+          </Link>
+        </div>
+      )}
     </>
   );
 
@@ -389,21 +458,21 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <img src="/logo.jpg" alt="Agentic Job OS logo" className="w-5 h-5 rounded-xs object-cover shrink-0" />
           <span className="font-headline text-headline-sm text-on-surface truncate">Agentic Job OS</span>
         </div>
-        <Link
-          to="/settings"
-          className={`inline-flex items-center gap-xs font-mono text-mono-xs shrink-0 ${
-            okCount === totalCount ? 'text-on-tier-a' : 'text-on-tier-c'
-          }`}
-        >
-          <span
-            className={`w-1.5 h-1.5 rounded-full ${
-              okCount === totalCount ? 'bg-success-solid' : 'bg-warning-solid'
+        {hasTechHealthIssue && (
+          <Link
+            to="/settings"
+            className={`inline-flex items-center gap-xs font-mono text-mono-xs shrink-0 ${
+              hasTechHealthError ? 'text-on-tier-d' : 'text-on-tier-c'
             }`}
-          />
-          <span>
-            {okCount}/{totalCount} OK
-          </span>
-        </Link>
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                hasTechHealthError ? 'bg-danger-solid' : 'bg-warning-solid'
+              }`}
+            />
+            <span>{techHealthLevelLabel}</span>
+          </Link>
+        )}
       </div>
 
       {/* Mobile Slide-Over Drawer (< lg) */}
@@ -472,10 +541,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             id="logs-drawer-body"
             className="flex-1 min-h-0 overflow-y-auto overflow-x-auto px-md lg:px-lg py-sm font-mono text-mono-xs tabular-nums space-y-1"
           >
-            {drawerLogs.length === 0 ? (
+            {visibleDrawerLogs.length === 0 ? (
               <div className="text-on-surface-secondary leading-5">Waiting for log events...</div>
             ) : (
-              drawerLogs.map((entry) => {
+              visibleDrawerLogs.map((entry) => {
                 const parsed = parseLogEntry(entry);
                 return (
                   <div

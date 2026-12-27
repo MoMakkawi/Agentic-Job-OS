@@ -476,6 +476,13 @@ class OutreachDashboardService:
                 draft_ref=message_ref,
                 word_count=len(body.split()),
             )
+            self.storage.record_seen_company(
+                company=company,
+                source_url=draft.source_url,
+                recipient_emails=to_addresses,
+                target_role=draft.target_role,
+                status="sent",
+            )
         self.store.upsert_outreach_status(
             target_key=tkey,
             company=company,
@@ -507,6 +514,12 @@ class OutreachDashboardService:
             recipient_email=recipient_email,
             status="DISCARDED",
         )
+        with self.storage.session():
+            self.storage.record_seen_company(
+                company=company,
+                recipient_emails=[recipient_email] if recipient_email else (),
+                status="skipped",
+            )
         return tkey
 
     def load_json(self, drafts: Optional[list[dict[str, Any]]] = None, *, clear_discarded: bool = True) -> dict[str, Any]:

@@ -96,7 +96,7 @@ class SwarmOutreachParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     dry_run: bool = True
-    limit: int = Field(default=5, ge=1, le=20)
+    limit: int = Field(default=12, ge=1, le=30)
     provider: Optional[Literal["graph", "eml", "imap"]] = None
     account: Optional[str] = Field(default=None, max_length=64)
     lookback_days: Optional[int] = Field(default=None, ge=0, le=365)

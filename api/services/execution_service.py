@@ -7,6 +7,7 @@ from typing import Any, Optional
 from api.exceptions.errors import ConflictError, NotFoundError, NotImplementedAPIError
 from api.persistence.store import APIStore
 from api.services.registry import ServiceRegistry
+from api.worker.progress import build_fallback_progress
 from api.worker.state_machine import ExecutionStatus
 from shared.models import SearchConfig
 
@@ -181,11 +182,19 @@ class ExecutionService:
             "created_at": record["created_at"],
         }
 
+    def _with_progress(self, record: dict[str, Any]) -> dict[str, Any]:
+        prog: Optional[dict[str, Any]] = None
+        if self.worker is not None and hasattr(self.worker, "get_progress"):
+            prog = self.worker.get_progress(record["execution_id"])
+        if prog is None:
+            prog = build_fallback_progress(record)
+        return {**record, "progress": prog}
+
     def get_execution(self, execution_id: str) -> dict[str, Any]:
         record = self.store.get_execution(execution_id)
         if record is None:
             raise NotFoundError("EXECUTION_NOT_FOUND", f"Execution '{execution_id}' does not exist.")
-        return record
+        return self._with_progress(record)
 
     def list_executions(
         self,
@@ -196,13 +205,14 @@ class ExecutionService:
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
-        return self.store.list_executions(
+        items, total = self.store.list_executions(
             kind=kind,
             target_id=target_id,
             status=status,
             limit=limit,
             offset=offset,
         )
+        return [self._with_progress(item) for item in items], total
 
     def cancel_execution(
         self,

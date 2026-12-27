@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import {
   ExcelCheckboxFilter,
@@ -7,8 +8,11 @@ import {
   ExcelRangeFilter,
   ExcelTextFilter,
 } from '../components/ExcelColumnHeader';
+import PipelineStatusBanner from '../components/PipelineStatusBanner';
 import { usePolling } from '../hooks/usePolling';
-import type { JobSummary, JobSummaryStats } from '../types/api';
+import type { ExecutionRecord, JobSummary, JobSummaryStats } from '../types/api';
+
+const ACTIVE_EXEC_STATUSES = new Set(['queued', 'running', 'cancel_requested']);
 
 const SOURCE_OPTIONS = [
   { value: 'welcometothejungle', label: 'WTTJ' },
@@ -138,15 +142,116 @@ function sameStringSet(a: string[], b: string[]): boolean {
   return a.every((v) => setB.has(v));
 }
 
+function buildPageNumbers(current: number, totalPages: number): Array<number | 'ellipsis-left' | 'ellipsis-right'> {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+  const items: Array<number | 'ellipsis-left' | 'ellipsis-right'> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(totalPages - 1, current + 1);
+  if (start > 2) items.push('ellipsis-left');
+  for (let p = start; p <= end; p += 1) {
+    items.push(p);
+  }
+  if (end < totalPages - 1) items.push('ellipsis-right');
+  items.push(totalPages);
+  return items;
+}
+
+const PAGE_SIZE_OPTIONS = [25, 50, 100];
+const OVERVIEW_HANDOFF_KEY = 'jobos_overview_handoff_v1';
+
+interface OverviewHandoffState {
+  ts: number;
+  page: number;
+  pageSize: number;
+  search: string;
+  idFilter: string;
+  minScore: string;
+  maxScore: string;
+  tiers: string[];
+  titleFilter: string;
+  companyFilter: string;
+  efforts: string[];
+  locationFilter: string;
+  workModes: string[];
+  contracts: string[];
+  languages: string[];
+  sources: string[];
+  newScrapeOnly: boolean;
+  maxAgeDays: string;
+  letterFilters: string[];
+  statuses: string[];
+  sortBy: string;
+  sortOrder: 'asc' | 'desc';
+  scrollTop: number;
+  scrollLeft: number;
+  summary: JobSummaryStats | null;
+  jobs: JobSummary[];
+  total: number;
+  activeExecution: ExecutionRecord | null;
+  recentExecution: ExecutionRecord | null;
+  dismissedExecId: string | null;
+}
+
+let cachedHandoff: OverviewHandoffState | null = null;
+let handoffConsumed = false;
+
+function readOverviewHandoffOnce(): OverviewHandoffState | null {
+  if (handoffConsumed) return cachedHandoff;
+  handoffConsumed = true;
+  try {
+    const raw = window.localStorage.getItem(OVERVIEW_HANDOFF_KEY);
+    if (!raw) return null;
+    window.localStorage.removeItem(OVERVIEW_HANDOFF_KEY);
+    const parsed = JSON.parse(raw) as OverviewHandoffState;
+    if (!parsed || typeof parsed.ts !== 'number' || Date.now() - parsed.ts >= 15_000) {
+      return null;
+    }
+    cachedHandoff = parsed;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export default function OverviewPage() {
-  const [summary, setSummary] = useState<JobSummaryStats | null>(null);
-  const [jobs, setJobs] = useState<JobSummary[]>([]);
-  const [total, setTotal] = useState(0);
-  const [limit, setLimit] = useState(50);
-  const [runningLabel, setRunningLabel] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const initialHandoff = useRef<OverviewHandoffState | null>(readOverviewHandoffOnce()).current;
+  const pendingScrollRef = useRef<{ top: number; left: number } | null>(
+    initialHandoff
+      ? { top: initialHandoff.scrollTop ?? 0, left: initialHandoff.scrollLeft ?? 0 }
+      : null,
+  );
+  const [summary, setSummary] = useState<JobSummaryStats | null>(initialHandoff?.summary ?? null);
+  const [jobs, setJobs] = useState<JobSummary[]>(initialHandoff?.jobs ?? []);
+  const [total, setTotal] = useState(initialHandoff?.total ?? 0);
+  const [page, setPage] = useState(initialHandoff?.page ?? 1);
+  const [pageSize, setPageSize] = useState(initialHandoff?.pageSize ?? 50);
+  const [activeExecution, setActiveExecution] = useState<ExecutionRecord | null>(
+    initialHandoff?.activeExecution ?? null,
+  );
+  const [recentExecution, setRecentExecution] = useState<ExecutionRecord | null>(
+    initialHandoff?.recentExecution ?? null,
+  );
+  const [dismissedExecId, setDismissedExecId] = useState<string | null>(
+    initialHandoff?.dismissedExecId ?? null,
+  );
+  const [stopping, setStopping] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [generatingIds, setGeneratingIds] = useState<Record<number, boolean>>({});
   const mountedRef = useRef(true);
+  const prevActiveIdRef = useRef<string | null>(
+    initialHandoff?.activeExecution?.execution_id ?? null,
+  );
+  const prevSummarySigRef = useRef<string | null>(
+    initialHandoff?.summary
+      ? `${initialHandoff.summary.total_active}|${initialHandoff.summary.new_scrape_count}|${initialHandoff.summary.high_match_count}|${initialHandoff.summary.drafted_count}|${initialHandoff.summary.applied_count}`
+      : null,
+  );
+  const fetchSeqRef = useRef(0);
+  const tableContainerRef = useRef<HTMLDivElement | null>(null);
+  const fetchJobsRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     mountedRef.current = true;
@@ -156,51 +261,123 @@ export default function OverviewPage() {
   }, []);
 
   // Global & Excel-style per-column filters
-  const [search, setSearch] = useState('');
-  const [idFilter, setIdFilter] = useState('');
-  const [minScore, setMinScore] = useState('');
-  const [maxScore, setMaxScore] = useState('');
-  const [tiers, setTiers] = useState<string[]>([]);
-  const [titleFilter, setTitleFilter] = useState('');
-  const [companyFilter, setCompanyFilter] = useState('');
-  const [efforts, setEfforts] = useState<string[]>([]);
-  const [locationFilter, setLocationFilter] = useState('');
-  const [workModes, setWorkModes] = useState<string[]>([]);
-  const [contracts, setContracts] = useState<string[]>([]);
-  const [languages, setLanguages] = useState<string[]>([]);
-  const [sources, setSources] = useState<string[]>([]);
-  const [newScrapeOnly, setNewScrapeOnly] = useState(false);
-  const [maxAgeDays, setMaxAgeDays] = useState('');
-  const [letterFilters, setLetterFilters] = useState<string[]>([]);
-  const [statuses, setStatuses] = useState<string[]>([]);
+  const [search, setSearch] = useState(initialHandoff?.search ?? '');
+  const [idFilter, setIdFilter] = useState(initialHandoff?.idFilter ?? '');
+  const [minScore, setMinScore] = useState(initialHandoff?.minScore ?? '');
+  const [maxScore, setMaxScore] = useState(initialHandoff?.maxScore ?? '');
+  const [tiers, setTiers] = useState<string[]>(initialHandoff?.tiers ?? []);
+  const [titleFilter, setTitleFilter] = useState(initialHandoff?.titleFilter ?? '');
+  const [companyFilter, setCompanyFilter] = useState(initialHandoff?.companyFilter ?? '');
+  const [efforts, setEfforts] = useState<string[]>(initialHandoff?.efforts ?? []);
+  const [locationFilter, setLocationFilter] = useState(initialHandoff?.locationFilter ?? '');
+  const [workModes, setWorkModes] = useState<string[]>(initialHandoff?.workModes ?? []);
+  const [contracts, setContracts] = useState<string[]>(initialHandoff?.contracts ?? []);
+  const [languages, setLanguages] = useState<string[]>(initialHandoff?.languages ?? []);
+  const [sources, setSources] = useState<string[]>(initialHandoff?.sources ?? []);
+  const [newScrapeOnly, setNewScrapeOnly] = useState(initialHandoff?.newScrapeOnly ?? false);
+  const [maxAgeDays, setMaxAgeDays] = useState(initialHandoff?.maxAgeDays ?? '');
+  const [letterFilters, setLetterFilters] = useState<string[]>(initialHandoff?.letterFilters ?? []);
+  const [statuses, setStatuses] = useState<string[]>(initialHandoff?.statuses ?? []);
 
-  const [sortBy, setSortBy] = useState('match_score');
-  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
+  const [sortBy, setSortBy] = useState(initialHandoff?.sortBy ?? 'match_score');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(initialHandoff?.sortOrder ?? 'desc');
+
+  useLayoutEffect(() => {
+    if (pendingScrollRef.current && jobs.length > 0 && tableContainerRef.current) {
+      const target = pendingScrollRef.current;
+      pendingScrollRef.current = null;
+      cachedHandoff = null;
+      tableContainerRef.current.scrollTop = target.top;
+      tableContainerRef.current.scrollLeft = target.left;
+    }
+  }, [jobs]);
 
   const fetchSummaryAndRuns = useCallback(async () => {
     try {
       const [s, execs] = await Promise.all([
         api.getJobsSummary(),
-        api.listExecutions({ status: 'running', limit: 5 }),
+        api.listExecutions({ limit: 5 }),
       ]);
+      if (!mountedRef.current) return;
       setSummary(s);
-      if (execs.items && execs.items.length > 0) {
-        setRunningLabel(`Running: ${execs.items[0].target_id}`);
+      const summarySig = `${s.total_active}|${s.new_scrape_count}|${s.high_match_count}|${s.drafted_count}|${s.applied_count}`;
+      const summaryChanged = prevSummarySigRef.current !== null && prevSummarySigRef.current !== summarySig;
+      prevSummarySigRef.current = summarySig;
+
+      const items = execs.items || [];
+      const active = items.find((e) => ACTIVE_EXEC_STATUSES.has(e.status)) ?? null;
+      const prevActiveId = prevActiveIdRef.current;
+
+      if (active) {
+        prevActiveIdRef.current = active.execution_id;
+        setActiveExecution(active);
+        setRecentExecution(null);
+        if (summaryChanged) {
+          fetchJobsRef.current();
+        }
       } else {
-        setRunningLabel(null);
+        setActiveExecution(null);
+        setStopping(false);
+        if (prevActiveId) {
+          const justFinished = items.find((e) => e.execution_id === prevActiveId) ?? items[0] ?? null;
+          prevActiveIdRef.current = null;
+          if (justFinished) {
+            setRecentExecution(justFinished);
+            setDismissedExecId(null);
+          }
+          fetchJobsRef.current();
+        } else if (summaryChanged) {
+          fetchJobsRef.current();
+        }
       }
     } catch {
       // handled gracefully by shell
     }
   }, []);
 
+  const filterKey = JSON.stringify([
+    search,
+    idFilter,
+    minScore,
+    maxScore,
+    tiers,
+    titleFilter,
+    companyFilter,
+    efforts,
+    locationFilter,
+    workModes,
+    contracts,
+    languages,
+    sources,
+    newScrapeOnly,
+    maxAgeDays,
+    letterFilters,
+    statuses,
+    sortBy,
+    sortOrder,
+    pageSize,
+  ]);
+  const prevFilterKeyRef = useRef(filterKey);
+  const filtersChangedThisRender = prevFilterKeyRef.current !== filterKey;
+  const effectivePage = filtersChangedThisRender ? 1 : page;
+
+  useEffect(() => {
+    if (prevFilterKeyRef.current !== filterKey) {
+      prevFilterKeyRef.current = filterKey;
+      if (page !== 1) {
+        setPage(1);
+      }
+    }
+  }, [filterKey, page]);
+
   const fetchJobs = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     try {
       const params: Record<string, string | number | boolean | undefined> = {
         sort_by: sortBy,
         sort_order: sortOrder,
-        limit,
-        offset: 0,
+        limit: pageSize,
+        offset: (effectivePage - 1) * pageSize,
       };
       if (search.trim()) params.q = search.trim();
       if (idFilter.trim()) params.id_filter = idFilter.trim();
@@ -231,6 +408,7 @@ export default function OverviewPage() {
       if (statuses.length > 0) params.status = statuses.join(',');
 
       const res = await api.listJobs(params);
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
       setJobs(res.items || []);
       setTotal(res.pagination.total);
     } catch {
@@ -256,8 +434,33 @@ export default function OverviewPage() {
     statuses,
     sortBy,
     sortOrder,
-    limit,
+    pageSize,
+    effectivePage,
   ]);
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  useEffect(() => {
+    if (total > 0 && page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [total, page, totalPages]);
+
+  const goToPage = (nextPage: number) => {
+    const clamped = Math.max(1, Math.min(totalPages, nextPage));
+    if (clamped === page) return;
+    setPage(clamped);
+    tableContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handlePageSizeChange = (nextSize: number) => {
+    setPageSize(nextSize);
+    setPage(1);
+    tableContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    fetchJobsRef.current = fetchJobs;
+  }, [fetchJobs]);
 
   useEffect(() => {
     fetchSummaryAndRuns();
@@ -271,8 +474,8 @@ export default function OverviewPage() {
     return () => window.clearTimeout(id);
   }, [fetchJobs, hasTypedFilter]);
 
-  usePolling(fetchSummaryAndRuns, 4000, true);
-  usePolling(fetchJobs, 8000, !!runningLabel);
+  usePolling(fetchSummaryAndRuns, activeExecution ? 1500 : 5000, true);
+  usePolling(fetchJobs, 2500, Boolean(activeExecution));
 
   const handleSort = (col: string, dir: 'asc' | 'desc') => {
     setSortBy(col);
@@ -282,12 +485,17 @@ export default function OverviewPage() {
   const colSortDir = (col: string): 'asc' | 'desc' | null => (sortBy === col ? sortOrder : null);
 
   const handleRunWorkflow = async (wfId: string, label: string) => {
+    if (activeExecution) return;
     try {
       setActionMsg(`Queueing ${label}...`);
-      await api.runWorkflow(wfId, {});
-      setActionMsg(`${label} queued`);
-      fetchSummaryAndRuns();
-      window.setTimeout(() => setActionMsg(null), 3000);
+      const accepted = await api.runWorkflow(wfId, {});
+      setDismissedExecId(null);
+      setRecentExecution(null);
+      if (accepted.execution_id) {
+        prevActiveIdRef.current = accepted.execution_id;
+      }
+      setActionMsg(null);
+      await fetchSummaryAndRuns();
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : `Failed to run ${label}`);
       window.setTimeout(() => setActionMsg(null), 4000);
@@ -296,12 +504,17 @@ export default function OverviewPage() {
 
   const handleStop = async () => {
     try {
-      setActionMsg('Stopping active runs...');
-      await api.stopAll();
-      setActionMsg('Stop signal sent');
-      fetchSummaryAndRuns();
-      window.setTimeout(() => setActionMsg(null), 3000);
+      setStopping(true);
+      setActionMsg('Sending stop signal...');
+      if (activeExecution) {
+        await api.cancelExecution(activeExecution.execution_id);
+      } else {
+        await api.stopAll();
+      }
+      await fetchSummaryAndRuns();
+      window.setTimeout(() => setActionMsg(null), 2500);
     } catch (err) {
+      setStopping(false);
       setActionMsg(err instanceof Error ? err.message : 'Stop failed');
     }
   };
@@ -524,10 +737,88 @@ export default function OverviewPage() {
     });
   }
 
+  const openJobBehindOverview = (jobId: number) => {
+    const snapshot: OverviewHandoffState = {
+      ts: Date.now(),
+      page,
+      pageSize,
+      search,
+      idFilter,
+      minScore,
+      maxScore,
+      tiers,
+      titleFilter,
+      companyFilter,
+      efforts,
+      locationFilter,
+      workModes,
+      contracts,
+      languages,
+      sources,
+      newScrapeOnly,
+      maxAgeDays,
+      letterFilters,
+      statuses,
+      sortBy,
+      sortOrder,
+      scrollTop: tableContainerRef.current?.scrollTop ?? 0,
+      scrollLeft: tableContainerRef.current?.scrollLeft ?? 0,
+      summary,
+      jobs,
+      total,
+      activeExecution,
+      recentExecution,
+      dismissedExecId,
+    };
+    try {
+      window.localStorage.setItem(OVERVIEW_HANDOFF_KEY, JSON.stringify(snapshot));
+    } catch {
+      try {
+        window.localStorage.setItem(
+          OVERVIEW_HANDOFF_KEY,
+          JSON.stringify({ ...snapshot, jobs: [] }),
+        );
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    const overviewTab = window.open(window.location.href, '_blank');
+    if (overviewTab) {
+      overviewTab.opener = null;
+      navigate(`/jobs/${jobId}`);
+    } else {
+      try {
+        window.localStorage.removeItem(OVERVIEW_HANDOFF_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      window.open(`/jobs/${jobId}`, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const handleJobLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, jobId: number) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    e.preventDefault();
+    openJobBehindOverview(jobId);
+  };
+
   const hasAnyFilter = search.trim() !== '' || pills.length > 0;
   const isHighMatchActive = sameStringSet(tiers, ['A', 'B']);
   const isEasyApplyActive = sameStringSet(efforts, ['easy']);
   const isVelocityActive = sameStringSet(statuses, ['DRAFTED', 'APPLIED']);
+  const bannerExecution =
+    activeExecution ??
+    (recentExecution && recentExecution.execution_id !== dismissedExecId ? recentExecution : null);
+  const runningSummaryText = activeExecution?.progress
+    ? activeExecution.progress.total_stages > 1 && activeExecution.progress.stage_index > 0
+      ? `${activeExecution.progress.workflow_label} · Step ${activeExecution.progress.stage_index}/${activeExecution.progress.total_stages}: ${activeExecution.progress.stage_label}`
+      : activeExecution.progress.workflow_label
+    : activeExecution
+      ? `Running: ${activeExecution.target_id}`
+      : null;
 
   return (
     <>
@@ -536,13 +827,13 @@ export default function OverviewPage() {
         <div className="flex items-center gap-sm font-mono text-mono-xs tabular-nums min-w-0">
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              runningLabel ? 'bg-warning-solid' : 'bg-success-solid'
+              activeExecution ? 'bg-warning-solid animate-pulse' : 'bg-success-solid'
             }`}
           />
           {actionMsg ? (
             <span className="text-on-canvas truncate">{actionMsg}</span>
-          ) : runningLabel ? (
-            <span className="text-on-tier-c truncate">{runningLabel}</span>
+          ) : runningSummaryText ? (
+            <span className="text-on-tier-c truncate">{runningSummaryText}</span>
           ) : (
             <>
               <span className="text-on-canvas">
@@ -559,32 +850,36 @@ export default function OverviewPage() {
           <button
             id="run-all-btn"
             type="button"
-            onClick={() => handleRunWorkflow('refresh_pipeline', 'Run All')}
-            className="h-8 px-md rounded-xs bg-primary text-on-primary font-label text-label-md hover:opacity-90 inline-flex items-center gap-xs"
+            disabled={Boolean(activeExecution)}
+            onClick={() => handleRunWorkflow('refresh_pipeline', 'Full Refresh Pipeline')}
+            className="h-8 px-md rounded-xs bg-primary text-on-primary font-label text-label-md hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-xs"
           >
             <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" fill="currentColor">
               <path d="M4 2.5L13 8L4 13.5V2.5Z" />
             </svg>
-            <span>Run All</span>
+            <span>{activeExecution?.target_id === 'refresh_pipeline' ? 'Running...' : 'Run All'}</span>
           </button>
           <button
             type="button"
-            onClick={() => handleRunWorkflow('scrape', 'Scrape')}
-            className="h-8 px-sm rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover inline-flex items-center"
+            disabled={Boolean(activeExecution)}
+            onClick={() => handleRunWorkflow('scrape', 'Job Discovery (Scrape)')}
+            className="h-8 px-sm rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center"
           >
             Scrape
           </button>
           <button
             type="button"
-            onClick={() => handleRunWorkflow('clean', 'Clean')}
-            className="h-8 px-sm rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover inline-flex items-center"
+            disabled={Boolean(activeExecution)}
+            onClick={() => handleRunWorkflow('clean', 'Cleaning Gate')}
+            className="h-8 px-sm rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center"
           >
             Clean
           </button>
           <button
             type="button"
-            onClick={() => handleRunWorkflow('score', 'Score')}
-            className="h-8 px-sm rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover inline-flex items-center"
+            disabled={Boolean(activeExecution)}
+            onClick={() => handleRunWorkflow('score', 'CV Scoring')}
+            className="h-8 px-sm rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center"
           >
             Score
           </button>
@@ -604,6 +899,20 @@ export default function OverviewPage() {
           </button>
         </div>
       </header>
+
+      {/* Live Pipeline Progress Banner */}
+      {bannerExecution && (
+        <PipelineStatusBanner
+          execution={bannerExecution}
+          onStop={handleStop}
+          stopping={stopping}
+          onDismiss={
+            !activeExecution
+              ? () => setDismissedExecId(bannerExecution.execution_id)
+              : undefined
+          }
+        />
+      )}
 
       {/* Clickable KPI Shortcut Cards */}
       <section className="grid grid-cols-2 lg:grid-cols-4 border-b border-border bg-canvas shrink-0">
@@ -759,13 +1068,24 @@ export default function OverviewPage() {
           )}
         </div>
 
-        <span className="font-mono text-mono-xs text-on-surface-secondary tabular-nums whitespace-nowrap shrink-0">
-          {total.toLocaleString()} offers
-        </span>
+        <div className="flex items-center gap-sm shrink-0">
+          {activeExecution && (
+            <span
+              className="px-2 py-0.5 rounded-full border border-warning-solid/40 bg-warning-solid/10 font-mono text-[10.5px] text-on-tier-c inline-flex items-center gap-1.5 whitespace-nowrap"
+              title="Table updates automatically while the pipeline runs"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-warning-solid animate-pulse" />
+              Live
+            </span>
+          )}
+          <span className="font-mono text-mono-xs text-on-surface-secondary tabular-nums whitespace-nowrap shrink-0">
+            {total.toLocaleString()} offers
+          </span>
+        </div>
       </div>
 
       {/* Excel-Style Filterable Jobs Table */}
-      <div className="flex-1 min-h-0 overflow-auto">
+      <div ref={tableContainerRef} className="flex-1 min-h-0 overflow-auto">
         <table className="w-full min-w-[1120px] border-collapse text-left">
           <thead className="sticky top-0 bg-surface border-b border-border z-10">
             <tr className="h-9">
@@ -1076,7 +1396,7 @@ export default function OverviewPage() {
                   key={job.id}
                   onClick={(e) => {
                     if ((e.target as HTMLElement).closest('a, button')) return;
-                    window.open(`/jobs/${job.id}`, '_blank', 'noopener,noreferrer');
+                    openJobBehindOverview(job.id);
                   }}
                   onAuxClick={(e) => {
                     if (e.button !== 1) return;
@@ -1095,6 +1415,7 @@ export default function OverviewPage() {
                       href={`/jobs/${job.id}`}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={(e) => handleJobLinkClick(e, job.id)}
                       className="hover:text-on-canvas hover:underline"
                     >
                       #{job.id}
@@ -1120,6 +1441,7 @@ export default function OverviewPage() {
                       href={`/jobs/${job.id}`}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={(e) => handleJobLinkClick(e, job.id)}
                       title="Open in new tab"
                       className="inline-flex items-center gap-1.5 min-w-0 max-w-full hover:text-on-tier-a hover:underline"
                     >
@@ -1139,7 +1461,15 @@ export default function OverviewPage() {
                     </a>
                   </td>
                   <td className="px-sm font-body text-body-sm text-on-surface-secondary max-w-[160px] truncate">
-                    {job.company}
+                    <a
+                      href={`/jobs/${job.id}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => handleJobLinkClick(e, job.id)}
+                      className="hover:text-on-canvas hover:underline"
+                    >
+                      {job.company}
+                    </a>
                   </td>
                   <td className="px-sm">
                     {easy ? (
@@ -1242,22 +1572,83 @@ export default function OverviewPage() {
             )}
           </tbody>
         </table>
+      </div>
 
-        {total > jobs.length && (
-          <div className="px-lg py-sm border-t border-border bg-surface flex items-center justify-between font-mono text-mono-xs text-on-surface-secondary">
+      {/* Pinned Clean Pagination Footer */}
+      {total > 0 && (
+        <div className="px-md lg:px-lg py-2 border-t border-border bg-surface flex flex-wrap items-center justify-between gap-sm shrink-0">
+          <div className="flex items-center gap-sm font-mono text-mono-xs text-on-surface-secondary tabular-nums">
             <span>
-              Showing {jobs.length} of {total} offers
+              Showing {((effectivePage - 1) * pageSize + 1).toLocaleString()}–
+              {Math.min(effectivePage * pageSize, total).toLocaleString()} of{' '}
+              {total.toLocaleString()}
             </span>
+            <label className="inline-flex items-center gap-1.5 text-on-surface-secondary">
+              <span className="sr-only">Rows per page</span>
+              <select
+                value={pageSize}
+                onChange={(e) => handlePageSizeChange(Number(e.target.value))}
+                className="h-7 px-2 rounded-xs border border-border bg-canvas font-mono text-[11px] text-on-canvas focus:outline-none focus:border-primary"
+              >
+                {PAGE_SIZE_OPTIONS.map((sz) => (
+                  <option key={sz} value={sz}>
+                    {sz} / page
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <nav aria-label="Offers pagination" className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => setLimit((prev) => prev + 50)}
-              className="h-8 px-sm rounded-xs border border-border bg-canvas text-on-canvas hover:bg-surface-hover inline-flex items-center"
+              disabled={effectivePage <= 1}
+              onClick={() => goToPage(effectivePage - 1)}
+              className="h-7 px-2.5 rounded-xs border border-border bg-canvas font-label text-[12px] text-on-canvas hover:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              Load 50 more
+              Prev
             </button>
-          </div>
-        )}
-      </div>
+
+            {buildPageNumbers(effectivePage, totalPages).map((item) => {
+              if (item === 'ellipsis-left' || item === 'ellipsis-right') {
+                return (
+                  <span
+                    key={item}
+                    className="w-7 h-7 inline-flex items-center justify-center font-mono text-[11px] text-on-surface-secondary"
+                  >
+                    …
+                  </span>
+                );
+              }
+              const isCurrent = item === effectivePage;
+              return (
+                <button
+                  key={item}
+                  type="button"
+                  aria-current={isCurrent ? 'page' : undefined}
+                  onClick={() => goToPage(item)}
+                  className={`min-w-[28px] h-7 px-1.5 rounded-xs border font-mono text-[11px] tabular-nums transition-colors ${
+                    isCurrent
+                      ? 'border-primary bg-primary text-on-primary font-medium'
+                      : 'border-border bg-canvas text-on-canvas hover:bg-surface-hover'
+                  }`}
+                >
+                  {item}
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              disabled={effectivePage >= totalPages}
+              onClick={() => goToPage(effectivePage + 1)}
+              className="h-7 px-2.5 rounded-xs border border-border bg-canvas font-label text-[12px] text-on-canvas hover:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              Next
+            </button>
+          </nav>
+        </div>
+      )}
     </>
   );
 }

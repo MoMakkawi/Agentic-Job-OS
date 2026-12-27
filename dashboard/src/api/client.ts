@@ -185,6 +185,14 @@ export const api = {
   getExecution(executionId: string): Promise<ExecutionRecord> {
     return request(`/executions/${encodeURIComponent(executionId)}`);
   },
+  getExecutionLogs(executionId: string, limit = 30): Promise<LogListResponse> {
+    return request(`/executions/${encodeURIComponent(executionId)}/logs?limit=${limit}`);
+  },
+  cancelExecution(executionId: string): Promise<{ execution_id: string; status: string; message: string; stopped: boolean }> {
+    return request(`/executions/${encodeURIComponent(executionId)}/cancel`, {
+      method: 'POST',
+    });
+  },
 
   // Outreach
   getOutreach(): Promise<OutreachOverview> {
