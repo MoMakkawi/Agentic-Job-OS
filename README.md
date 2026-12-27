@@ -4,95 +4,205 @@
 
 # Agentic Job OS
 
+A local-first, **human-in-the-loop** job search operating system — combining multi-source scraping, offline CV scoring, agentic Word letters, proactive outreach drafts, a FastAPI backend, and a React workbench.
+
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
+![FastAPI](https://img.shields.io/badge/API-FastAPI%20%2Fapi%2Fv1%2F-009688?logo=fastapi&logoColor=white)
+![React 18 + TypeScript](https://img.shields.io/badge/Dashboard-React%2018%20%2B%20TS-61DAFB?logo=react&logoColor=black)
 ![Scrapling](https://img.shields.io/badge/Scraper-Scrapling-0E7490)
 ![SQLite WAL](https://img.shields.io/badge/Storage-SQLite%20WAL-003B57?logo=sqlite&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-284%20passing-16A34A)
+![Tests](https://img.shields.io/badge/Tests-299%20passing-16A34A)
 ![Human in the Loop](https://img.shields.io/badge/Mode-Human--in--the--Loop-4F46E5)
 
-A local-first, **human-in-the-loop** job search operating system built on a modular layered architecture. It combines configurable multi-source job discovery over **[Scrapling](https://github.com/D4Vinci/Scrapling)**, rule-based cleaning, offline CV scoring, LLM-assisted motivation letters, proactive outreach drafts, and a versioned **FastAPI REST API** — **without ever auto-applying or auto-sending emails**.
+[Capabilities](#capabilities) · [Architecture](#architecture) · [Workbench Dashboard](#workbench-dashboard) · [Quick Start](#quick-start) · [Configuration](#configuration) · [Testing](#extending--testing)
 
-## Features
+## Capabilities
 
-- **Multi-Source Scraping (`layers/scraping/`):** Collects listings from job boards, public ATS APIs (Ashby, Greenhouse, Lever, SmartRecruiters), and auto-discovered direct company scrapers backed by reusable portal adapters (`eightfold`, `lever`, `oracle_cloud`, `phenom`, `smartrecruiters`, `successfactors`, `teamtailor`, `workday`). Includes adaptive AIMD concurrency, resumable SQLite checkpoints (`--resume`), internet-outage recovery, persistent `url_cache`, and 3-layer deduplication (canonical URL, composite key, fuzzy matching).
-- **Configurable Cleaning Gate (`layers/cleaning/`):** Applies user-defined rules from [config/filters.yaml](config/filters.yaml), [config/scoring.yaml](config/scoring.yaml), and [config/cv_profile.yaml](config/cv_profile.yaml). Supported filter categories include target keywords, contract types, geography/location, experience range policy, spoken-language requirements, work mode, company/term exclusions, recency, and description completeness. Unchanged offers are cached by version hash, and rejected offers are soft-marked `FILTERED_OUT` (reversible via `clean --restore`).
-- **Offline CV Scoring (`layers/scoring/`):** Fast local multi-signal scorer with zero LLM calls by default — combines TF-IDF cosine similarity (`scikit-learn`), skill coverage, title fit, experience fit, language fit, and logistics fit. Parses `.tex`, `.pdf`, `.md`, and `.txt` CVs (with multi-language matching), assigns transparent `A`–`D` tiers, promotes shortlisted offers, and explains decisions via `--show-top` and `--explain`.
-- **Agentic Motivation Letters (`layers/agentic/`):** Generates grounded one-page A4 Word (`.docx`) motivation letters via a **Plan → Draft → Verify/Critic/Revise → Render** loop using pluggable LLM providers (OpenAI-compatible endpoints, Ollama, OpenAI, Gemini, Anthropic) with configurable failover. Includes a `CVTailorAgent` stub reserved for future LaTeX CV tailoring.
-- **Proactive Outreach Drafts (`layers/application/`):** Discovers target companies on the live web via Antigravity CLI (`/swarm`) using an editable prompt template ([config/outreach_prompt.md](config/outreach_prompt.md)). Enforces strict URL and published-email validation, skips recently contacted entries via the SQLite `outreach_ledger` cooldown table, supports optional CV and `.docx` letter attachments, and saves **Drafts only** via Microsoft Graph (`Mail.ReadWrite`), local `.eml` (`X-Unsent: 1`), or IMAP. Also supports legacy Markdown letter drafting (`draft`).
-- **REST API Layer (`api/`, `/api/v1/`):** Modular monolith FastAPI backend ready for web dashboard integration. Exposes system health/readiness/metrics, agent and workflow management, a persistent SQLite background worker with cooperative cancellation and safe retries, read-only job queries and application pipeline views, admin-gated approvals with audit logging, interval/cron scheduling with leader election, and redacted log streams. See [docs/API.md](docs/API.md).
-- **Run Control, Logging & Tracking (`shared/`, `layers/tracking/`):** Universal graceful stop (`Ctrl+C`, `Ctrl+S`, `q`, or `python main.py stop`), PID-verified single-run locks, structured console + JSONL logging (`data/logs/pipeline.jsonl`), change-aware LaTeX CV → PDF compilation in temp directories, pipeline funnel status (`track status`), and on-demand Excel export (`track export`).
-- **Workbench UI Designs (`stitch/`):** Flat, high-density dark-mode engineering console specifications ([stitch/DESIGN.md](stitch/DESIGN.md), [stitch/tailwind.config.js](stitch/tailwind.config.js)), project logo, and 5 reference HTML screens (`Overview`, `Job Detail`, `Outreach`, `Logs`, `Settings`) exported from Google Stitch to pair with the `/api/v1/` REST API.
+| Module | Highlights |
+| :--- | :--- |
+| **Discovery** (`layers/scraping/`) | 5 job boards, 24 ATS APIs, and 37 direct company scrapers (8 reusable adapters); AIMD concurrency, resumable checkpoints, outage guard, 3-layer dedup, and `seen_companies` registry. |
+| **Cleaning Gate** (`layers/cleaning/`) | Rule engine over `filters.yaml`, `scoring.yaml`, and `cv_profile.yaml` (geo, contract, experience, language, work-mode, recency); version-hashed caching and reversible soft-filtering (`FILTERED_OUT`). |
+| **Offline Scoring** (`layers/scoring/`) | Zero-LLM local scorer combining bilingual TF-IDF similarity, skill coverage, title/tool fit, and logistics into transparent `A`–`D` tiers with `--explain`. |
+| **Agentic Letters** (`layers/agentic/`) | Plan → Draft → Critic → Render loop producing table-free executive A4 `.docx` letters with clickable links; pluggable LLMs (`ragarenn` + `ollama` failover, OpenAI, Gemini, Anthropic) and deterministic grounding checks. |
+| **Proactive Outreach** (`layers/application/`) | Live web discovery via Antigravity `/swarm`, auto-excluding `seen_companies` and cooldown ledger entries; named-contact personalization, CV + `.docx` attachments, and **Drafts-only** delivery (Graph / EML / IMAP). |
+| **Workbench UI** (`dashboard/`) | React 18 + Tailwind dark-mode console served by FastAPI: live multi-stage progress banner, Excel-style column filters, in-app `.docx` editor, Outreach composer, Logs stream, and live Tech Health / YAML Settings. |
+| **REST API & Worker** (`api/`) | Versioned `/api/v1/` FastAPI monolith (11 routers), single-owner token auth, persistent SQLite worker with cooperative cancellation, cron/interval scheduler, and redacted log streams. |
+| **Ops & Control** (`shared/`, `layers/tracking/`) | Universal graceful stop (`Ctrl+C`, `Ctrl+S`, `q`, `main.py stop`, UI Stop), PID locks, JSONL logging, temp-dir LaTeX → PDF CV builder, funnel status, and `.xlsx` export. |
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-    CLI["CLI (main.py)"] --> L["Modular Layers"]
-    API["REST API (api/ · /api/v1/)"] --> L
-    L --> DB[("SQLite WAL\ndata/jobs.db")]
-    L --> LOG["Structured Logging\n(Console + JSONL)"]
-    CV["User CVs\n(.tex / .pdf / .md / .txt)"] --> L
+flowchart TB
+    subgraph Interfaces["1. Clients & Entrypoints"]
+        CLI["CLI (main.py · cli/)\nscrape · clean · score · agent · swarm · track · stop"]
+        UI["React Workbench (dashboard/)\nOverview · Job Detail · Outreach · Logs · Settings\nLive Progress Banner · Excel Filters · .docx Editor"]
+    end
+
+    subgraph ControlPlane["2. API & Async Control Plane (api/)"]
+        API["FastAPI Monolith (/api/v1/ · 11 Routers)\nSingle-Owner Auth · Rate Limit · Redaction · SPA Host"]
+        Worker["Background Worker & Scheduler (api/worker/)\n6-State Queue · Cron Leader Lock · ExecutionProgressTracker"]
+    end
+
+    subgraph Pipeline["3. Modular Domain Layers (layers/)"]
+        L1["L1 · Scraping (layers/scraping/)\n5 Boards · 24 ATS · 37 Direct Sites (8 Adapters)\nAIMD Concurrency · NetworkGuard · 3-Layer Dedup"]
+        L2["L2a · Cleaning Gate (layers/cleaning/)\nGeo · Contract · Experience · Language · Work-Mode"]
+        L3["L2b · Offline Scoring (layers/scoring/)\nBilingual CV Parser · TF-IDF · Skill & Title Fit · Tiers A-D"]
+        L4["L3 · Agentic Letters (layers/agentic/)\nPlan -> Draft -> Verify/Critic -> Render A4 .docx\nRAGaRenn -> Ollama Failover · OpenAI · Gemini · Anthropic"]
+        L5["L4 · Proactive Outreach (layers/application/)\nAntigravity /swarm -> seen_companies & Cooldown Filter\nGraph (Mail.ReadWrite) · EML · IMAP Drafts | UI Manual Send"]
+        L6["L5 · Tracking (layers/tracking/)\nFunnel Snapshot · On-Demand .xlsx Export"]
+    end
+
+    subgraph Storage["4. Shared Foundation & Local State (shared/ · config/ · data/)"]
+        Shared["Shared Core (shared/)\nRunController (Stop/Locks) · cv_builder (LaTeX->PDF) · JSONL Logger"]
+        DB[("SQLite WAL (data/jobs.db)\njobs · job_cleaning · job_evaluations · url_cache\nseen_companies · agent_artifacts · outreach_ledger · api_*")]
+        Assets["Config & Local Artifacts (config/ · data/)\nYAML Rules & Prompts · Bilingual CVs · .docx Letters · .eml Drafts"]
+    end
+
+    UI -->|"REST /api/v1/"| API
+    API -->|"Enqueue / Cancel"| Worker
+    Worker -->|"Executes"| Pipeline
+    CLI -->|"Direct Runs"| Pipeline
+    CLI --> Shared
+
+    L1 --> L2 --> L3 --> L4
+    L3 --> L6
+    L1 -. "seen_companies" .-> L5
+    L4 -. "outreach .docx" .-> L5
+
+    Pipeline --> DB
+    Worker --> DB
+    API --> DB
+    Assets --> Shared
+    Shared --> Pipeline
 ```
 
-**Offer lifecycle:** `NEW` → `CLEANED` / `FILTERED_OUT` → `SHORTLISTED` / `SCORED` / `REJECTED` → `DRAFTED` → `APPLIED` *(plus `DUPLICATE` from deduplication).*
+**Offer lifecycle:** `NEW` → `CLEANED` / `FILTERED_OUT` → `SHORTLISTED` / `SCORED` / `REJECTED` → `DRAFTED` → `APPLIED` *(plus `DUPLICATE`).*
+
+<details>
+<summary><strong>Repository Structure</strong></summary>
 
 ```text
 Agentic-Job-OS/
 ├── main.py                  # Thin CLI entrypoint
+├── dashboard/               # React 18 + TypeScript + Vite 5 + Tailwind workbench UI
+│   ├── src/
+│   │   ├── pages/           # OverviewPage, JobDetailPage, OutreachPage, LogsPage, SettingsPage
+│   │   ├── components/      # AppShell, PipelineStatusBanner, ExcelColumnHeader
+│   │   ├── api/             # Typed REST API client
+│   │   ├── hooks/           # usePolling
+│   │   └── types/           # Shared API TypeScript interfaces
+│   ├── vite.config.ts       # Dev proxy (/api -> 127.0.0.1:8000) & dist build
+│   └── tailwind.config.js   # Dark-mode theme tokens
 ├── api/                     # FastAPI REST API modular monolith (/api/v1/)
-│   ├── main.py              # App factory, lifespan, middleware & routers
+│   ├── main.py              # App factory, lifespan, middleware & SPA static serving
 │   ├── config.py            # Environment settings (JOBOS_API_*)
-│   ├── routes/              # system, agents, workflows, executions, jobs, applications, approvals, schedules, logs
+│   ├── routes/              # system, agents, workflows, executions, jobs, applications,
+│   │                        # approvals, schedules, logs, outreach, config_mgmt
 │   ├── schemas/             # Pydantic v2 request/response models
 │   ├── services/            # Application services & agent/workflow registry
 │   ├── persistence/         # Versioned api_* SQLite migrations & store
-│   ├── worker/              # State machine, cron calculator & background worker
-│   ├── security/            # Token auth, RBAC scopes, redaction & keygen CLI
-│   ├── middleware/          # Request ID, metrics, body limits, security headers & rate limiting
+│   ├── worker/              # State machine, cron calculator, progress tracker & runner
+│   ├── security/            # Single-owner token auth, redaction & keygen CLI
+│   ├── middleware/          # Request ID, metrics, body limits, security headers & rate limit
 │   ├── dependencies/        # Dependency injection container
 │   └── exceptions/          # Structured JSON error handling
 ├── cli/                     # Subcommand router & legacy flag compatibility
-├── config/                  # User-editable YAML configs & prompt templates
-├── layers/                  # Independent functional layers
-│   ├── scraping/            # Boards, ATS APIs, direct companies & utilities
-│   ├── cleaning/            # Rule gate, language & work-mode checks
-│   ├── scoring/             # Profile parser, local scorer & ranking
-│   ├── agentic/             # Agents, LLM providers, grounding & .docx renderer
-│   ├── application/         # Outreach swarm, draft providers & legacy letters
-│   └── tracking/            # Funnel status & Excel/CSV exports
-├── shared/                  # Core models, SQLite storage, logging, control & CV builder
-├── docs/API.md              # Complete REST API & deployment reference
-├── stitch/                  # Stitch Workbench UI specs, Tailwind config, logo & HTML screens
-│   ├── DESIGN.md            # Dark-mode engineering console design system & constraints
-│   ├── tailwind.config.js   # Shared Tailwind color, spacing & typography tokens
-│   ├── images/              # Project logo asset (agentic_logo_simple.jpg)
-│   └── screens/             # Reference HTML screens (overview, job-detail, outreach, logs, config)
+│   └── commands/            # scrape, clean, score, draft, track, agent, swarm, stop
+├── config/                  # app, filters, companies, scoring, cv_profile, agentic, outreach_prompt
+├── layers/                  # scraping, cleaning, scoring, agentic, application, tracking
+├── shared/                  # models, db, text, logging, control, cv_builder, llm
+├── stitch/                  # Design system (DESIGN.md), Tailwind config, logo & HTML references
+├── docs/API.md              # Full REST API & deployment reference
 ├── data/                    # Local DB, CVs, letters, drafts, logs & runtime (gitignored)
-├── tests/                   # 279 unit & integration tests (incl. tests/api/)
+├── tests/                   # 299 unit & integration tests (incl. 33 in tests/api/)
 ├── Dockerfile               # Container image (non-root user + healthcheck)
 ├── docker-compose.yml       # Loopback-bound API + optional split-worker profile
 └── .env.example             # Environment variable template
 ```
 
-## Configuration
+</details>
 
-All user-specific preferences, targets, and filters live in `config/` and `.env` (never hardcoded):
+## Workbench Dashboard
+
+Served directly by FastAPI at `http://127.0.0.1:8000` (Vite HMR on `:3000`); every route shares a persistent sidebar, live `PipelineStatusBanner`, and resizable bottom Logs drawer.
+
+| Route | Screen | Key Actions |
+| :--- | :--- | :--- |
+| `/` | Overview | KPI cards, live progress banner, Excel-style filter/sort across all 13 job columns. |
+| `/jobs/:jobId` | Job Detail | Score breakdown, status changes, and in-app dark-mode `.docx` letter editor/download. |
+| `/outreach` | Outreach | Live swarm topology, cooldown ledger, attachment preview, discard, and manual send composer. |
+| `/logs` | Logs | Unified redacted log stream with live/paused indicator, search, and multi-select filters. |
+| `/settings` | Settings | Live Tech Health diagnostics plus structured/raw YAML and `.env` editors. |
+
+Design tokens and original HTML reference exports live under `stitch/` ([stitch/DESIGN.md](stitch/DESIGN.md), [stitch/tailwind.config.js](stitch/tailwind.config.js)).
+
+## Quick Start
+
+**Prerequisites:** Python 3.10+ (tested on 3.12) · Optional: Node.js 18+ (dashboard build/dev), `pdflatex`/`xelatex` (LaTeX CV compilation), [Ollama](https://ollama.com/) (local LLM failover).
+
+### 1. Setup
+
+```powershell
+git clone <repo-url>
+cd Agentic-Job-OS
+pip install -r requirements.txt
+Copy-Item .env.example .env
+```
+
+### 2. Start Dashboard & API
+
+```powershell
+# Optional: generate JOBOS_API_TOKEN (required when JOBOS_API_ENV=production)
+python -m api.security.keygen
+
+# Build the React workbench & start FastAPI (serves UI + /api/v1/ on :8000)
+cd dashboard; npm install; npm run build; cd ..
+python -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+- **Dashboard:** `http://127.0.0.1:8000` · **Vite dev proxy:** `cd dashboard && npm run dev` → `http://localhost:3000` · **Swagger (dev only):** `http://127.0.0.1:8000/docs`
+- **Docker Compose (`--profile split-worker`) & Tailscale setup:** [docs/API.md](docs/API.md)
+
+### 3. Core CLI Commands
+
+```powershell
+# Discovery & cleaning
+python main.py scrape --source all --catch-only     # Add --resume to continue, --list-companies to inspect
+python main.py clean --dry-run                      # Preview; drop --dry-run to apply, or --restore [CATEGORY]
+
+# Profile & offline CV scoring
+python main.py profile init
+python main.py score                                # Inspect with --show-top 20 or --explain <id_or_title>
+
+# Agentic A4 Word (.docx) motivation letters
+python main.py agent status --check-health
+python main.py agent letter --tier A --limit 5      # Add --dry-run to preview; `agent models` lists live LLMs
+
+# Proactive outreach (Drafts only — never sends)
+python main.py swarm --dry-run --limit 2            # Add --show-prompt or --from-json as needed
+python main.py swarm --limit 2
+
+# Tracking & run control
+python main.py track status                         # `track export` writes Excel workbook
+python main.py stop                                 # Graceful stop (--list to inspect, --force if stuck)
+```
+
+*(Legacy Markdown letters remain available via `python main.py draft`. Pass `--help` to any subcommand for all flags.)*
+
+## Configuration
 
 | File | Purpose |
 | :--- | :--- |
-| [config/app.yaml](config/app.yaml) | Active sources, ATS board definitions, CV paths, concurrency, cache TTL, storage paths, and LLM defaults. |
-| [config/filters.yaml](config/filters.yaml) | Custom job discovery and filtering rules (keywords, contract types, geography, seniority/experience bounds, exclusions, languages, recency). |
-| [config/companies.yaml](config/companies.yaml) | Enable/disable toggles and optional per-company overrides for direct company scrapers. |
-| [config/scoring.yaml](config/scoring.yaml) | Cleaning gate policies, local scoring weights, knockout caps, tier thresholds, and shortlist cutoff. |
-| [config/cv_profile.yaml](config/cv_profile.yaml) | Candidate profile used for cleaning and scoring (skills, languages, work-mode preferences, experience, education). |
-| [config/agentic.yaml](config/agentic.yaml) | LLM provider configuration, failover behavior, `.docx` letter styling, outreach limits, cooldown window, attachments, and draft account aliases. |
+| [config/app.yaml](config/app.yaml) | Active sources, ATS boards, CV paths, concurrency, cache TTL, and storage defaults. |
+| [config/filters.yaml](config/filters.yaml) | Unified target roles/keywords and filtering rules across scraping, cleaning, and outreach. |
+| [config/companies.yaml](config/companies.yaml) | Enable/disable toggles and overrides for the 37 direct company scrapers. |
+| [config/scoring.yaml](config/scoring.yaml) | Cleaning gate policies, local scoring weights, knockout caps, and tier thresholds. |
+| [config/cv_profile.yaml](config/cv_profile.yaml) | Candidate skills, languages, work-mode preferences, experience, and education. |
+| [config/agentic.yaml](config/agentic.yaml) | LLM providers/failover, `.docx` styling, outreach limits, cooldowns, and draft accounts. |
 | [config/outreach_prompt.md](config/outreach_prompt.md) | Editable `/swarm` outreach prompt template using `{{placeholder}}` variables. |
-| [.env.example](.env.example) | Template for API tokens, CORS origins, LLM API keys, and draft-provider credentials. |
+| [.env.example](.env.example) | Template for `JOBOS_API_TOKEN`, CORS origins, LLM keys, and mail-provider credentials. |
 
-### Multi-Language CV Setup
-
-Point [config/app.yaml](config/app.yaml) at your own CV files (`.tex`, `.pdf`, `.md`, or `.txt`). LaTeX CVs are automatically compiled on change in a temporary directory (no `.aux`/`.log` clutter):
+LaTeX CVs compile automatically on change inside a temp directory (zero `.aux`/`.log` clutter) via `shared/cv_builder.py`:
 
 ```yaml
 cv_path: "data/latex CVs/en/main.tex"
@@ -102,111 +212,24 @@ cv_paths:
 cv_pdf_filename: "Resume.pdf"
 ```
 
-## Quick Start
+## Extending & Testing
 
-### 1. Install & Configure
+**Add a Direct Company Scraper** (auto-discovered, no registry edits needed):
 
-```powershell
-git clone <repo-url>
-cd Agentic-Job-OS
-pip install -r requirements.txt
-Copy-Item .env.example .env
-```
-
-Edit `config/app.yaml`, `config/filters.yaml`, `config/scoring.yaml`, and `config/cv_profile.yaml` with your target roles, filters, and CV paths. Add any required LLM or email-provider keys to `.env`.
-
-### 2. CLI Workflow
-
-```powershell
-# Discover, deduplicate, and store job listings
-python main.py scrape --source all --catch-only
-python main.py scrape --resume --catch-only         # Resume an interrupted run
-python main.py scrape --list-companies              # List discovered company scrapers
-
-# Apply cleaning rules (preview first, then apply)
-python main.py clean --dry-run
-python main.py clean
-python main.py clean --restore [CATEGORY]           # Undo soft filters if needed
-
-# Build candidate profile from CVs & run offline scoring
-python main.py profile init
-python main.py score
-python main.py score --show-top 20
-python main.py score --explain <job_id_or_title>
-
-# Generate grounded one-page Word (.docx) motivation letters
-python main.py agent status --check-health
-python main.py agent models
-python main.py agent letter --tier A --limit 5 --dry-run
-python main.py agent letter --tier A --limit 5
-
-# Proactive outreach (Drafts only — never sends)
-python main.py swarm --show-prompt --limit 2
-python main.py swarm --dry-run --limit 2
-python main.py swarm --limit 2
-
-# Inspect pipeline funnel, export Excel, or stop an active run
-python main.py track status
-python main.py track export
-python main.py stop                                 # Graceful stop from another terminal
-```
-
-*(Legacy Markdown letters are also available via `python main.py draft`. Pass `--help` to any subcommand for all flags.)*
-
-### 3. REST API & Web Dashboard
-
-```powershell
-# Optional: generate a single-owner API token (needed in production mode)
-python -m api.security.keygen
-
-# Build the React + Tailwind Stitch dashboard (served automatically by FastAPI)
-cd dashboard
-npm install
-npm run build
-cd ..
-
-# Start the FastAPI server (serves both /api/v1/ and the built dashboard on :8000)
-python -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --reload
-```
-
-- **Dashboard UI:** `http://127.0.0.1:8000` (or run `cd dashboard && npm run dev` for Vite hot-reload on `http://localhost:3000`)
-- **Swagger UI (development only):** `http://127.0.0.1:8000/docs`
-- **Full API reference, auth, Tailscale & Docker Compose deployment:** [docs/API.md](docs/API.md)
-
-## Workbench UI (Stitch Designs)
-
-Reference UI screens and design tokens for the local web workbench (flat `#0D1117` / `#010409` dark-mode console, `Inter` + `JetBrains Mono`) live under `stitch/` and map onto the `/api/v1/` REST API:
-
-| Asset | Path | Purpose |
-| :--- | :--- | :--- |
-| Design System | [stitch/DESIGN.md](stitch/DESIGN.md) | Color palette, typography, spacing, layout, and component rules. |
-| Tailwind Config | [stitch/tailwind.config.js](stitch/tailwind.config.js) | Shared Tailwind theme tokens (`canvas`, `surface`, `tier-*`, `mono-*`). |
-| Logo | [stitch/images/agentic_logo_simple.jpg](stitch/images/agentic_logo_simple.jpg) | Minimalist dark-mode square mark. |
-| Overview | [stitch/screens/overview/Overview.html](stitch/screens/overview/Overview.html) | Pipeline overview and operations console entry screen. |
-| Job Detail | [stitch/screens/job-detail/JobDetail.html](stitch/screens/job-detail/JobDetail.html) | Offer inspection, score breakdown, and actions view. |
-| Outreach | [stitch/screens/outreach/Outreach.html](stitch/screens/outreach/Outreach.html) | Proactive outreach targets, ledger, and draft workflow view. |
-| Logs | [stitch/screens/logs/Logs.html](stitch/screens/logs/Logs.html) | Redacted operational log stream viewer. |
-| Settings | [stitch/screens/config/Config.html](stitch/screens/config/Config.html) | Workspace configuration, filters, and provider settings view. |
-
-## Adding a Direct Company Scraper
-
-Direct company scrapers under `layers/scraping/companies/sites/` are auto-discovered without editing the registry:
-
-1. Create `layers/scraping/companies/sites/<slug>.py` subclassing an adapter in `layers/scraping/companies/adapters/` (or `BaseCompanyScraper`) and define `meta = CompanyMeta(...)`.
-2. Add an optional toggle/override entry in [config/companies.yaml](config/companies.yaml).
+1. Create `layers/scraping/companies/sites/<slug>.py` subclassing an adapter (`eightfold`, `lever`, `oracle_cloud`, `phenom`, `smartrecruiters`, `successfactors`, `teamtailor`, `workday`) or `BaseCompanyScraper` with `meta = CompanyMeta(...)`.
+2. Add an optional toggle/override in [config/companies.yaml](config/companies.yaml).
 3. Verify with `python main.py scrape --list-companies` and `python main.py scrape --company <slug> --dry-run`.
 
-## Testing
+**Run Tests & Build:**
 
 ```powershell
-python -m pytest -q            # Full test suite (279 tests passing)
-python -m pytest tests/api -q  # REST API suite only (26 tests)
+python -m pytest -q            # 299 tests passing (isolated SQLite, mocked external calls)
+python -m pytest tests/api -q  # 33 REST API tests
+cd dashboard && npm run build  # TypeScript check + Vite production bundle
 ```
 
-All tests run against isolated temporary SQLite databases and mocked external integrations — no real scraping requests, LLM calls, or mailbox writes occur.
+## Human-in-the-Loop & Privacy
 
-## Ethics & Privacy
-
-- **Human-in-the-loop only:** Never auto-applies to jobs or sends emails automatically. Outreach providers save Drafts only (Microsoft Graph uses `Mail.ReadWrite`, never `Mail.Send`).
-- **Respectful scraping:** Uses standard requests with adaptive rate limiting and pauses cleanly on `403`/`429`/`503` or anti-bot gates.
-- **Local & private:** CVs, `.env` secrets, SQLite databases, logs, drafts, letters, and exports remain on your machine and are excluded via [.gitignore](.gitignore).
+- **Zero auto-apply / Drafts-only automation:** Automated CLI and worker `/swarm` runs save **Drafts only** (`GraphDraftProvider` uses `Mail.ReadWrite`, never `Mail.Send`; `.eml` sets `X-Unsent: 1`). Sending happens strictly when you click **Send** in the Dashboard Outreach composer.
+- **Respectful scraping:** Adaptive rate limiting with automatic clean pauses on `403`/`429`/`503` or anti-bot gates.
+- **Local & private:** CVs, `.env` secrets, SQLite databases, logs, drafts, letters, exports, and `dashboard/dist/` stay on your machine via [.gitignore](.gitignore).
