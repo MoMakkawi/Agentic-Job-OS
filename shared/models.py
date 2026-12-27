@@ -122,6 +122,7 @@ class SearchConfig:
     sources: list[str] = field(
         default_factory=lambda: [
             "hellowork",
+            "glassdoor",
             "ats_boards",
             "jobteaser",
             "welcometothejungle",
@@ -136,6 +137,7 @@ class SearchConfig:
     jobteaser_sitemap_url: str = "https://assets-cf.jobteaser.com/sitemaps/sitemap.xml"
     wttj_sitemap_url: str = "https://www.welcometothejungle.com/sitemaps/index.xml.gz"
     hellowork_url: str = "https://www.hellowork.com/fr-fr/emploi/recherche.html"
+    glassdoor_url: str = "https://www.glassdoor.com"
     startupmap_sitemap_url: str = "https://startupmap.one/sitemap.xml"
     startupmap_jobs_sitemap_url: str = "https://startupmap.one/sitemap-jobs.xml"
     stationf_search_url: str = "https://jobs.stationf.co/search"
@@ -392,6 +394,7 @@ def load_config(
                 raw.get("sources")
                 or [
                     "hellowork",
+                    "glassdoor",
                     "ats_boards",
                     "jobteaser",
                     "welcometothejungle",
@@ -408,6 +411,7 @@ def load_config(
         ),
         wttj_sitemap_url=str(raw.get("wttj_sitemap_url", SearchConfig.wttj_sitemap_url)),
         hellowork_url=str(raw.get("hellowork_url", SearchConfig.hellowork_url)),
+        glassdoor_url=str(raw.get("glassdoor_url", SearchConfig.glassdoor_url)),
         startupmap_sitemap_url=str(
             raw.get("startupmap_sitemap_url", SearchConfig.startupmap_sitemap_url)
         ),

@@ -40,6 +40,7 @@ _SORT_COLUMNS: dict[str, str] = {
 _SOURCE_LABELS: dict[str, str] = {
     "welcometothejungle": "WTTJ",
     "hellowork": "HelloWork",
+    "glassdoor": "Glassdoor",
     "jobteaser": "JobTeaser",
     "startupmap": "StartupMap",
     "stationf": "Station F",

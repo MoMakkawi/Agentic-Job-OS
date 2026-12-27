@@ -2803,3 +2803,332 @@ def test_ats_boards_skips_existing_urls_across_providers(monkeypatch):
     ids = {o.job_id for o in offers}
     assert ids == {"sr-744000165299999", "ashby-a2", "gh-2", "lever-l2"}
 
+
+def test_glassdoor_helpers_url_id_and_age():
+    from datetime import datetime, timezone
+    from layers.scraping.boards.glassdoor import (
+        build_search_url,
+        extract_glassdoor_job_id,
+        parse_glassdoor_age,
+    )
+
+    assert extract_glassdoor_job_id("https://www.glassdoor.fr/job-listing/pm-JV.htm?jl=1010353792598") == "gd-1010353792598"
+    assert extract_glassdoor_job_id("https://www.glassdoor.com/partner/jobListing.htm?jobListingId=987654321&pos=101") == "gd-987654321"
+    assert extract_glassdoor_job_id("123456789") == "gd-123456789"
+    assert extract_glassdoor_job_id("https://www.glassdoor.com/Job/index.htm") == ""
+
+    ref = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+    assert parse_glassdoor_age(0, now=ref) == "2026-12-27"
+    assert parse_glassdoor_age(5, now=ref) == "2026-12-22"
+    assert parse_glassdoor_age("3j", now=ref) == "2026-12-24"
+    assert parse_glassdoor_age("30j+", now=ref) == "2026-11-27"
+    assert parse_glassdoor_age("5d", now=ref) == "2026-12-22"
+    assert parse_glassdoor_age("Aujourd'hui", now=ref) == "2026-12-27"
+    assert parse_glassdoor_age("Hier", now=ref) == "2026-12-26"
+    assert parse_glassdoor_age("2 sem", now=ref) == "2026-12-13"
+
+    assert (
+        build_search_url("https://www.glassdoor.com", "Product Manager", france_only=True, page=1)
+        == "https://www.glassdoor.com/Job/france-product-manager-jobs-SRCH_IL.0,6_IN86_KO7,22.htm"
+    )
+    assert (
+        build_search_url("https://www.glassdoor.fr", "Chargé de projet", france_only=True, page=2, max_age_days=5)
+        == "https://www.glassdoor.fr/Emploi/france-charge-de-projet-emplois-SRCH_IL.0,6_IN86_KO7,23_IP2.htm?fromAge=7"
+    )
+    assert (
+        build_search_url("https://www.glassdoor.com", "Product Owner", france_only=False, page=3)
+        == "https://www.glassdoor.com/Job/product-owner-jobs-SRCH_KO0,13_IP3.htm"
+    )
+
+
+def test_glassdoor_parse_search_page_rsc_dom_inline_and_fallback():
+    import json
+    from layers.scraping.boards.glassdoor import parse_search_page
+
+    rsc_payload = json.dumps(
+        {
+            "jobListings": [
+                {
+                    "jobview": {
+                        "job": {
+                            "listingId": 1001,
+                            "jobTitleText": "Junior Product Manager (H/F)",
+                            "descriptionFragmentsText": ["Lead discovery and backlog in Paris. CDI."],
+                        },
+                        "header": {
+                            "employerNameFromSearch": "Acme France",
+                            "employer": {"name": "Acme Corp", "shortName": "Acme"},
+                            "locationName": "Paris",
+                            "ageInDays": 3,
+                            "easyApply": True,
+                            "jobLink": "$51",
+                        },
+                        "overview": {"shortName": "Acme"},
+                    }
+                },
+                {
+                    "jobview": {
+                        "job": {
+                            "listingId": 1002,
+                            "jobTitleText": "Product Owner Junior",
+                            "descriptionFragmentsText": ["Work with agile squad in Lyon."],
+                        },
+                        "header": {
+                            "employer": {"shortName": "BetaTech"},
+                            "locationName": "Lyon",
+                            "ageInDays": 7,
+                            "easyApply": False,
+                            "jobLink": "$52",
+                        },
+                    }
+                },
+            ]
+        }
+    )
+    rsc_js = json.dumps(f"6:{rsc_payload}")
+    search_url = "https://www.glassdoor.fr/Emploi/france-product-manager-emplois-SRCH_IL.0,6_IN86_KO7,22.htm"
+    html = f"""
+    <html><body>
+      <h1 data-test="search-title">75 emploi(s) pour Product manager, France</h1>
+      <ul>
+        <li data-test="jobListing" data-jobid="1001" class="selected">
+          <a data-test="job-title" href="https://www.glassdoor.fr/job-listing/junior-pm-acme-JV.htm?jl=1001&utm_source=x">Junior Product Manager (H/F)</a>
+          <div data-test="emp-location">Paris</div>
+          <div data-test="job-age">3j</div>
+        </li>
+        <li data-test="jobListing" data-jobid="1002">
+          <a data-test="job-title" href="https://www.glassdoor.fr/job-listing/po-beta-JV.htm?jl=1002">Product Owner Junior</a>
+          <div data-test="emp-location">Lyon</div>
+          <div data-test="job-age">7j</div>
+        </li>
+      </ul>
+      <div id="jd-job-title-1001">Junior Product Manager (H/F)</div>
+      <div class="JobDetails_jobDescription__uW_fK">
+        <p>Full inline description for Acme France in Paris. 1-2 years experience. Fluent English and French. CDI position.</p>
+      </div>
+      <script>self.__next_f.push([1,{rsc_js}])</script>
+    </body></html>
+    """
+    seeds, last_page = parse_search_page(html, search_url)
+    assert last_page == 3
+    assert len(seeds) == 2
+    assert seeds[0]["job_id"] == "gd-1001"
+    assert seeds[0]["company"] == "Acme France"
+    assert seeds[0]["url"] == "https://www.glassdoor.fr/job-listing/junior-pm-acme-JV.htm?jl=1001"
+    assert seeds[0]["detail_fetch_url"] == f"{search_url}?jl=1001"
+    assert seeds[0]["easy_apply"] == "Yes"
+    assert seeds[0]["contract_type"] == "CDI"
+    assert "Full inline description for Acme France" in seeds[0]["inline_description"]
+    assert seeds[1]["job_id"] == "gd-1002"
+    assert seeds[1]["company"] == "BetaTech"
+    assert seeds[1]["easy_apply"] == "No"
+    assert "inline_description" not in seeds[1]
+
+    # DOM-only fallback when no RSC script is present
+    dom_only_html = """
+    <html><body>
+      <ul>
+        <li data-test="jobListing" data-jobid="2001">
+          <span class="EmployerProfile_compactEmployerName__LE242">Gamma SAS</span>
+          <a data-test="job-title" href="/job-listing/pm-gamma-JV.htm?jl=2001">Product Manager CDI</a>
+          <div data-test="emp-location">Nantes</div>
+          <div data-test="job-age">2j</div>
+          <div data-test="descSnippet">Candidature facile — Rejoignez Gamma SAS.</div>
+        </li>
+      </ul>
+    </body></html>
+    """
+    dom_seeds, dom_last = parse_search_page(dom_only_html, search_url)
+    assert dom_last == 1
+    assert len(dom_seeds) == 1
+    assert dom_seeds[0]["job_id"] == "gd-2001"
+    assert dom_seeds[0]["company"] == "Gamma SAS"
+    assert dom_seeds[0]["easy_apply"] == "Yes"
+    assert dom_seeds[0]["url"] == "https://www.glassdoor.fr/job-listing/pm-gamma-JV.htm?jl=2001"
+
+
+def test_glassdoor_parse_detail_page_dom_and_jsonld():
+    from layers.scraping.boards.glassdoor import parse_detail_page
+
+    dom_html = """
+    <html><body>
+      <h1 id="jd-job-title-1002">Product Owner Junior</h1>
+      <div class="EmployerProfile_employerNameHeading__bXBYr">BetaTech</div>
+      <div data-test="location">Lyon</div>
+      <button data-test="applyButton">Candidature facile</button>
+      <div class="JobDetails_jobDescription__uW_fK">
+        <p>CDI — Manage the product backlog in Lyon. 1 to 2 years experience required. Fluent French and English (B2).</p>
+      </div>
+    </body></html>
+    """
+    parsed = parse_detail_page(
+        dom_html,
+        "https://www.glassdoor.fr/job-listing/po-beta-JV.htm?jl=1002",
+        seed={"job_id": "gd-1002", "easy_apply": "No"},
+    )
+    assert parsed["job_id"] == "gd-1002"
+    assert parsed["title"] == "Product Owner Junior"
+    assert parsed["company"] == "BetaTech"
+    assert parsed["location"] == "Lyon"
+    assert parsed["contract_type"] == "CDI"
+    assert parsed["easy_apply"] == "Yes"
+    assert "Manage the product backlog" in parsed["description"]
+    assert parsed["years_required"] == "1-2 years"
+
+    jsonld_html = """
+    <html><head>
+      <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "JobPosting",
+        "title": "Digital Transformation Analyst",
+        "hiringOrganization": {"@type": "Organization", "name": "Delta SA"},
+        "jobLocation": {"@type": "Place", "address": {"addressLocality": "Paris", "postalCode": "75008", "addressCountry": "FR"}},
+        "employmentType": "FULL_TIME",
+        "datePosted": "2026-12-20",
+        "description": "<p>Join our transformation team in Paris. 0-2 years of experience.</p>"
+      }
+      </script>
+    </head><body></body></html>
+    """
+    jp_parsed = parse_detail_page(jsonld_html, "https://www.glassdoor.fr/job-listing/dt-delta-JV.htm?jl=3003")
+    assert jp_parsed["company"] == "Delta SA"
+    assert jp_parsed["location"] == "Paris - 75"
+    assert jp_parsed["address_country"] == "FR"
+    assert jp_parsed["contract_type"] == "CDI"
+    assert jp_parsed["posted_date"] == "2026-12-20"
+
+
+def test_glassdoor_scraper_end_to_end_inline_jl_skip_stop_and_blocker(monkeypatch):
+    import json
+    import threading
+    import pytest
+    import layers.scraping.boards.glassdoor as gd_mod
+    from shared.models import ScraperSettings
+    from layers.scraping.base import HumanInterventionRequiredError
+    from layers.scraping.boards.glassdoor import GlassdoorScraper
+
+    rsc_payload = json.dumps(
+        {
+            "jobListings": [
+                {
+                    "jobview": {
+                        "job": {"listingId": 101, "jobTitleText": "Junior Product Manager (CDI)"},
+                        "header": {"employerNameFromSearch": "InlineCo", "locationName": "Paris", "ageInDays": 2, "easyApply": True},
+                    }
+                },
+                {
+                    "jobview": {
+                        "job": {"listingId": 102, "jobTitleText": "Product Owner (CDI)"},
+                        "header": {"employerNameFromSearch": "FetchCo", "locationName": "Lyon", "ageInDays": 4, "easyApply": False},
+                    }
+                },
+                {
+                    "jobview": {
+                        "job": {"listingId": 103, "jobTitleText": "Product Manager Saved (CDI)"},
+                        "header": {"employerNameFromSearch": "SavedCo", "locationName": "Paris", "ageInDays": 1, "easyApply": False},
+                    }
+                },
+            ]
+        }
+    )
+    search_html = f"""
+    <html><body>
+      <h1 data-test="search-title">3 emploi(s) pour Product Manager, France</h1>
+      <ul>
+        <li data-test="jobListing" data-jobid="101" class="selected">
+          <a data-test="job-title" href="https://www.glassdoor.fr/job-listing/inline-JV.htm?jl=101">Junior Product Manager (CDI)</a>
+        </li>
+        <li data-test="jobListing" data-jobid="102">
+          <a data-test="job-title" href="https://www.glassdoor.fr/job-listing/fetch-JV.htm?jl=102">Product Owner (CDI)</a>
+        </li>
+        <li data-test="jobListing" data-jobid="103">
+          <a data-test="job-title" href="https://www.glassdoor.fr/job-listing/saved-JV.htm?jl=103">Product Manager Saved (CDI)</a>
+        </li>
+      </ul>
+      <div id="jd-job-title-101">Junior Product Manager (CDI)</div>
+      <div class="JobDetails_jobDescription__uW_fK">
+        <p>InlineCo role in Paris. Lead product discovery, roadmap, and metrics. 1-2 years experience. Fluent English and French.</p>
+      </div>
+      <script>self.__next_f.push([1,{json.dumps("6:" + rsc_payload)}])</script>
+    </body></html>
+    """
+    detail_102_html = """
+    <html><body>
+      <h1 id="jd-job-title-102">Product Owner (CDI)</h1>
+      <div class="JobDetails_jobDescription__uW_fK">
+        <p>FetchCo Product Owner in Lyon. Collaborate with developers and manage backlog. Entry-level welcome.</p>
+      </div>
+    </body></html>
+    """
+
+    class _Resp:
+        def __init__(self, status: int, html: str):
+            self.status = status
+            self.html_content = html
+            self.body = html.encode("utf-8")
+
+    requested_urls = []
+
+    class _FakeSession:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, u, **kwargs):
+            requested_urls.append(u)
+            if "jl=102" in u:
+                return _Resp(200, detail_102_html)
+            return _Resp(200, search_html)
+
+    monkeypatch.setattr(gd_mod, "FetcherSession", _FakeSession)
+    monkeypatch.setattr(GlassdoorScraper, "polite_delay", staticmethod(lambda *a, **kw: 0.0))
+
+    cfg = SearchConfig(
+        glassdoor_url="https://www.glassdoor.fr",
+        keywords=["Product Manager", "Product Owner"],
+        contract_types=["CDI", "CDD"],
+        france_only=True,
+        entry_level_only=True,
+        max_years_required=3,
+        scraper=ScraperSettings(concurrency=1),
+    )
+    streamed = []
+    scraper = GlassdoorScraper(logger=lambda _: None)
+    scraper.configure_incremental(
+        known_described_urls={"https://www.glassdoor.fr/job-listing/saved-JV.htm?jl=103"},
+        on_offer=streamed.append,
+    )
+    offers = scraper.scrape(cfg, max_pages=1, max_jobs=0)
+    assert len(offers) == 2
+    assert len(streamed) == 2
+    assert {o.job_id for o in offers} == {"gd-101", "gd-102"}
+    assert all(o.source == "glassdoor" for o in offers)
+    # Inline offer (101) did not trigger an extra detail fetch; 102 fetched via ?jl=102 on search URL; 103 skipped.
+    assert not any("jl=101" in u for u in requested_urls)
+    assert any("france-product-manager-emplois-SRCH" in u and "jl=102" in u for u in requested_urls)
+    assert not any("jl=103" in u for u in requested_urls)
+
+    # stop_event already set returns [] immediately
+    ev = threading.Event()
+    ev.set()
+    s_stopped = GlassdoorScraper(logger=lambda _: None)
+    s_stopped.set_stop_event(ev)
+    assert s_stopped.scrape(cfg, max_pages=1) == []
+
+    # HTTP 403 raises HumanInterventionRequiredError
+    class _BlockedSession(_FakeSession):
+        def get(self, u, **kwargs):
+            return _Resp(403, "<html><body>Forbidden</body></html>")
+
+    monkeypatch.setattr(gd_mod, "FetcherSession", _BlockedSession)
+    with pytest.raises(HumanInterventionRequiredError) as exc_info:
+        GlassdoorScraper(logger=lambda _: None).scrape(cfg, max_pages=1)
+    assert "403" in exc_info.value.reason
+
+

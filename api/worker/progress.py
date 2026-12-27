@@ -35,6 +35,7 @@ DEFAULT_STEPS: dict[str, list[tuple[str, str]]] = {
 
 SOURCE_DISPLAY_LABELS: dict[str, str] = {
     "hellowork": "HelloWork",
+    "glassdoor": "Glassdoor",
     "jobteaser": "JobTeaser",
     "welcometothejungle": "WTTJ",
     "ats_boards": "ATS Boards",
@@ -46,6 +47,8 @@ SOURCE_DISPLAY_LABELS: dict[str, str] = {
 _SOURCE_PREFIX_MAP: dict[str, str] = {
     "hellowork": "hellowork",
     "hw": "hellowork",
+    "glassdoor": "glassdoor",
+    "gd": "glassdoor",
     "jobteaser": "jobteaser",
     "jt": "jobteaser",
     "wttj": "welcometothejungle",

@@ -114,6 +114,8 @@ _SAME_HOST_ALLOWLIST = (
     "welcomekit.co",
     "hellowork.com",
     "jobs.stationf.co",
+    "glassdoor.com",
+    "glassdoor.fr",
 )
 
 

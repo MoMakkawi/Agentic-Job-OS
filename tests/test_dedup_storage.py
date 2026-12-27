@@ -475,3 +475,25 @@ def test_url_dedup_aliases_smartrecruiters_slug_and_case():
     non_sr = "https://www.hellowork.com/fr-fr/emplois/123456.html?utm_source=x"
     assert url_dedup_aliases(non_sr) == {"https://www.hellowork.com/fr-fr/emplois/123456.html"}
 
+
+def test_glassdoor_canonicalize_url_and_cross_tld_aliases():
+    from layers.scraping.utils.dedup import url_dedup_aliases
+
+    fr_dirty = (
+        "http://www.glassdoor.fr/job-listing/product-manager-acme-JV_IC3069667_KO0,15.htm"
+        "?jl=1010353792598&utm_source=google&src=GD_JOB_AD&cs=abc#top"
+    )
+    com_clean = "https://www.glassdoor.com/job-listing/product-manager-acme-JV_IC3069667_KO0,15.htm?jl=1010353792598"
+
+    canon_fr = canonicalize_url(fr_dirty)
+    assert canon_fr == "https://www.glassdoor.fr/job-listing/product-manager-acme-JV_IC3069667_KO0,15.htm?jl=1010353792598"
+    assert canonicalize_url(com_clean) == com_clean
+
+    a_fr = url_dedup_aliases(fr_dirty)
+    a_com = url_dedup_aliases(com_clean)
+    alias_key = "https://www.glassdoor.com/job-listing/?jl=1010353792598"
+    assert alias_key in a_fr
+    assert alias_key in a_com
+    assert alias_key in a_fr.intersection(a_com)
+
+

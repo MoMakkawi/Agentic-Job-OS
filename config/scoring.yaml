@@ -30,6 +30,7 @@ gate:
   # while still rejecting offers that carry an explicit foreign marker (e.g. Berlin, London, Belgium).
   france_only_sources:
     - "hellowork"
+    - "glassdoor"
     - "jobteaser"
     - "welcometothejungle"
     - "startupmap"

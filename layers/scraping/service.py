@@ -20,6 +20,7 @@ from layers.scraping.base import (
     ScrapingCancelledError,
 )
 from layers.scraping.boards.ats_boards import ATSBoardsScraper
+from layers.scraping.boards.glassdoor import GlassdoorScraper
 from layers.scraping.boards.hellowork import HelloWorkScraper
 from layers.scraping.boards.jobteaser import JobTeaserScraper
 from layers.scraping.boards.startupmap import StartupMapScraper
@@ -43,10 +44,11 @@ from shared.control import (
 from shared.db import JobStorage
 from shared.models import JobOffer, JobStatus, RunStats, SearchConfig
 
-BOARD_SOURCES = ("hellowork", "jobteaser", "welcometothejungle", "startupmap", "stationf")
+BOARD_SOURCES = ("hellowork", "jobteaser", "welcometothejungle", "startupmap", "stationf", "glassdoor")
 
 SCRAPERS: dict[str, type] = {
     "hellowork": HelloWorkScraper,
+    "glassdoor": GlassdoorScraper,
     "ats_boards": ATSBoardsScraper,
     "jobteaser": JobTeaserScraper,
     "welcometothejungle": WelcomeToTheJungleScraper,

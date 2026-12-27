@@ -12,6 +12,7 @@ from shared.text import sha1_of
 
 DEFAULT_FRANCE_ONLY_SOURCES: tuple[str, ...] = (
     "hellowork",
+    "glassdoor",
     "jobteaser",
     "welcometothejungle",
     "startupmap",

@@ -73,6 +73,10 @@ _SMARTRECRUITERS_POSTING_RE = re.compile(
     r"^https?://jobs\.smartrecruiters\.com/([^/]+)/(\d+)(?:-[^/?#]*)?$",
     re.IGNORECASE,
 )
+_GLASSDOOR_LISTING_RE = re.compile(
+    r"^https?://(?:www\.)?glassdoor\.(?:com|fr)/job-listing/",
+    re.IGNORECASE,
+)
 
 
 def canonicalize_url(url: str) -> str:
@@ -89,6 +93,8 @@ def canonicalize_url(url: str) -> str:
         or "hellowork.com" in parts.netloc.lower()
         or "startupmap.one" in parts.netloc.lower()
         or "jobs.stationf.co" in parts.netloc.lower()
+        or "glassdoor.com" in parts.netloc.lower()
+        or "glassdoor.fr" in parts.netloc.lower()
     ):
         scheme = "https"
     netloc = parts.netloc.lower()
@@ -96,8 +102,12 @@ def canonicalize_url(url: str) -> str:
     if not path:
         path = "/"
 
+    # For Glassdoor /job-listing/ URLs, strip all query params except the unique `jl` listing ID.
+    if ("glassdoor.com" in netloc or "glassdoor.fr" in netloc) and "/job-listing/" in path.lower():
+        jl_vals = [v for k, v in parse_qsl(parts.query, keep_blank_values=False) if k.lower() == "jl" and v.isdigit()]
+        query = urlencode([("jl", jl_vals[0])]) if jl_vals else ""
     # For JobTeaser and Welcome to the Jungle offer detail URLs, query params are tracking/search context.
-    if _DETAIL_URL_RE.search(path):
+    elif _DETAIL_URL_RE.search(path):
         query = ""
     else:
         kept_params: list[tuple[str, str]] = []
@@ -122,6 +132,11 @@ def url_dedup_aliases(url: str) -> set[str]:
     if sr_match:
         slug, posting_id = sr_match.group(1), sr_match.group(2)
         keys.add(f"https://jobs.smartrecruiters.com/{slug.lower()}/{posting_id}")
+    if _GLASSDOOR_LISTING_RE.match(canon):
+        parts = urlsplit(canon)
+        jl_vals = [v for k, v in parse_qsl(parts.query, keep_blank_values=False) if k.lower() == "jl" and v.isdigit()]
+        if jl_vals:
+            keys.add(f"https://www.glassdoor.com/job-listing/?jl={jl_vals[0]}")
     return keys
 
 

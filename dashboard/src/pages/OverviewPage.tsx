@@ -18,6 +18,7 @@ const SOURCE_OPTIONS = [
   { value: 'welcometothejungle', label: 'WTTJ' },
   { value: 'ats_boards', label: 'ATS Boards' },
   { value: 'hellowork', label: 'HelloWork' },
+  { value: 'glassdoor', label: 'Glassdoor' },
   { value: 'jobteaser', label: 'JobTeaser' },
   { value: 'stationf', label: 'Station F' },
   { value: 'startupmap', label: 'StartupMap' },
@@ -95,6 +96,7 @@ function formatSourceShort(src: string): string {
   const low = (src || '').toLowerCase();
   if (low === 'welcometothejungle') return 'WTTJ';
   if (low === 'hellowork') return 'HelloWork';
+  if (low === 'glassdoor') return 'Glassdoor';
   if (low === 'jobteaser') return 'JobTeaser';
   if (low === 'stationf') return 'Station F';
   if (low === 'startupmap') return 'StartupMap';

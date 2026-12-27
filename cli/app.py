@@ -63,7 +63,7 @@ def build_legacy_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--source",
         choices=[
-            "all", "boards", "hellowork", "ats_boards", "jobteaser",
+            "all", "boards", "hellowork", "glassdoor", "ats_boards", "jobteaser",
             "welcometothejungle", "startupmap", "stationf", "companies",
         ],
         default=None,

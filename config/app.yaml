@@ -1,6 +1,7 @@
 # Active sources to scan when running with `--source all` (default)
 sources:
   - "hellowork"
+  - "glassdoor"
   - "ats_boards"
   - "jobteaser"
   - "welcometothejungle"
@@ -44,6 +45,7 @@ ats_boards:
 jobteaser_sitemap_url: "https://assets-cf.jobteaser.com/sitemaps/sitemap.xml"
 wttj_sitemap_url: "https://www.welcometothejungle.com/sitemaps/index.xml.gz"
 hellowork_url: "https://www.hellowork.com/fr-fr/emploi/recherche.html"
+glassdoor_url: "https://www.glassdoor.com"
 startupmap_sitemap_url: "https://startupmap.one/sitemap.xml"
 startupmap_jobs_sitemap_url: "https://startupmap.one/sitemap-jobs.xml"
 stationf_search_url: "https://jobs.stationf.co/search"
