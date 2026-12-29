@@ -31,8 +31,8 @@
 | **Cleaning Gate** (`layers/cleaning/`) | Rule engine over `filters.yaml`, `scoring.yaml`, and `cv_profile.yaml` (geo, contract, experience, language, work-mode, recency); version-hashed caching and reversible soft-filtering (`FILTERED_OUT`). |
 | **Offline Scoring** (`layers/scoring/`) | Zero-LLM local scorer combining bilingual TF-IDF similarity, skill coverage, title/tool fit, and logistics into transparent `A`–`D` tiers with `--explain`. |
 | **Agentic Letters** (`layers/agentic/`) | Plan → Draft → Critic → Render loop producing table-free executive A4 `.docx` letters with clickable links; pluggable LLMs (`ragarenn` + `ollama` failover, OpenAI, Gemini, Anthropic) and deterministic grounding checks. |
-| **Proactive Outreach** (`layers/application/`) | Live web discovery via Antigravity `/swarm`, configurable weekly quota (`weekly_limit` / `limit_window_days`, default 10 companies / 7 days), auto-scaling `agy` timeout, `seen_companies`/cooldown exclusion, named-contact personalization, CV + `.docx` attachments, and **Drafts-only** delivery (Graph / EML / IMAP). |
-| **Workbench UI** (`dashboard/`) | React 18 + Tailwind dark-mode console served by FastAPI: live multi-stage progress banner, Excel-style column filters, in-app `.docx` editor, Outreach composer, Logs stream, and live Tech Health / YAML Settings. |
+| **Proactive Outreach** (`layers/application/`) | Live web discovery via Antigravity `/swarm`, configurable weekly quota (`weekly_limit` / `limit_window_days`, default 10 companies / 7 days), auto-scaling `agy` timeout, `seen_companies`/cooldown exclusion, named-contact personalization, CV + `.docx` attachments, **Drafts-only** delivery (Graph / EML / IMAP), and persisted email bodies in `outreach_ledger` (with Microsoft Graph `$batch` draft hydration & SQLite caching). |
+| **Workbench UI** (`dashboard/`) | React 18 + Tailwind dark-mode console served by FastAPI: modular `overview/`, `outreach/`, and `settings/` components, live multi-stage progress banner, Excel-style column filters, in-app `.docx` editor, toast notifications, `ErrorBoundary`, Logs stream, and live Tech Health / YAML Settings. |
 | **REST API & Worker** (`api/`) | Versioned `/api/v1/` FastAPI monolith (11 routers), single-owner token auth, persistent SQLite worker with cooperative cancellation, cron/interval scheduler, and redacted log streams. |
 | **Ops & Control** (`shared/`, `layers/tracking/`) | Universal graceful stop (`Ctrl+C`, `Ctrl+S`, `q`, `main.py stop`, UI Stop), PID locks, JSONL logging, temp-dir LaTeX → PDF CV builder, funnel status, and `.xlsx` export. |
 
@@ -51,9 +51,12 @@ Agentic-Job-OS/
 ├── dashboard/               # React 18 + TypeScript + Vite 5 + Tailwind workbench UI
 │   ├── src/
 │   │   ├── pages/           # OverviewPage, JobDetailPage, OutreachPage, LogsPage, SettingsPage
-│   │   ├── components/      # AppShell, PipelineStatusBanner, ExcelColumnHeader
+│   │   ├── components/      # AppShell, ErrorBoundary, PipelineStatusBanner, ExcelColumnHeader,
+│   │   │                    # overview/, outreach/, settings/
+│   │   ├── context/         # ToastContext
 │   │   ├── api/             # Typed REST API client
-│   │   ├── hooks/           # usePolling
+│   │   ├── hooks/           # usePolling, useBulkLetterQueue
+│   │   ├── utils/           # badges, formatters, savedViews, tabs
 │   │   └── types/           # Shared API TypeScript interfaces
 │   ├── vite.config.ts       # Dev proxy (/api -> 127.0.0.1:8000) & dist build
 │   └── tailwind.config.js   # Dark-mode theme tokens
@@ -94,7 +97,7 @@ Served directly by FastAPI at `http://127.0.0.1:8000` (Vite HMR on `:3000`); eve
 | :--- | :--- | :--- |
 | `/` | Overview | KPI cards, live progress banner, Excel-style filter/sort across all 13 job columns. |
 | `/jobs/:jobId` | Job Detail | Score breakdown, status changes, and in-app dark-mode `.docx` letter editor/download. |
-| `/outreach` | Outreach | Live swarm topology, cooldown ledger, attachment preview, discard, and manual send composer. |
+| `/outreach` | Outreach | 3-column layout with right-hand vertical Flow/Timeline swarm graph, Stop control, Import JSON menu, Edit/Preview composer with Graph draft hydration, attachment badges, cooldown ledger, and confirmation-gated Send. |
 | `/logs` | Logs | Unified redacted log stream with live/paused indicator, search, and multi-select filters. |
 | `/settings` | Settings | Live Tech Health diagnostics plus structured/raw YAML and `.env` editors. |
 
