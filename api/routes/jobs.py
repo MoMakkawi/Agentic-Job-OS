@@ -11,6 +11,7 @@ from api.dependencies import AppContainer, get_container, rate_limit, require_sc
 from api.schemas.common import PaginationMeta
 from api.schemas.jobs import (
     JobDetail,
+    JobFilterIdsResponse,
     JobLetterResponse,
     JobLetterUpdateRequest,
     JobListResponse,
@@ -34,6 +35,82 @@ def jobs_summary(
     container: AppContainer = Depends(get_container),
 ) -> dict:
     return container.job_service.get_summary()
+
+
+@router.get(
+    "/ids",
+    response_model=JobFilterIdsResponse,
+    summary="Return ordered matching job IDs and letter counts for the active filter set",
+    dependencies=[Depends(rate_limit("read"))],
+)
+def list_job_ids(
+    status: Optional[str] = Query(default=None),
+    source: Optional[str] = Query(default=None),
+    title: Optional[str] = Query(default=None, max_length=200),
+    id_filter: Optional[str] = Query(default=None, max_length=50),
+    company: Optional[str] = Query(default=None),
+    location: Optional[str] = Query(default=None),
+    contract_type: Optional[str] = Query(default=None),
+    language: Optional[str] = Query(default=None),
+    tier: Optional[str] = Query(default=None),
+    work_mode: Optional[str] = Query(default=None),
+    min_score: Optional[int] = Query(default=None, ge=0, le=100),
+    max_score: Optional[int] = Query(default=None, ge=0, le=100),
+    max_age_days: Optional[int] = Query(default=None, ge=0, le=3650),
+    has_letter: Optional[bool] = Query(default=None),
+    easy_apply: Optional[bool] = Query(default=None),
+    new_scrape: Optional[bool] = Query(default=None),
+    exclude_duplicates: bool = Query(default=True),
+    q: Optional[str] = Query(default=None, max_length=200),
+    sort: Optional[str] = Query(default=None, max_length=300, description="Multi-column sort spec, e.g. match_score:desc,location:asc"),
+    sort_by: Literal[
+        "match_score",
+        "tier",
+        "location",
+        "fetched_at",
+        "posted_date",
+        "updated_at",
+        "company",
+        "title",
+        "status",
+        "id",
+        "contract_type",
+        "language",
+        "source",
+        "easy_apply",
+        "has_letter",
+    ] = Query(default="match_score"),
+    sort_order: Literal["asc", "desc"] = Query(default="desc"),
+    skip_existing_letter: bool = Query(default=False),
+    limit: Optional[int] = Query(default=None, ge=1, le=20000),
+    _principal: Principal = Depends(require_scopes(SCOPE_READ)),
+    container: AppContainer = Depends(get_container),
+) -> dict:
+    return container.job_service.list_job_ids(
+        status=status,
+        source=source,
+        title=title,
+        id_filter=id_filter,
+        company=company,
+        location=location,
+        contract_type=contract_type,
+        language=language,
+        tier=tier,
+        work_mode=work_mode,
+        min_score=min_score,
+        max_score=max_score,
+        max_age_days=max_age_days,
+        has_letter=has_letter,
+        easy_apply=easy_apply,
+        new_scrape=new_scrape,
+        exclude_duplicates=exclude_duplicates,
+        q=q,
+        sort=sort,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        skip_existing_letter=skip_existing_letter,
+        limit=limit,
+    )
 
 
 @router.get(
@@ -61,6 +138,7 @@ def list_jobs(
     new_scrape: Optional[bool] = Query(default=None),
     exclude_duplicates: bool = Query(default=True),
     q: Optional[str] = Query(default=None, max_length=200),
+    sort: Optional[str] = Query(default=None, max_length=300, description="Multi-column sort spec, e.g. match_score:desc,location:asc"),
     sort_by: Literal[
         "match_score",
         "tier",
@@ -103,6 +181,7 @@ def list_jobs(
         new_scrape=new_scrape,
         exclude_duplicates=exclude_duplicates,
         q=q,
+        sort=sort,
         sort_by=sort_by,
         sort_order=sort_order,
         limit=limit,

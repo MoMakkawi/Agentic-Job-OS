@@ -20,11 +20,11 @@ _HAS_LETTER_EXPR = (
 )
 
 _SORT_COLUMNS: dict[str, str] = {
-    "match_score": "COALESCE(j.match_score, -1)",
-    "tier": "CASE UPPER(COALESCE(e.tier, '')) WHEN 'A' THEN 4 WHEN 'B' THEN 3 WHEN 'C' THEN 2 WHEN 'D' THEN 1 ELSE 0 END",
-    "location": "LOWER(j.location)",
+    "match_score": "j.match_score",
+    "tier": "CASE UPPER(COALESCE(e.tier, '')) WHEN 'A' THEN 1 WHEN 'B' THEN 2 WHEN 'C' THEN 3 WHEN 'D' THEN 4 ELSE 99 END",
+    "location": "LOWER(COALESCE(NULLIF(TRIM(j.location), ''), 'france'))",
     "fetched_at": "j.fetched_at",
-    "posted_date": "j.posted_date",
+    "posted_date": "SUBSTR(COALESCE(NULLIF(TRIM(j.posted_date), ''), j.fetched_at), 1, 10)",
     "updated_at": "j.updated_at",
     "company": "LOWER(j.company)",
     "title": "LOWER(j.title)",
@@ -35,6 +35,16 @@ _SORT_COLUMNS: dict[str, str] = {
     "source": "LOWER(COALESCE(j.source, ''))",
     "easy_apply": "CASE WHEN LOWER(COALESCE(j.easy_apply, '')) IN ('yes', 'true', '1') THEN 1 ELSE 0 END",
     "has_letter": f"CASE WHEN {_HAS_LETTER_EXPR} THEN 1 ELSE 0 END",
+}
+
+_SORT_ALIASES: dict[str, str] = {
+    "score": "match_score",
+    "match": "match_score",
+    "contract": "contract_type",
+    "lang": "language",
+    "effort": "easy_apply",
+    "letter": "has_letter",
+    "age": "posted_date",
 }
 
 _SOURCE_LABELS: dict[str, str] = {
@@ -174,8 +184,61 @@ class JobQueryService:
             "sources": sources,
         }
 
-    def list_jobs(
+    def _build_order_clause(self, col_key: str, direction: str) -> str:
+        """Build a NULL-safe SQL ORDER BY term for a single allowlisted column."""
+        if col_key == "match_score":
+            return f"CASE WHEN j.match_score IS NULL THEN 1 ELSE 0 END ASC, j.match_score {direction}"
+        if col_key == "tier":
+            return (
+                "CASE WHEN UPPER(COALESCE(e.tier, '')) IN ('A','B','C','D') THEN 0 ELSE 1 END ASC, "
+                f"{_SORT_COLUMNS['tier']} {direction}"
+            )
+        return f"{_SORT_COLUMNS[col_key]} {direction}"
+
+    def _build_order_by(
         self,
+        sort: Optional[str],
+        sort_by: str = "match_score",
+        sort_order: str = "desc",
+    ) -> str:
+        """Build a safe allowlisted multi-column SQL ORDER BY clause."""
+        clauses: list[str] = []
+        seen: set[str] = set()
+
+        if sort and sort.strip():
+            for raw_part in sort.split(","):
+                part = raw_part.strip()
+                if not part:
+                    continue
+                if ":" in part:
+                    raw_col, raw_dir = part.split(":", 1)
+                else:
+                    raw_col, raw_dir = part, "desc"
+                col_key = raw_col.strip().lower()
+                col_key = _SORT_ALIASES.get(col_key, col_key)
+                if col_key not in _SORT_COLUMNS or col_key in seen:
+                    continue
+                seen.add(col_key)
+                direction = "ASC" if raw_dir.strip().lower() == "asc" else "DESC"
+                clauses.append(self._build_order_clause(col_key, direction))
+                if len(clauses) >= 5:
+                    break
+
+        if not clauses:
+            col_key = _SORT_ALIASES.get(sort_by.strip().lower(), sort_by.strip().lower())
+            if col_key not in _SORT_COLUMNS:
+                col_key = "match_score"
+            direction = "ASC" if sort_order.strip().lower() == "asc" else "DESC"
+            clauses.append(self._build_order_clause(col_key, direction))
+            seen.add(col_key)
+
+        if "id" not in seen:
+            clauses.append("j.id DESC")
+        return ", ".join(clauses)
+
+    def _build_filter_clauses(
+        self,
+        conn: sqlite3.Connection,
         *,
         status: Optional[str] = None,
         source: Optional[str] = None,
@@ -195,11 +258,8 @@ class JobQueryService:
         new_scrape: Optional[bool] = None,
         exclude_duplicates: bool = True,
         q: Optional[str] = None,
-        sort_by: str = "match_score",
-        sort_order: str = "desc",
-        limit: int = 25,
-        offset: int = 0,
-    ) -> tuple[list[dict[str, Any]], int]:
+    ) -> tuple[list[str], list[Any], Optional[str], bool]:
+        """Return `(clauses, params, date_prefix, empty_short_circuit)`."""
         clauses: list[str] = []
         params: list[Any] = []
 
@@ -286,15 +346,67 @@ class JobQueryService:
             )
             params.extend([like, like, like, like, like])
 
-        sort_expr = _SORT_COLUMNS.get(sort_by.strip().lower(), _SORT_COLUMNS["match_score"])
-        direction = "ASC" if sort_order.strip().lower() == "asc" else "DESC"
+        _, _, date_prefix = self._latest_scrape_cutoff(conn)
+        if new_scrape is True and date_prefix:
+            clauses.append("j.fetched_at LIKE ?")
+            params.append(f"{date_prefix}%")
+        elif new_scrape is True and not date_prefix:
+            return clauses, params, date_prefix, True
+
+        return clauses, params, date_prefix, False
+
+    def list_jobs(
+        self,
+        *,
+        status: Optional[str] = None,
+        source: Optional[str] = None,
+        title: Optional[str] = None,
+        id_filter: Optional[str] = None,
+        company: Optional[str] = None,
+        location: Optional[str] = None,
+        contract_type: Optional[str] = None,
+        language: Optional[str] = None,
+        tier: Optional[str] = None,
+        work_mode: Optional[str] = None,
+        min_score: Optional[int] = None,
+        max_score: Optional[int] = None,
+        max_age_days: Optional[int] = None,
+        has_letter: Optional[bool] = None,
+        easy_apply: Optional[bool] = None,
+        new_scrape: Optional[bool] = None,
+        exclude_duplicates: bool = True,
+        q: Optional[str] = None,
+        sort: Optional[str] = None,
+        sort_by: str = "match_score",
+        sort_order: str = "desc",
+        limit: int = 25,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        order_by = self._build_order_by(sort, sort_by=sort_by, sort_order=sort_order)
 
         with closing(self._open()) as conn:
-            _, _, date_prefix = self._latest_scrape_cutoff(conn)
-            if new_scrape is True and date_prefix:
-                clauses.append("j.fetched_at LIKE ?")
-                params.append(f"{date_prefix}%")
-            elif new_scrape is True and not date_prefix:
+            clauses, params, date_prefix, empty = self._build_filter_clauses(
+                conn,
+                status=status,
+                source=source,
+                title=title,
+                id_filter=id_filter,
+                company=company,
+                location=location,
+                contract_type=contract_type,
+                language=language,
+                tier=tier,
+                work_mode=work_mode,
+                min_score=min_score,
+                max_score=max_score,
+                max_age_days=max_age_days,
+                has_letter=has_letter,
+                easy_apply=easy_apply,
+                new_scrape=new_scrape,
+                exclude_duplicates=exclude_duplicates,
+                q=q,
+            )
+            if empty:
                 return [], 0
 
             where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
@@ -316,7 +428,7 @@ class JobQueryService:
                     CASE WHEN {_HAS_LETTER_EXPR} THEN 1 ELSE 0 END AS has_letter_flag,
                     e.tier, e.recommendation, c.work_mode
                 {sql_base}
-                ORDER BY {sort_expr} {direction}, j.id DESC
+                ORDER BY {order_by}
                 LIMIT ? OFFSET ?
                 """,
                 [*params, max(1, int(limit)), max(0, int(offset))],
@@ -350,6 +462,110 @@ class JobQueryService:
             for r in rows
         ]
         return items, total
+
+    def list_job_ids(
+        self,
+        *,
+        status: Optional[str] = None,
+        source: Optional[str] = None,
+        title: Optional[str] = None,
+        id_filter: Optional[str] = None,
+        company: Optional[str] = None,
+        location: Optional[str] = None,
+        contract_type: Optional[str] = None,
+        language: Optional[str] = None,
+        tier: Optional[str] = None,
+        work_mode: Optional[str] = None,
+        min_score: Optional[int] = None,
+        max_score: Optional[int] = None,
+        max_age_days: Optional[int] = None,
+        has_letter: Optional[bool] = None,
+        easy_apply: Optional[bool] = None,
+        new_scrape: Optional[bool] = None,
+        exclude_duplicates: bool = True,
+        q: Optional[str] = None,
+        sort: Optional[str] = None,
+        sort_by: str = "match_score",
+        sort_order: str = "desc",
+        skip_existing_letter: bool = False,
+        limit: Optional[int] = None,
+    ) -> dict[str, Any]:
+        order_by = self._build_order_by(sort, sort_by=sort_by, sort_order=sort_order)
+
+        with closing(self._open()) as conn:
+            clauses, params, _date_prefix, empty = self._build_filter_clauses(
+                conn,
+                status=status,
+                source=source,
+                title=title,
+                id_filter=id_filter,
+                company=company,
+                location=location,
+                contract_type=contract_type,
+                language=language,
+                tier=tier,
+                work_mode=work_mode,
+                min_score=min_score,
+                max_score=max_score,
+                max_age_days=max_age_days,
+                has_letter=has_letter,
+                easy_apply=easy_apply,
+                new_scrape=new_scrape,
+                exclude_duplicates=exclude_duplicates,
+                q=q,
+            )
+            if empty:
+                return {
+                    "total": 0,
+                    "with_letter_count": 0,
+                    "without_letter_count": 0,
+                    "ids": [],
+                }
+
+            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            sql_base = f"""
+                FROM jobs j
+                LEFT JOIN job_evaluations e ON e.url = j.url
+                LEFT JOIN job_cleaning c ON c.url = j.url
+                {where}
+            """
+            counts_row = conn.execute(
+                f"""
+                SELECT
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN {_HAS_LETTER_EXPR} THEN 1 ELSE 0 END) AS with_letter_count
+                {sql_base}
+                """,
+                params,
+            ).fetchone()
+            total = int(counts_row["total"] or 0) if counts_row else 0
+            with_letter_count = int(counts_row["with_letter_count"] or 0) if counts_row else 0
+            without_letter_count = max(0, total - with_letter_count)
+
+            id_clauses = list(clauses)
+            if skip_existing_letter:
+                id_clauses.append(f"NOT {_HAS_LETTER_EXPR}")
+            id_where = f"WHERE {' AND '.join(id_clauses)}" if id_clauses else ""
+            id_sql = f"""
+                SELECT j.id
+                FROM jobs j
+                LEFT JOIN job_evaluations e ON e.url = j.url
+                LEFT JOIN job_cleaning c ON c.url = j.url
+                {id_where}
+                ORDER BY {order_by}
+            """
+            id_params = list(params)
+            if limit is not None and limit > 0:
+                id_sql += " LIMIT ?"
+                id_params.append(int(limit))
+            rows = conn.execute(id_sql, id_params).fetchall()
+
+        return {
+            "total": total,
+            "with_letter_count": with_letter_count,
+            "without_letter_count": without_letter_count,
+            "ids": [int(r["id"]) for r in rows],
+        }
 
     def get_job(self, job_identifier: str) -> dict[str, Any]:
         ident = (job_identifier or "").strip()

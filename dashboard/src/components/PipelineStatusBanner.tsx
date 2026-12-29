@@ -305,7 +305,7 @@ export default function PipelineStatusBanner({
     <section
       id="pipeline-status-banner"
       aria-live="polite"
-      className="bg-surface border-b border-border shrink-0"
+      className="bg-surface/90 border-b border-border-subtle shrink-0"
     >
       {/* Header Row */}
       <div className="px-md lg:px-lg py-2.5 flex flex-wrap items-center justify-between gap-sm">
@@ -372,14 +372,14 @@ export default function PipelineStatusBanner({
             return (
               <div
                 key={step.id}
-                className={`relative overflow-hidden px-3 py-2 rounded-xs border flex items-center justify-between gap-sm transition-colors ${
+                className={`relative overflow-hidden px-3 py-2 rounded-md border flex items-center justify-between gap-sm transition-colors duration-150 shadow-card ${
                   isStepRunning
-                    ? 'border-warning-solid/60 bg-canvas/60'
+                    ? 'border-warning-solid/50 bg-card'
                     : isStepDone
-                      ? 'border-border bg-canvas/60'
+                      ? 'border-border-subtle bg-card'
                       : isStepErr
-                        ? 'border-danger-solid/45 bg-danger-solid/[0.04]'
-                        : 'border-border bg-canvas/60'
+                        ? 'border-danger-solid/40 bg-danger-solid/[0.06]'
+                        : 'border-border-subtle bg-card/70'
                 }`}
               >
                 <span
@@ -425,21 +425,21 @@ export default function PipelineStatusBanner({
 
       {/* Compact Scannable Source Strip */}
       {sources.length > 0 && (
-        <div className="px-md lg:px-lg py-2 border-t border-border/60 bg-canvas/40 flex items-center gap-2 flex-wrap">
+        <div className="px-md lg:px-lg py-2 border-t border-border-subtle bg-canvas/40 flex items-center gap-2 flex-wrap">
           <span className="font-label text-[11px] uppercase tracking-wider text-on-surface-secondary whitespace-nowrap shrink-0 mr-0.5">
             Sources ({doneSourcesCount}/{sources.length})
           </span>
           {sources.map((src) => (
             <span
               key={src.key}
-              className={`h-6 px-2.5 rounded-full border bg-surface font-body text-[11.5px] tabular-nums inline-flex items-center gap-1.5 ${
+              className={`h-6 px-2.5 rounded-full border bg-card font-body text-[11.5px] tabular-nums inline-flex items-center gap-1.5 ${
                 src.status === 'warning'
-                  ? 'border-warning-solid/50 text-on-tier-c'
+                  ? 'border-warning-solid/45 text-on-tier-c'
                   : src.status === 'done'
-                    ? 'border-success-solid/35 text-on-canvas'
+                    ? 'border-success-solid/30 text-on-canvas'
                     : src.status === 'running'
                       ? 'border-border-strong text-on-canvas'
-                      : 'border-border text-on-surface-secondary'
+                      : 'border-border-subtle text-on-surface-secondary'
               }`}
               title={`${src.label}: ${formatSourceDetail(src.detail, src.status)}`}
             >

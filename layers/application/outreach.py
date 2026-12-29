@@ -2161,6 +2161,7 @@ class OutreachService:
                             source_url=cand.source_url,
                             hook=cand.hook,
                             subject=cand.subject,
+                            body=cand.body,
                             language=cand.language,
                             provider=provider_name,
                             account_alias=account_cfg.alias,

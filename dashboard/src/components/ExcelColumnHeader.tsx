@@ -8,7 +8,13 @@ export interface ExcelColumnHeaderProps {
   widthClass?: string;
   sortable?: boolean;
   sortDirection?: 'asc' | 'desc' | null;
+  sortPriority?: number | null;
+  nextSortPriority?: number;
   onSort?: (dir: 'asc' | 'desc') => void;
+  onAddToSort?: (dir: 'asc' | 'desc') => void;
+  onMakePrimarySort?: () => void;
+  onRemoveSort?: () => void;
+  onShiftClickSort?: () => void;
   active?: boolean;
   onClear?: () => void;
   menuWidth?: number;
@@ -22,7 +28,13 @@ export function ExcelColumnHeader({
   widthClass = '',
   sortable = false,
   sortDirection = null,
+  sortPriority = null,
+  nextSortPriority = 2,
   onSort,
+  onAddToSort,
+  onMakePrimarySort,
+  onRemoveSort,
+  onShiftClickSort,
   active = false,
   onClear,
   menuWidth = 256,
@@ -118,11 +130,22 @@ export function ExcelColumnHeader({
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={(e) => {
+          if (e.shiftKey && sortable && onShiftClickSort) {
+            e.preventDefault();
+            onShiftClickSort();
+            return;
+          }
+          setOpen((prev) => !prev);
+        }}
         className={`group inline-flex items-center gap-1.5 h-7 px-1 -mx-1 rounded-xs transition-colors hover:bg-surface-hover/80 ${
           align === 'right' ? 'ml-auto flex-row-reverse' : ''
         }`}
-        title={`Filter or sort by ${label}`}
+        title={
+          sortable && onShiftClickSort
+            ? `Filter or sort by ${label} (Shift+Click to add to sort chain)`
+            : `Filter or sort by ${label}`
+        }
       >
         <span
           className={`font-label text-label-sm uppercase transition-colors ${
@@ -133,8 +156,16 @@ export function ExcelColumnHeader({
         </span>
 
         {sortDirection && (
-          <span className="text-[11px] leading-none text-on-tier-a font-mono" aria-hidden="true">
-            {sortDirection === 'asc' ? '↑' : '↓'}
+          <span
+            className="inline-flex items-center gap-0.5 text-[11px] leading-none text-on-tier-a font-mono"
+            aria-label={`Sorted ${sortDirection}${sortPriority ? `, priority ${sortPriority}` : ''}`}
+          >
+            <span>{sortDirection === 'asc' ? '↑' : '↓'}</span>
+            {sortPriority !== null && sortPriority > 0 && (
+              <span className="inline-flex items-center justify-center min-w-[14px] h-[14px] px-0.5 rounded-full bg-primary/20 border border-success-solid/40 text-[9.5px] leading-none font-semibold tabular-nums">
+                {sortPriority}
+              </span>
+            )}
           </span>
         )}
 
@@ -173,13 +204,13 @@ export function ExcelColumnHeader({
               width: `${Math.min(menuWidth, window.innerWidth - 16)}px`,
               maxHeight: `${coords.maxHeight}px`,
             }}
-            className="z-50 flex flex-col rounded-md bg-surface-subtle border border-border-strong shadow-2xl text-left font-body text-[13px] text-on-canvas normal-case tracking-normal overflow-hidden"
+            className="z-50 flex flex-col rounded-md bg-card border border-border-strong shadow-popover text-left font-body text-[13px] text-on-canvas normal-case tracking-normal overflow-hidden"
           >
             {sortable && onSort && (
-              <div className="p-1.5 border-b border-border flex flex-col gap-0.5 shrink-0">
+              <div className="p-1.5 border-b border-border-subtle flex flex-col gap-0.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => onSort('asc')}
+                  onClick={() => (sortDirection && onAddToSort ? onAddToSort('asc') : onSort('asc'))}
                   className={`h-8 px-2.5 rounded-xs flex items-center justify-between text-[12.5px] transition-colors ${
                     sortDirection === 'asc'
                       ? 'bg-primary/15 text-on-tier-a font-medium'
@@ -188,13 +219,17 @@ export function ExcelColumnHeader({
                 >
                   <span className="inline-flex items-center gap-2">
                     <span className="font-mono text-[12px] w-3.5 text-center">↑</span>
-                    <span>Sort Ascending</span>
+                    <span>{sortDirection ? 'Sort Ascending' : 'Sort Ascending (Only)'}</span>
                   </span>
-                  {sortDirection === 'asc' && <span className="text-[11px]">Active</span>}
+                  {sortDirection === 'asc' && (
+                    <span className="text-[11px]">
+                      {sortPriority ? `#${sortPriority}` : 'Active'}
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
-                  onClick={() => onSort('desc')}
+                  onClick={() => (sortDirection && onAddToSort ? onAddToSort('desc') : onSort('desc'))}
                   className={`h-8 px-2.5 rounded-xs flex items-center justify-between text-[12.5px] transition-colors ${
                     sortDirection === 'desc'
                       ? 'bg-primary/15 text-on-tier-a font-medium'
@@ -203,10 +238,55 @@ export function ExcelColumnHeader({
                 >
                   <span className="inline-flex items-center gap-2">
                     <span className="font-mono text-[12px] w-3.5 text-center">↓</span>
-                    <span>Sort Descending</span>
+                    <span>{sortDirection ? 'Sort Descending' : 'Sort Descending (Only)'}</span>
                   </span>
-                  {sortDirection === 'desc' && <span className="text-[11px]">Active</span>}
+                  {sortDirection === 'desc' && (
+                    <span className="text-[11px]">
+                      {sortPriority ? `#${sortPriority}` : 'Active'}
+                    </span>
+                  )}
                 </button>
+
+                {!sortDirection && onAddToSort && (
+                  <div className="mt-0.5 pt-1 border-t border-border-subtle/70 flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onAddToSort('asc')}
+                      className="flex-1 h-7 px-2 rounded-xs bg-canvas/70 border border-border-subtle text-[11px] font-label text-on-surface-secondary hover:text-on-canvas hover:border-border-strong transition-colors"
+                      title={`Append ascending as sort priority #${nextSortPriority} (Shift+Click header)`}
+                    >
+                      + Add as #{nextSortPriority} ↑
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAddToSort('desc')}
+                      className="flex-1 h-7 px-2 rounded-xs bg-canvas/70 border border-border-subtle text-[11px] font-label text-on-surface-secondary hover:text-on-canvas hover:border-border-strong transition-colors"
+                      title={`Append descending as sort priority #${nextSortPriority} (Shift+Click header)`}
+                    >
+                      + Add as #{nextSortPriority} ↓
+                    </button>
+                  </div>
+                )}
+
+                {sortDirection && sortPriority !== null && sortPriority > 1 && onMakePrimarySort && (
+                  <button
+                    type="button"
+                    onClick={onMakePrimarySort}
+                    className="h-7 px-2 rounded-xs bg-canvas/70 border border-border-subtle text-[11px] font-label text-on-surface-secondary hover:text-on-canvas hover:border-border-strong text-left transition-colors"
+                  >
+                    Move to #1 (Primary)
+                  </button>
+                )}
+
+                {sortDirection && onRemoveSort && (
+                  <button
+                    type="button"
+                    onClick={onRemoveSort}
+                    className="h-6 px-2 rounded-xs text-[11px] font-label text-on-surface-muted hover:text-on-tier-d text-left transition-colors"
+                  >
+                    Remove from sort chain
+                  </button>
+                )}
               </div>
             )}
 
@@ -216,7 +296,7 @@ export function ExcelColumnHeader({
               </div>
             )}
 
-            <div className="px-2.5 py-2 border-t border-border bg-surface/60 flex items-center justify-between gap-sm shrink-0">
+            <div className="px-2.5 py-2 border-t border-border-subtle bg-surface/60 flex items-center justify-between gap-sm shrink-0">
               <button
                 type="button"
                 disabled={!active}
@@ -232,7 +312,7 @@ export function ExcelColumnHeader({
               <button
                 type="button"
                 onClick={() => setOpen(false)}
-                className="h-7 px-3 rounded-xs bg-primary text-on-primary font-label text-[12px] hover:opacity-90"
+                className="h-7 px-3 rounded-sm bg-primary text-on-primary font-label text-[12px] hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-primary/40 transition"
               >
                 Done
               </button>

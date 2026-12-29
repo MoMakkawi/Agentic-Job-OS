@@ -3,6 +3,7 @@ import type {
   ExecutionAccepted,
   ExecutionRecord,
   JobDetail,
+  JobFilterIdsResponse,
   JobLetter,
   JobListResponse,
   JobSummaryStats,
@@ -40,11 +41,13 @@ export function setStoredToken(token: string): void {
 export class ApiClientError extends Error {
   status: number;
   code: string;
+  retryAfterSec: number | null;
 
-  constructor(message: string, status: number, code = 'API_ERROR') {
+  constructor(message: string, status: number, code = 'API_ERROR', retryAfterSec: number | null = null) {
     super(message);
     this.status = status;
     this.code = code;
+    this.retryAfterSec = retryAfterSec;
   }
 }
 
@@ -62,6 +65,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!resp.ok) {
     let message = `Request failed (${resp.status})`;
     let code = 'HTTP_ERROR';
+    const rawRetry = resp.headers.get('Retry-After');
+    const parsedRetry = rawRetry ? Number(rawRetry) : NaN;
+    const retryAfterSec = Number.isFinite(parsedRetry) && parsedRetry > 0 ? parsedRetry : null;
     try {
       const data = await resp.json();
       if (data?.error?.message) {
@@ -73,7 +79,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       // ignore parse errors
     }
-    throw new ApiClientError(message, resp.status, code);
+    throw new ApiClientError(message, resp.status, code, retryAfterSec);
   }
   return (await resp.json()) as T;
 }
@@ -130,6 +136,16 @@ export const api = {
     }
     const qs = sp.toString();
     return request(`/jobs${qs ? `?${qs}` : ''}`);
+  },
+  listJobIds(params: Record<string, string | number | boolean | undefined>): Promise<JobFilterIdsResponse> {
+    const sp = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== '' && v !== 'all') {
+        sp.set(k, String(v));
+      }
+    }
+    const qs = sp.toString();
+    return request(`/jobs/ids${qs ? `?${qs}` : ''}`);
   },
   getJob(jobId: string | number): Promise<JobDetail> {
     return request(`/jobs/${encodeURIComponent(String(jobId))}`);
@@ -241,6 +257,17 @@ export const api = {
     }
     const qs = sp.toString();
     return request(`/logs${qs ? `?${qs}` : ''}`);
+  },
+
+  // Optional Saved Views sync (graceful 404 fallback handled by caller)
+  listSavedViews(): Promise<{ items: unknown[] }> {
+    return request('/views');
+  },
+  saveSavedViews(items: unknown[]): Promise<{ items: unknown[] }> {
+    return request('/views', {
+      method: 'PUT',
+      body: JSON.stringify({ items }),
+    });
   },
 
   // Config & Secrets

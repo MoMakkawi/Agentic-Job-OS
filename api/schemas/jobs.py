@@ -94,6 +94,13 @@ class JobListResponse(BaseModel):
     pagination: PaginationMeta
 
 
+class JobFilterIdsResponse(BaseModel):
+    total: int = 0
+    with_letter_count: int = 0
+    without_letter_count: int = 0
+    ids: list[int] = Field(default_factory=list)
+
+
 class SourceCountItem(BaseModel):
     key: str
     label: str

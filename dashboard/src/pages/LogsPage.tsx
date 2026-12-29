@@ -6,8 +6,11 @@ import {
   ExcelPresetFilter,
   ExcelTextFilter,
 } from '../components/ExcelColumnHeader';
+import { useToast } from '../context/ToastContext';
 import { usePolling } from '../hooks/usePolling';
 import type { LogEntry, LogStats } from '../types/api';
+import { getSeverityBadgeClass } from '../utils/badges';
+import { formatTs, sameStringSet } from '../utils/formatters';
 
 const SEVERITY_OPTIONS = [
   { value: 'SUCCESS', label: 'Success' },
@@ -39,25 +42,8 @@ function computeSinceIso(preset: string): string | undefined {
   return new Date(now - ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
-function formatTs(ts: string): string {
-  return (ts || '').replace('T', ' ').replace('Z', '').slice(0, 19);
-}
-
-function severityClass(lvl: string): string {
-  const up = (lvl || 'INFO').toUpperCase();
-  if (up === 'ERROR' || up === 'CRITICAL') return 'bg-surface-subtle text-on-tier-d';
-  if (up === 'WARN' || up === 'WARNING') return 'bg-surface-subtle text-on-tier-c';
-  if (up === 'SUCCESS') return 'bg-surface-subtle text-on-tier-a';
-  return 'bg-surface text-on-surface-secondary';
-}
-
-function sameStringSet(a: string[], b: string[]): boolean {
-  if (a.length !== b.length) return false;
-  const setB = new Set(b);
-  return a.every((v) => setB.has(v));
-}
-
 export default function LogsPage() {
+  const toast = useToast();
   const [stats, setStats] = useState<LogStats | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [timePreset, setTimePreset] = useState('');
@@ -83,10 +69,14 @@ export default function LogsPage() {
       ]);
       setStats(s);
       setLogs(l.items || []);
-    } catch {
-      // ignore transient errors
+      toast.dismiss('logs-fetch-error');
+    } catch (err) {
+      toast.error('Failed to load logs', {
+        id: 'logs-fetch-error',
+        detail: err instanceof Error ? err.message : undefined,
+      });
     }
-  }, [severities, layers, search, timePreset, sortOrder]);
+  }, [severities, layers, search, timePreset, sortOrder, toast]);
 
   useEffect(() => {
     const id = window.setTimeout(fetchLogs, search ? 180 : 0);
@@ -132,7 +122,7 @@ export default function LogsPage() {
   return (
     <>
       {/* Slim Utility Bar */}
-      <header className="min-h-[48px] px-md lg:px-lg py-2 bg-surface border-b border-border flex flex-wrap items-center justify-between gap-sm shrink-0">
+      <header className="min-h-[48px] px-md lg:px-lg py-2 bg-surface border-b border-border-subtle flex flex-wrap items-center justify-between gap-sm shrink-0">
         <div className="flex flex-wrap items-center gap-sm flex-1 min-w-0">
           <div className="relative w-full sm:w-64 shrink-0">
             <svg
@@ -197,7 +187,7 @@ export default function LogsPage() {
           <button
             type="button"
             onClick={() => setPaused((p) => !p)}
-            className="h-8 px-sm rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover inline-flex items-center gap-1.5"
+            className="ui-btn-secondary"
           >
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -206,19 +196,15 @@ export default function LogsPage() {
             />
             <span>{paused ? 'Resume' : 'Pause'}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setLogs([])}
-            className="h-8 px-sm rounded-xs bg-surface-subtle text-on-canvas border border-border font-label text-label-md hover:bg-surface-hover inline-flex items-center"
-          >
+          <button type="button" onClick={() => setLogs([])} className="ui-btn-secondary">
             Clear
           </button>
         </div>
       </header>
 
       {/* Logs KPI Cards */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 border-b border-border bg-canvas shrink-0">
-        <div className="px-md lg:px-lg py-sm lg:py-md flex flex-col gap-xs border-r border-b lg:border-b-0 border-border">
+      <section className="px-md lg:px-lg py-sm lg:py-md grid grid-cols-2 lg:grid-cols-4 gap-sm bg-canvas border-b border-border-subtle shrink-0">
+        <div className="ui-card px-md lg:px-lg py-sm lg:py-md flex flex-col gap-1.5">
           <span className="font-label text-label-sm text-on-surface-secondary uppercase">
             Total Events (24h)
           </span>
@@ -232,8 +218,8 @@ export default function LogsPage() {
           onClick={() =>
             setSeverities((cur) => (sameStringSet(cur, ['WARN', 'ERROR']) ? [] : ['WARN', 'ERROR']))
           }
-          className={`text-left px-md lg:px-lg py-sm lg:py-md hover:bg-surface-hover flex flex-col gap-xs border-b lg:border-b-0 lg:border-r border-border transition-colors ${
-            isErrWarnActive ? 'bg-danger-solid/[0.08] ring-1 ring-inset ring-danger-solid/40' : ''
+          className={`ui-card text-left px-md lg:px-lg py-sm lg:py-md hover:bg-card-hover hover:border-border-strong flex flex-col gap-1.5 transition-colors focus:outline-none focus:ring-2 focus:ring-danger-solid/35 ${
+            isErrWarnActive ? 'bg-danger-solid/[0.08] border-danger-solid/45 ring-1 ring-inset ring-danger-solid/35' : ''
           }`}
         >
           <div className="flex items-center justify-between gap-xs">
@@ -249,7 +235,7 @@ export default function LogsPage() {
           </span>
         </button>
 
-        <div className="px-md lg:px-lg py-sm lg:py-md flex flex-col gap-xs border-r border-border">
+        <div className="ui-card px-md lg:px-lg py-sm lg:py-md flex flex-col gap-1.5">
           <span className="font-label text-label-sm text-on-surface-secondary uppercase">
             Active Swarm Runs
           </span>
@@ -258,7 +244,7 @@ export default function LogsPage() {
           </span>
         </div>
 
-        <div className="px-md lg:px-lg py-sm lg:py-md flex flex-col gap-xs">
+        <div className="ui-card px-md lg:px-lg py-sm lg:py-md flex flex-col gap-1.5">
           <span className="font-label text-label-sm text-on-surface-secondary uppercase">
             Success Rate
           </span>
@@ -271,7 +257,7 @@ export default function LogsPage() {
       {/* Excel-Style Expandable Logs Table */}
       <div className="flex-1 min-h-0 overflow-auto">
         <table className="w-full min-w-[700px] border-collapse text-left">
-          <thead className="sticky top-0 bg-surface border-b border-border z-10">
+          <thead className="sticky top-0 bg-surface/95 backdrop-blur-sm border-b border-border z-10">
             <tr className="h-9">
               <ExcelColumnHeader
                 label="Date & Time"
@@ -340,21 +326,21 @@ export default function LogsPage() {
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-border">
+          <tbody className="divide-y divide-border-subtle">
             {logs.map((row) => {
               const isOpen = expandedId === row.id;
               return (
                 <tr
                   key={row.id}
                   onClick={() => setExpandedId(isOpen ? null : row.id)}
-                  className="hover:bg-surface-hover cursor-pointer"
+                  className="hover:bg-card-hover cursor-pointer transition-colors"
                 >
                   <td className="px-lg py-2.5 font-mono text-mono-xs text-on-surface-secondary tabular-nums align-top whitespace-nowrap leading-5">
                     {formatTs(row.ts)}
                   </td>
                   <td className="px-sm py-2.5 align-top leading-5">
                     <span
-                      className={`px-sm py-0.5 rounded-xs border border-border font-mono text-mono-xs ${severityClass(
+                      className={`px-sm py-0.5 rounded-xs border font-mono text-mono-xs ${getSeverityBadgeClass(
                         row.level,
                       )}`}
                     >
@@ -367,7 +353,7 @@ export default function LogsPage() {
                   <td className="px-lg py-2.5 align-top leading-5">
                     <div className="font-body text-body-md text-on-canvas leading-5">{row.message}</div>
                     {isOpen && (
-                      <pre className="mt-xs p-sm bg-surface border border-border font-mono text-mono-xs text-on-surface-secondary overflow-x-auto leading-5">
+                      <pre className="mt-xs p-sm rounded-sm bg-card border border-border-subtle font-mono text-mono-xs text-on-surface-secondary overflow-x-auto leading-5">
                         {JSON.stringify(row, null, 2)}
                       </pre>
                     )}

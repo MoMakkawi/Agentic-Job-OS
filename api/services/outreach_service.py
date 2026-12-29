@@ -15,7 +15,7 @@ from api.persistence.store import APIStore
 from layers.agentic.config import load_agentic_config
 from layers.agentic.grounding import extract_candidate_contact
 from layers.application.draft_providers.base import DraftProviderError, EmailDraft
-from layers.application.draft_providers.graph import GraphMailSender
+from layers.application.draft_providers.graph import GraphDraftProvider, GraphMailSender
 from layers.scoring.profile import load_profile
 from shared.cv_builder import target_pdf_for_tex
 from shared.db import JobStorage
@@ -122,6 +122,28 @@ class OutreachDashboardService:
         except Exception:
             pass
         return ""
+
+    def _hydrate_graph_draft_bodies(self, draft_refs: list[str]) -> dict[str, str]:
+        """Best-effort batch fetch of Graph draft bodies and cache them into SQLite."""
+        if not draft_refs:
+            return {}
+        try:
+            acfg = self._agentic_cfg()
+            acct = acfg.outreach.resolve_account()
+            from_email = self._candidate_email()
+            provider = GraphDraftProvider(
+                client_id_env=acct.client_id_env if acct else "MS_CLIENT_ID",
+                token_cache_path=acct.token_cache if acct else "data/runtime/ms_token_cache.bin",
+                account_address=acct.address if acct else from_email,
+                allow_device_flow=False,
+                timeout_sec=12.0,
+            )
+            fetched = provider.fetch_draft_bodies(draft_refs)
+            if fetched:
+                self.storage.backfill_outreach_bodies(fetched)
+            return fetched
+        except Exception:
+            return {}
 
     def _parse_swarm_topology(self) -> dict[str, Any]:
         running_execs, _ = self.store.list_executions(
@@ -377,6 +399,23 @@ class OutreachDashboardService:
             seen_keys.add(_company_key(company))
 
         # Include ledger entries not already in JSON drafts so user sees drafted/sent history
+        missing_refs: list[str] = []
+        seen_missing_refs: set[str] = set()
+        for r in ledger_rows:
+            company = str(r["company"] or "").strip()
+            ck = _company_key(company)
+            if ck in seen_keys:
+                continue
+            r_keys = set(r.keys())
+            local_body = str(r["body"] or "").strip() if "body" in r_keys else ""
+            provider_name = str(r["provider"] or "").strip().lower() if "provider" in r_keys else ""
+            draft_ref = str(r["draft_ref"] or "").strip() if "draft_ref" in r_keys else ""
+            if not local_body and provider_name == "graph" and draft_ref and draft_ref not in seen_missing_refs:
+                seen_missing_refs.add(draft_ref)
+                missing_refs.append(draft_ref)
+
+        fetched_bodies = self._hydrate_graph_draft_bodies(missing_refs) if missing_refs else {}
+
         for r in ledger_rows:
             company = str(r["company"] or "").strip()
             email = str(r["recipient_email"] or "").strip()
@@ -389,6 +428,10 @@ class OutreachDashboardService:
                 continue
             status = "SENT" if (override and override["status"] == "SENT") else "DRAFTED"
             lang = str(r["language"] or "fr").upper()
+            r_keys = set(r.keys())
+            local_body = str(r["body"] or "").strip() if "body" in r_keys else ""
+            draft_ref = str(r["draft_ref"] or "").strip() if "draft_ref" in r_keys else ""
+            body_text = local_body or fetched_bodies.get(draft_ref, "") or str(r["hook"] or "")
             targets.append(
                 {
                     "target_key": tkey,
@@ -398,7 +441,7 @@ class OutreachDashboardService:
                     "to_addresses": [email] if email else [],
                     "language": lang,
                     "subject": str(r["subject"] or ""),
-                    "body": str(r["hook"] or ""),
+                    "body": body_text,
                     "source_url": str(r["source_url"] or ""),
                     "hook": str(r["hook"] or ""),
                     "status": status,
@@ -470,6 +513,7 @@ class OutreachDashboardService:
                 source_url=draft.source_url,
                 hook=draft.hook,
                 subject=subject,
+                body=body,
                 language=lang,
                 provider=provider_used,
                 account_alias=acct.alias if acct else "hotmail",

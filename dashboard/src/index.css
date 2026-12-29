@@ -25,16 +25,32 @@
 }
 
 @layer components {
+  .ui-card {
+    @apply rounded-md bg-card border border-border-subtle shadow-card;
+  }
+
+  .ui-btn-primary {
+    @apply h-8 px-3 rounded-sm bg-primary text-on-primary font-label text-label-md hover:brightness-110 active:brightness-95 focus:outline-none focus:ring-2 focus:ring-primary/40 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 transition duration-150;
+  }
+
+  .ui-btn-secondary {
+    @apply h-8 px-3 rounded-sm bg-card text-on-canvas border border-border font-label text-label-md hover:bg-card-hover hover:border-border-strong focus:outline-none focus:ring-2 focus:ring-primary/30 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 transition duration-150;
+  }
+
+  .ui-btn-danger {
+    @apply h-8 px-3 rounded-sm bg-card text-on-tier-d border border-danger-solid/35 font-label text-label-md hover:bg-danger-solid/10 hover:border-danger-solid/60 focus:outline-none focus:ring-2 focus:ring-danger-solid/30 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-1.5 transition duration-150;
+  }
+
   .ui-input {
-    @apply h-8 px-3 py-0 rounded-sm bg-canvas border border-border font-body text-[13px] leading-normal text-on-canvas placeholder:text-on-surface-secondary hover:border-border-strong focus:border-primary focus:ring-0 transition-colors;
+    @apply h-8 px-3 py-0 rounded-sm bg-card border border-border-subtle font-body text-[13px] leading-normal text-on-canvas placeholder:text-on-surface-secondary hover:border-border-strong focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/35 transition-colors duration-150;
   }
 
   .ui-form-input {
-    @apply h-9 px-3 py-0 rounded-sm bg-surface border border-border font-body text-[13px] leading-normal text-on-canvas placeholder:text-on-surface-secondary hover:border-border-strong focus:border-primary focus:ring-0 transition-colors;
+    @apply h-9 px-3 py-0 rounded-sm bg-canvas border border-border font-body text-[13px] leading-normal text-on-canvas placeholder:text-on-surface-secondary hover:border-border-strong focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/35 transition-colors duration-150;
   }
 
   .ui-select {
-    @apply h-8 pl-3 pr-8 py-0 rounded-sm bg-canvas border border-border font-body text-[13px] leading-normal text-on-canvas hover:border-border-strong focus:border-primary focus:ring-0 cursor-pointer transition-colors;
+    @apply h-8 pl-3 pr-8 py-0 rounded-sm bg-card border border-border font-body text-[13px] leading-normal text-on-canvas hover:border-border-strong focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/35 cursor-pointer transition-colors duration-150;
     background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3e%3cpath stroke='%238B949E' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3e%3c/svg%3e");
     background-position: right 0.5rem center;
     background-repeat: no-repeat;
@@ -42,19 +58,19 @@
   }
 
   .ui-segment-group {
-    @apply inline-flex items-center p-0.5 rounded-sm bg-canvas border border-border gap-0.5;
+    @apply inline-flex items-center p-0.5 rounded-sm bg-canvas border border-border-subtle gap-0.5;
   }
 
   .ui-segment-btn {
-    @apply h-7 px-2.5 rounded-xs font-label text-[12px] leading-none inline-flex items-center whitespace-nowrap transition-colors border border-transparent text-on-surface-secondary hover:text-on-canvas;
+    @apply h-7 px-2.5 rounded-xs font-label text-[12px] leading-none inline-flex items-center whitespace-nowrap transition-colors duration-150 border border-transparent text-on-surface-secondary hover:text-on-canvas focus:outline-none focus:ring-2 focus:ring-primary/30;
   }
 
   .ui-segment-btn-active {
-    @apply bg-surface-subtle text-on-canvas shadow-sm border-border-strong hover:text-on-canvas;
+    @apply bg-card text-on-canvas shadow-card border-border hover:text-on-canvas;
   }
 
   .ui-checkbox {
-    @apply w-3.5 h-3.5 rounded-xs bg-canvas border border-border-strong text-primary focus:ring-0 focus:ring-offset-0 cursor-pointer shrink-0;
+    @apply w-3.5 h-3.5 rounded-xs bg-canvas border border-border-strong text-primary focus:ring-2 focus:ring-primary/35 focus:ring-offset-0 cursor-pointer shrink-0 transition-colors duration-150;
   }
 }
 
@@ -64,6 +80,25 @@
 
 .word-doc {
   font-family: Georgia, "Times New Roman", serif;
+}
+
+.swarm-dot-grid {
+  background-image: radial-gradient(rgba(139, 148, 158, 0.16) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+@keyframes swarm-edge-flow {
+  from {
+    stroke-dashoffset: 18;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.swarm-edge-active {
+  stroke-dasharray: 5 4;
+  animation: swarm-edge-flow 0.9s linear infinite;
 }
 
 /* Flat dark-mode scrollbars matching GitHub / Linear console aesthetic */
@@ -76,6 +111,7 @@
 }
 ::-webkit-scrollbar-thumb {
   background: #21262d;
+  border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: #30363d;

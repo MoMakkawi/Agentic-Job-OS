@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { api, ApiClientError, getStoredToken, setStoredToken } from '../api/client';
+import { useToast } from '../context/ToastContext';
 import { usePolling } from '../hooks/usePolling';
 import type { LogEntry, TechHealth } from '../types/api';
+import { formatTs } from '../utils/formatters';
 
 const SHELL_CACHE_KEY = 'jobos_shell_cache_v1';
 
@@ -57,7 +59,7 @@ function parseLogEntry(entry: LogEntry): {
   layer: string;
   message: string;
 } {
-  const ts = (entry.ts || '').replace('T', ' ').replace('Z', '').slice(0, 19);
+  const ts = formatTs(entry.ts);
   const rawLvl = (entry.level || 'INFO').toUpperCase();
   const level = rawLvl === 'WARNING' ? 'WARN' : rawLvl;
   const msg = entry.message || '';
@@ -79,6 +81,7 @@ function parseLogEntry(entry: LogEntry): {
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const location = useLocation();
+  const toast = useToast();
   const isLogsPage = location.pathname === '/logs';
   const isOverviewActive = location.pathname === '/' || location.pathname.startsWith('/jobs/');
 
@@ -107,6 +110,30 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [savedHeight, setSavedHeight] = useState(
     initialDrawerHeight > 40 ? initialDrawerHeight : 136,
   );
+  const savedHeightRef = useRef(savedHeight);
+  const wasMobileRef = useRef(typeof window !== 'undefined' ? window.innerWidth < 768 : false);
+
+  useEffect(() => {
+    savedHeightRef.current = savedHeight;
+  }, [savedHeight]);
+
+  useEffect(() => {
+    const handleResize = () => {
+      const isMobile = window.innerWidth < 768;
+      if (isMobile === wasMobileRef.current) return;
+      wasMobileRef.current = isMobile;
+      if (isMobile) {
+        setIsCollapsed(true);
+        setDrawerHeight(34);
+      } else if (!isLogsPage) {
+        const restore = savedHeightRef.current > 40 ? savedHeightRef.current : 136;
+        setIsCollapsed(false);
+        setDrawerHeight(restore);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [isLogsPage]);
 
   useEffect(() => {
     if (!isLogsPage && typeof window !== 'undefined' && window.innerWidth >= 768) {
@@ -134,12 +161,19 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       setHealth(h);
       setDrawerLogs(l.items || []);
       setAuthNeeded(false);
+      toast.dismiss('shell-poll-error');
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
         setAuthNeeded(true);
+        toast.dismiss('shell-poll-error');
+      } else {
+        toast.error('Unable to reach backend API', {
+          id: 'shell-poll-error',
+          detail: err instanceof Error ? err.message : undefined,
+        });
       }
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     fetchShellData();
@@ -207,13 +241,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   const navClass = (active: boolean) =>
     active
-      ? 'h-8 px-sm rounded-xs bg-surface-subtle text-on-surface flex items-center gap-sm relative'
-      : 'h-8 px-sm rounded-xs text-on-surface-secondary hover:bg-surface-hover hover:text-on-surface flex items-center gap-sm';
+      ? 'h-8 px-sm rounded-sm bg-card text-on-surface shadow-card border border-border-subtle flex items-center gap-sm relative transition-colors duration-150'
+      : 'h-8 px-sm rounded-sm border border-transparent text-on-surface-secondary hover:bg-card/60 hover:text-on-surface flex items-center gap-sm transition-colors duration-150';
 
   const renderSidebarContent = (onClose?: () => void) => (
     <>
       <div className="flex flex-col">
-        <div className="h-12 px-md border-b border-border flex items-center justify-between">
+        <div className="h-12 px-md border-b border-border-subtle flex items-center justify-between">
           <div className="flex items-center gap-sm min-w-0">
             <img
               src="/logo.jpg"
@@ -355,7 +389,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Tech Health Alert Block (hidden while all checks are healthy) */}
       {hasTechHealthIssue && (
-        <div className="border-t border-border">
+        <div className="border-t border-border-subtle">
           <Link
             to="/settings"
             onClick={onClose}
@@ -416,7 +450,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <div className="fixed inset-0 z-50 bg-surface/95 flex items-center justify-center p-lg">
           <form
             onSubmit={handleSaveToken}
-            className="w-full max-w-md bg-canvas border border-border p-xl flex flex-col gap-md"
+            className="w-full max-w-md ui-card shadow-popover p-xl flex flex-col gap-md"
           >
             <div className="flex items-center gap-sm">
               <img src="/logo.jpg" alt="Agentic Job OS logo" className="w-5 h-5 rounded-xs object-cover" />
@@ -432,10 +466,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               placeholder="Paste JOBOS_API_TOKEN..."
               className="ui-form-input font-mono text-[12px]"
             />
-            <button
-              type="submit"
-              className="h-8 px-md rounded-xs bg-primary text-on-primary font-label text-label-md hover:opacity-90"
-            >
+            <button type="submit" className="ui-btn-primary">
               Connect
             </button>
           </form>
@@ -443,7 +474,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       )}
 
       {/* Mobile Top Bar (< lg) */}
-      <div className="lg:hidden h-11 px-md bg-surface border-b border-border flex items-center justify-between shrink-0">
+      <div className="lg:hidden h-11 px-md bg-surface border-b border-border-subtle flex items-center justify-between shrink-0">
         <div className="flex items-center gap-sm min-w-0">
           <button
             type="button"
@@ -483,7 +514,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             onClick={() => setMobileMenuOpen(false)}
             aria-hidden="true"
           />
-          <aside className="relative z-50 w-[220px] max-w-[80vw] h-full bg-surface border-r border-border flex flex-col justify-between select-none">
+          <aside className="relative z-50 w-[220px] max-w-[80vw] h-full bg-surface border-r border-border-subtle flex flex-col justify-between select-none">
             {renderSidebarContent(() => setMobileMenuOpen(false))}
           </aside>
         </div>
@@ -491,7 +522,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
       <div className="flex-1 flex min-h-0">
         {/* Desktop Left Sidebar Navigation Rail (196px) */}
-        <aside className="hidden lg:flex w-[196px] shrink-0 bg-surface border-r border-border flex-col justify-between select-none">
+        <aside className="hidden lg:flex w-[196px] shrink-0 bg-surface border-r border-border-subtle flex-col justify-between select-none">
           {renderSidebarContent()}
         </aside>
 
@@ -502,18 +533,18 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       {/* Persistent Resizable Bottom Logs Drawer */}
       <footer
         id="logs-drawer"
-        className="shrink-0 bg-surface border-t border-border flex flex-col"
+        className="shrink-0 bg-surface border-t border-border-subtle flex flex-col"
         style={{ height: `${drawerHeight}px` }}
       >
         <div
           onMouseDown={handleStartResizeMouse}
           onTouchStart={handleStartResizeTouch}
-          className="h-2 cursor-ns-resize flex items-center justify-center hover:bg-surface-hover touch-none shrink-0"
+          className="h-2 cursor-ns-resize flex items-center justify-center hover:bg-card/60 touch-none shrink-0 transition-colors"
           title="Drag to resize logs drawer"
         >
           <span className="w-8 h-0.5 rounded-full bg-border-strong" />
         </div>
-        <div className="h-7 px-md lg:px-lg border-b border-border flex items-center justify-between shrink-0">
+        <div className="h-7 px-md lg:px-lg border-b border-border-subtle flex items-center justify-between shrink-0">
           <div className="flex items-center gap-sm min-w-0">
             <span className="w-1.5 h-1.5 rounded-full bg-success-solid shrink-0" />
             <span className="font-label text-label-sm text-on-surface uppercase tracking-wider">
@@ -522,7 +553,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             {!isLogsPage && (
               <Link
                 to="/logs"
-                className="ml-sm font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas whitespace-nowrap"
+                className="ml-sm font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas whitespace-nowrap transition-colors"
               >
                 Open full view -&gt;
               </Link>
@@ -531,7 +562,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             onClick={handleToggleDrawer}
-            className="px-sm py-0.5 rounded-xs border border-border bg-canvas font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas shrink-0"
+            className="px-sm py-0.5 rounded-xs border border-border-subtle bg-card font-mono text-mono-xs text-on-surface-secondary hover:text-on-canvas hover:border-border-strong shrink-0 transition-colors"
           >
             {isCollapsed ? 'Expand' : 'Collapse'}
           </button>

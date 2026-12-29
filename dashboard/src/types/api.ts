@@ -90,6 +90,18 @@ export interface JobListResponse {
   pagination: PaginationMeta;
 }
 
+export interface JobFilterIdsResponse {
+  total: number;
+  with_letter_count: number;
+  without_letter_count: number;
+  ids: number[];
+}
+
+export interface SortSpec {
+  field: string;
+  dir: 'asc' | 'desc';
+}
+
 export interface SourceCountItem {
   key: string;
   label: string;

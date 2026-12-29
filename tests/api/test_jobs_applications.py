@@ -54,6 +54,69 @@ def test_jobs_pagination_filtering_search_sorting_and_detail(make_client):
         assert client.get("/api/v1/jobs/missing-id", headers=auth_headers(READ_TOKEN)).status_code == 404
 
 
+def test_jobs_multi_column_sort_and_filter_ids(make_client):
+    client, _cfg, _seeded = make_client(seed=True)
+    with client:
+        # Multi-column sort by status ASC, then score DESC (with alias 'score')
+        multi = client.get("/api/v1/jobs?sort=status:asc,score:desc", headers=auth_headers(READ_TOKEN))
+        assert multi.status_code == 200
+        items = multi.json()["items"]
+        assert len(items) == 3
+        # Ensure statuses are non-decreasing
+        statuses = [i["status"] for i in items]
+        assert statuses == sorted(statuses)
+
+        # Invalid sort tokens gracefully fall back without 422/500
+        fallback = client.get("/api/v1/jobs?sort=nonexistent:asc", headers=auth_headers(READ_TOKEN))
+        assert fallback.status_code == 200
+        assert len(fallback.json()["items"]) == 3
+
+        # tier:asc,posted_date:desc puts Tier A before Tier B and newest first
+        tier_sort = client.get(
+            "/api/v1/jobs?sort=tier:asc,posted_date:desc",
+            headers=auth_headers(READ_TOKEN),
+        ).json()["items"]
+        tiers = [i["tier"] for i in tier_sort if i["tier"]]
+        assert tiers == sorted(tiers)
+
+        # posted_date DESC = newest first; ASC = oldest first
+        date_desc = client.get("/api/v1/jobs?sort=posted_date:desc", headers=auth_headers(READ_TOKEN)).json()["items"]
+        assert [i["posted_date"] for i in date_desc] == sorted([i["posted_date"] for i in date_desc], reverse=True)
+        date_asc = client.get("/api/v1/jobs?sort=posted_date:asc", headers=auth_headers(READ_TOKEN)).json()["items"]
+        assert [i["posted_date"] for i in date_asc] == sorted([i["posted_date"] for i in date_asc])
+
+        # match_score ASC orders numeric scores ascending and keeps NULL scores last
+        score_asc = client.get("/api/v1/jobs?sort=match_score:asc", headers=auth_headers(READ_TOKEN)).json()["items"]
+        real_scores = [i["match_score"] for i in score_asc if i["match_score"] is not None]
+        assert real_scores == sorted(real_scores)
+        seen_null = False
+        for i in score_asc:
+            if i["match_score"] is None:
+                seen_null = True
+            else:
+                assert not seen_null
+
+        # Filtered IDs summary endpoint
+        ids_resp = client.get("/api/v1/jobs/ids", headers=auth_headers(READ_TOKEN))
+        assert ids_resp.status_code == 200
+        data = ids_resp.json()
+        assert data["total"] == 3
+        assert data["with_letter_count"] == 2
+        assert data["without_letter_count"] == 1
+        assert len(data["ids"]) == 3
+
+        # Skip existing letter + limit
+        pending = client.get(
+            "/api/v1/jobs/ids?skip_existing_letter=true&limit=1&sort=match_score:desc",
+            headers=auth_headers(READ_TOKEN),
+        )
+        assert pending.status_code == 200
+        pdata = pending.json()
+        assert pdata["total"] == 3
+        assert pdata["without_letter_count"] == 1
+        assert len(pdata["ids"]) == 1
+
+
 def test_applications_read_only_pipeline(make_client):
     client, _cfg, seeded = make_client(seed=True)
     with client:

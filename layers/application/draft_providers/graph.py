@@ -7,10 +7,13 @@ Never requests `Mail.Send` and never calls `/sendMail` or `/messages/{id}/send`.
 from __future__ import annotations
 
 import base64
+import html
 import os
+import re
+import urllib.parse
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 from layers.application.draft_providers.base import (
     DraftProviderError,
@@ -20,8 +23,11 @@ from layers.application.draft_providers.base import (
 
 AUTHORITY = "https://login.microsoftonline.com/consumers"
 GRAPH_MESSAGES_URL = "https://graph.microsoft.com/v1.0/me/messages"
+GRAPH_BATCH_URL = "https://graph.microsoft.com/v1.0/$batch"
 DEFAULT_SCOPES = ["Mail.ReadWrite"]
 _MAX_INLINE_ATTACHMENT_BYTES = 3 * 1024 * 1024  # 3 MB inline fileAttachment limit
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_HTML_BR_RE = re.compile(r"<\s*(?:br|/p|/div)\s*/?\s*>", flags=re.IGNORECASE)
 
 
 class GraphDraftProvider:
@@ -236,6 +242,101 @@ class GraphDraftProvider:
                 )
 
         return draft_id
+
+    def fetch_draft_bodies(self, draft_ids: Sequence[str]) -> dict[str, str]:
+        """Fetch plain-text email bodies for existing draft IDs via Microsoft Graph `$batch`."""
+        unique_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in draft_ids:
+            did = str(raw_id or "").strip()
+            if did and did not in seen:
+                seen.add(did)
+                unique_ids.append(did)
+        if not unique_ids:
+            return {}
+
+        token = self._acquire_access_token()
+        try:
+            import requests
+        except ImportError as exc:
+            raise DraftProviderError("Missing dependency 'requests'. Install with `pip install requests`.") from exc
+
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+        bodies: dict[str, str] = {}
+
+        # Graph $batch supports at most 20 sub-requests per call.
+        for start in range(0, len(unique_ids), 20):
+            chunk = unique_ids[start : start + 20]
+            id_map: dict[str, str] = {}
+            requests_payload = []
+            for idx, draft_id in enumerate(chunk):
+                req_id = str(idx)
+                id_map[req_id] = draft_id
+                encoded_id = urllib.parse.quote(draft_id, safe="")
+                requests_payload.append(
+                    {
+                        "id": req_id,
+                        "method": "GET",
+                        "url": f"/me/messages/{encoded_id}?$select=body",
+                        "headers": {"Prefer": 'outlook.body-content-type="text"'},
+                    }
+                )
+
+            try:
+                resp = requests.post(
+                    GRAPH_BATCH_URL,
+                    headers=headers,
+                    json={"requests": requests_payload},
+                    timeout=self.timeout_sec,
+                )
+            except Exception as exc:
+                raise DraftProviderError(f"Microsoft Graph batch request failed: {exc}") from exc
+
+            if not (200 <= int(getattr(resp, "status_code", 0)) < 300):
+                detail = ""
+                try:
+                    err_body = resp.json()
+                    if isinstance(err_body, dict):
+                        err = err_body.get("error") or {}
+                        detail = (
+                            str(err.get("message") or err.get("code") or "")
+                            if isinstance(err, dict)
+                            else str(err)
+                        )
+                except Exception:
+                    detail = str(getattr(resp, "text", "") or "")[:200]
+                raise DraftProviderError(
+                    f"Microsoft Graph batch read failed (HTTP {resp.status_code}): {detail or 'unknown error'}"
+                )
+
+            try:
+                data = resp.json()
+            except Exception as exc:
+                raise DraftProviderError(f"Microsoft Graph batch returned invalid JSON: {exc}") from exc
+
+            for sub in (data.get("responses") or []) if isinstance(data, dict) else []:
+                if not isinstance(sub, dict) or int(sub.get("status") or 0) != 200:
+                    continue
+                draft_id = id_map.get(str(sub.get("id") or ""))
+                if not draft_id:
+                    continue
+                msg_body = (sub.get("body") or {}).get("body") if isinstance(sub.get("body"), dict) else None
+                if not isinstance(msg_body, dict):
+                    continue
+                content = str(msg_body.get("content") or "")
+                content_type = str(msg_body.get("contentType") or "").lower()
+                if content_type == "html":
+                    content = _HTML_BR_RE.sub("\n", content)
+                    content = _HTML_TAG_RE.sub("", content)
+                    content = html.unescape(content)
+                text = content.replace("\r\n", "\n").replace("\r", "\n").strip()
+                if text:
+                    bodies[draft_id] = text
+
+        return bodies
 
 
 GRAPH_SEND_MAIL_URL = "https://graph.microsoft.com/v1.0/me/sendMail"

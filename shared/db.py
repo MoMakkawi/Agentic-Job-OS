@@ -458,6 +458,7 @@ class JobStorage:
                     source_url TEXT NOT NULL DEFAULT '',
                     hook TEXT NOT NULL DEFAULT '',
                     subject TEXT NOT NULL DEFAULT '',
+                    body TEXT NOT NULL DEFAULT '',
                     language TEXT NOT NULL DEFAULT '',
                     provider TEXT NOT NULL DEFAULT '',
                     account_alias TEXT NOT NULL DEFAULT '',
@@ -473,6 +474,11 @@ class JobStorage:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_outreach_email_ts ON outreach_ledger(email_norm, drafted_at DESC)"
             )
+            ledger_cols = {
+                r["name"] for r in conn.execute("PRAGMA table_info(outreach_ledger)").fetchall()
+            }
+            if "body" not in ledger_cols:
+                conn.execute("ALTER TABLE outreach_ledger ADD COLUMN body TEXT NOT NULL DEFAULT ''")
 
             # Persistent company deduplication ledger (never repeat previously discovered/drafted/sent/skipped companies).
             conn.execute(
@@ -1651,6 +1657,7 @@ class JobStorage:
         source_url: str = "",
         hook: str = "",
         subject: str = "",
+        body: str = "",
         language: str = "",
         provider: str = "",
         account_alias: str = "",
@@ -1665,9 +1672,9 @@ class JobStorage:
                 """
                 INSERT INTO outreach_ledger (
                     company, company_norm, recipient_email, email_norm,
-                    target_role, source_url, hook, subject, language,
+                    target_role, source_url, hook, subject, body, language,
                     provider, account_alias, draft_ref, word_count, drafted_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     (company or "").strip(),
@@ -1678,6 +1685,7 @@ class JobStorage:
                     (source_url or "").strip(),
                     (hook or "").strip(),
                     (subject or "").strip(),
+                    (body or "").strip(),
                     (language or "").strip().lower(),
                     (provider or "").strip().lower(),
                     (account_alias or "").strip().lower(),
@@ -1687,6 +1695,24 @@ class JobStorage:
                 ),
             )
             return int(cur.lastrowid or 0)
+
+    def backfill_outreach_bodies(self, bodies_by_ref: dict[str, str]) -> int:
+        """Persist hydrated email bodies into `outreach_ledger` rows missing a local body."""
+        if not bodies_by_ref:
+            return 0
+        updated = 0
+        with self._connect() as conn:
+            for draft_ref, raw_body in bodies_by_ref.items():
+                ref = str(draft_ref or "").strip()
+                text = (raw_body or "").strip()
+                if not ref or not text:
+                    continue
+                cur = conn.execute(
+                    "UPDATE outreach_ledger SET body = ? WHERE draft_ref = ? AND (body IS NULL OR body = '')",
+                    (text, ref),
+                )
+                updated += int(cur.rowcount or 0)
+        return updated
 
     def get_outreach_history(self, limit: int = 50) -> list[dict[str, Any]]:
         """Return recent outreach ledger records ordered newest-first."""
